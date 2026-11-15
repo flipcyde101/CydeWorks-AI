@@ -39,6 +39,60 @@ test('a stopped OpenCode run preserves the observed step receipt without marking
   assert.equal(recordObservedUsage({provider:'ollama'},error),false);
 });
 
+test('OpenCode run retains multiple observed step receipts without replay double counting',async()=>{
+  const child=new EventEmitter();
+  child.stdin=new PassThrough();child.stdout=new PassThrough();child.stderr=new PassThrough();child.kill=()=>{};
+  const running=collectOpenCode(child,{kind:'brief',request:'Synthetic'},
+    {signal:new AbortController().signal,progress(){},terminal(){}});
+  const event=(id,input)=>({type:'step_finish',sessionID:'synthetic-session',part:{id,sessionID:'synthetic-session',
+    messageID:'synthetic-message',reason:'stop',tokens:{input,output:2,cache:{read:1},reasoning:0}}});
+  child.stdout.write(JSON.stringify(event('first',4))+'\n');
+  child.stdout.write(JSON.stringify(event('first',4))+'\n');
+  child.stdout.write(JSON.stringify(event('second',7))+'\n');
+  child.stdout.write(JSON.stringify({type:'text',part:{text:'A proposal [1]'}})+'\n');
+  child.stdout.end();child.stderr.end();
+  child.emit('close',0,null);
+  const result=await running;
+  assert.equal(result.settled,true);
+  assert.equal(result.usage.input,11);
+  assert.equal(result.usage.output,4);
+  assert.equal(result.usage.steps.items.length,2);
+  assert.equal(result.usage.steps.duplicates,1);
+  assert.doesNotMatch(JSON.stringify(result.usage),/synthetic-session|synthetic-message/);
+  const attempt={provider:'opencode'};
+  assert.equal(recordObservedUsage(attempt,{partialUsage:result.usage}),true);
+  assert.deepEqual(attempt.usage,result.usage);
+});
+
+test('stale step replays and conflicting reasons cannot turn an incomplete run into a proposal',async()=>{
+  const run=async events=>{
+    const child=new EventEmitter();
+    child.stdin=new PassThrough();child.stdout=new PassThrough();child.stderr=new PassThrough();child.kill=()=>{};
+    const running=collectOpenCode(child,{kind:'brief',request:'Synthetic'},
+      {signal:new AbortController().signal,progress(){},terminal(){}});
+    for(const event of events)child.stdout.write(JSON.stringify(event)+'\n');
+    child.stdout.write(JSON.stringify({type:'text',part:{text:'Incomplete [1]'}})+'\n');
+    child.stdout.end();child.stderr.end();child.emit('close',0,null);
+    return running;
+  };
+  const event=(id,reason)=>({type:'step_finish',sessionID:'session',part:{id,sessionID:'session',
+    messageID:'message',reason,tokens:{input:4,output:2,cache:{read:1},reasoning:0}}});
+  const stale=await run([event('first','stop'),event('second','length'),event('first','stop')]);
+  assert.equal(stale.artifact,null);
+  assert.equal(stale.settled,true);
+  assert.equal(stale.usage.steps.duplicates,1);
+  const conflict=await run([event('first','stop'),event('first','length')]);
+  assert.equal(conflict.artifact,null);
+  assert.equal(conflict.settled,false);
+  assert.equal(conflict.usage.steps.conflict,true);
+  const missingIdentity=await run([event(undefined,'length'),event(undefined,'stop')]);
+  assert.equal(missingIdentity.artifact,null);
+  assert.equal(missingIdentity.settled,false);
+  const unknown=classifyOutput({code:0,finishReason:'error',output:'Incomplete',kind:'brief'});
+  assert.equal(unknown.artifact,null);
+  assert.equal(unknown.settled,false);
+});
+
 test('OpenCode diagnostics disclose only a fixed safe category',()=>{
   const secret='PRIVATE_SENTINEL';
   const hint=classifyDiagnostic('ECONNREFUSED '+secret);

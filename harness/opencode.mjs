@@ -6,10 +6,10 @@ import {createInterface} from 'node:readline';
 import {ollama,ollamaEndpoint} from './providers.mjs';
 import {llamaCpp} from './llamacpp.mjs';
 import {createInferenceBroker} from './inference-broker.mjs';
+import {createStepReceipt} from './opencode-usage.mjs';
 
 const fallbackExecutable=fileURLToPath(new URL('../work/paperclip-evaluation/node_modules/opencode-windows-x64/bin/opencode.exe',import.meta.url));
 const root=fileURLToPath(new URL('./.state/opencode/',import.meta.url));
-const number=value=>Number.isSafeInteger(value)&&value>=0 ? value : null;
 
 export function selectOpenCodeExecutable(value,{platform=process.platform,fallback=fallbackExecutable}={}) {
   if(value===undefined)return fallback;
@@ -51,12 +51,13 @@ export function classifyDiagnostic(text) {
 }
 
 export function classifyOutput({code,failure,finishReason,output,kind,filename,usage,sessionId,diagnostic}) {
-  const settled=code===0&&!failure&&typeof finishReason==='string';
+  const settled=code===0&&!failure&&['stop','length'].includes(finishReason);
   const problem=failure ?? (code===null?'OpenCode ended without an exit code.'
     : code!==0?'OpenCode exited with code '+code+'. '+(diagnostic??'Check the local model and recovery status.')
     : typeof finishReason!=='string'?'OpenCode did not report a completion event.'
+    : finishReason!=='stop'?'OpenCode did not report a complete proposal.'
     : 'OpenCode did not return a complete proposal.');
-  if (!settled || !output.trim() || finishReason==='length') return {
+  if (!settled || !output.trim() || finishReason!=='stop') return {
     artifact:null,usage,sessionId,settled,problem,
   };
   const fenced=/^```[^\n]*\n([\s\S]*?)\n```\s*$/.exec(output.trim());
@@ -73,6 +74,7 @@ export function classifyOutput({code,failure,finishReason,output,kind,filename,u
 export async function collectOpenCode(child,task,{signal,progress,terminal}) {
   terminal('OpenCode started with a local model and tool permissions set to deny.');
   let output='', usage=null, sessionId=null, failure, stopped=false, finishReason, diagnostic, stderrTail='';
+  const receipt=createStepReceipt();
   const stop=()=>{ stopped=true; child.kill(); };
   signal.addEventListener('abort',stop,{once:true});
   if (signal.aborted) stop();
@@ -105,10 +107,10 @@ export async function collectOpenCode(child,task,{signal,progress,terminal}) {
         terminal('OpenCode returned proposal text.');
         if (output.length>24000) { failure='OpenCode output exceeded the review limit.'; child.kill(); break; }
       } else if (event.type==='step_finish') {
-        const tokens=event.part?.tokens;
-        finishReason=event.part?.reason;
-        if (tokens) usage={evidence:'OpenCode reported', input:number(tokens.input), output:number(tokens.output),
-          cached:number(tokens.cache?.read), reasoning:number(tokens.reasoning), generationMs:null, loadMs:null, providerCharge:null};
+        const observed=receipt.observe(event);
+        if(observed.unsafe) failure='OpenCode reported conflicting or ambiguous step events. The run needs reconciliation.';
+        else if(!observed.duplicate)finishReason=event.part?.reason;
+        usage=receipt.snapshot();
       }
     }
   })();

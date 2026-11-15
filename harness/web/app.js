@@ -1,6 +1,6 @@
 import {createObserver} from './observer.js';
 import {bindExportDialog} from './export-dialog.js';
-import {summarizeUsage} from './usage.js';
+import {summarizeUsage,describeStepReceipt} from './usage.js';
 import {describeProgress,progressAnnouncement} from './progress.js';
 import {bindRemovalDialog} from './removal-dialog.js';
 import {diagnosticMessages} from './route-diagnostics.js';
@@ -244,28 +244,40 @@ $('progress').after(cancel);
 
 function renderUsage() {
   const box=$('usage');
-  const expanded=new Map([...box.querySelectorAll('details')].map(node=>[node.dataset.attempt,node.open]));
-  const focused=document.activeElement?.closest('#usage details')?.dataset.attempt;
+  const expanded=new Map([...box.querySelectorAll('details[data-attempt]')].map(node=>[node.dataset.attempt,node.open]));
+  const expandedSteps=new Set([...box.querySelectorAll('details[data-steps]')].filter(node=>node.open).map(node=>node.dataset.steps));
+  const focused=document.activeElement?.closest('#usage details[data-attempt]')?.dataset.attempt;
+  const focusedSteps=document.activeElement?.closest('#usage details[data-steps]')?.dataset.steps;
   box.replaceChildren();
   if (!task.attempts.length) box.append(element('p','Usage appears after a run.'));
   const complete=task.attempts.filter(attempt=>['provider reported','OpenCode reported'].includes(attempt.usage?.evidence));
   const coverage=summarizeUsage(task.attempts);
   if (coverage.attempts) {
     box.append(element('p',coverage.attempts+' attempt(s): '+coverage.finished+' with a recorded outcome, '+coverage.unresolved+
-      ' unresolved, '+coverage.active+' active. '+coverage.reported+' have provider-reported usage.'));
+      ' unresolved, '+coverage.active+' active. '+coverage.observed+' have usage events and '+coverage.reported+' have numeric fields.'));
     if (coverage.totalElapsedMs!==null) box.append(element('p','Recorded local attempt time: '+seconds(coverage.totalElapsedMs)+
       ' across '+coverage.timed+' of '+coverage.ended+' locally ended attempt(s), including failures and retries. Unresolved work may continue beyond the recorded time.'));
-    if (coverage.missing) box.append(element('p',coverage.missing+' attempt(s) have no provider usage receipt. Missing values are not counted as zero.'));
+    if (coverage.missing) box.append(element('p',coverage.missing+' ended attempt(s) have no usable numeric usage fields. Missing values are not counted as zero.'));
     if (coverage.pending) box.append(element('p',coverage.pending+' active attempt(s) are still awaiting a final usage receipt.'));
-    const counters=element('dl');
-    definition(counters,[['Reported input tokens',coverage.counters.input],['Reported output tokens',coverage.counters.output],
-      ['Reported cached input tokens',coverage.counters.cached],['Reported reasoning tokens',coverage.counters.reasoning]].map(([label,item])=>{
-      const amount=item.overflow?'Unavailable: reported counts exceed the safe display range'
-        :item.value===null?'Unavailable':item.value.toLocaleString()+' reported';
-      return [label,amount+' across '+item.reported+' of '+item.attempts+' attempts'+
-        (item.partial?' ('+item.partial+' partial OpenCode step'+(item.partial===1?'':'s')+')':'')];
-    }));
-    box.append(counters);
+    for(const [key,title] of [['provider','Direct provider reporting'],['opencode','OpenCode engine reporting']]) {
+      const group=coverage.groups[key];
+      if(!group.attempts)continue;
+      box.append(element('h3',title));
+      const counters=element('dl');
+      const labels=key==='opencode'
+        ?[['OpenCode input, engine-defined','input'],['OpenCode output, engine-defined','output'],
+          ['OpenCode cache read','cached'],['OpenCode cache write','cacheWrite'],['OpenCode reasoning','reasoning']]
+        :[['Provider input','input'],['Provider output','output'],['Provider cache read','cached'],['Provider reasoning','reasoning']];
+      definition(counters,labels.map(([label,field])=>{
+        const item=group.counters[field];
+        const amount=item.overflow?'Unavailable: reported counts exceed the safe display range'
+          :item.value===null?'Unavailable':item.value.toLocaleString()+' reported';
+        return [label,amount+' across '+item.reported+' of '+item.attempts+' attempts'+
+          (item.partial?' ('+item.partial+' OpenCode attempt'+(item.partial===1?'':'s')+' with partial coverage)':'')];
+      }));
+      box.append(counters);
+    }
+    box.append(element('p','OpenCode can normalize token categories and use zero for missing provider values. Its figures are engine-reported, not a provider invoice, and are not combined with direct provider figures.'));
     box.append(element('p','Cache and reasoning values are provider-reported categories. They may overlap other token counts and should not be added together.'));
     box.append(element('p','The endpoint is on this computer, but any upstream destination and provider charges are not independently verified. Electricity and hardware costs are not included.'));
   }
@@ -284,22 +296,45 @@ function renderUsage() {
     detail.open=expanded.get(attempt.id) ?? i===task.attempts.length-1;
     detail.append(element('summary','Attempt '+(i+1)+' · '+attempt.model+' · '+(labels[attempt.status]??attempt.status)));
     const usage=attempt.usage;
+    const openCodeUsage=usage?.evidence==='OpenCode reported';
     const dl=element('dl');
+    const stepReceipt=describeStepReceipt(usage);
     definition(dl,[['Evidence',usage?.evidence],['Receipt coverage',usage?.evidence==='OpenCode reported'
-      ? 'Last reported OpenCode step. Earlier or missing steps are not included.'
+      ? stepReceipt?'Totals cover recorded steps only when identity and the relevant counts allow. Missing events are not known.'
+        :'Last reported OpenCode step. Earlier or missing steps are not included.'
       : usage?.evidence==='provider reported'?'Final provider response; missing fields remain unavailable.':null],
       ['Route',attempt.provider==='fixture'?'Synthetic fixture':attempt.backend==='llamacpp'?'OpenCode → loopback llama.cpp':
         attempt.provider==='opencode'?'OpenCode → loopback Ollama':'Loopback Ollama endpoint'],
-      ['Quantization',attempt.quantization],['Input tokens',usage?.input],['Cached input tokens',usage?.cached],
-      ['Output tokens',usage?.output],['Model load',seconds(usage?.loadMs)],['Prompt evaluation',seconds(usage?.promptMs)],
+      ['Quantization',attempt.quantization],[openCodeUsage?'OpenCode input, engine-defined':'Input tokens',usage?.input],
+      ['Cached input tokens',usage?.cached],[openCodeUsage?'OpenCode cache write':'Cache write tokens',usage?.cacheWrite],
+      [openCodeUsage?'OpenCode output, engine-defined':'Output tokens',usage?.output],['Model load',seconds(usage?.loadMs)],['Prompt evaluation',seconds(usage?.promptMs)],
       ['Reported reasoning tokens',usage?.reasoning],
       ['Generation',seconds(usage?.generationMs)],['Attempt wall time',seconds(attempt.elapsedMs)],
       ['Provider reported total',seconds(usage?.providerMs)],
       ['Generation rate',usage?.generationMs && usage.output!=null?(usage.output*1000/usage.generationMs).toFixed(2)+' tokens/s':null],
       ['Provider charge',usage?.providerCharge===0?'Legacy zero value; provider charge not independently verified':null]]);
     detail.append(dl);
+    if(stepReceipt) {
+      const steps=element('details');
+      steps.dataset.steps=attempt.id;
+      steps.open=expandedSteps.has(attempt.id);
+      steps.append(element('summary','Observed OpenCode steps ('+stepReceipt.items.length+' recorded)'));
+      for(const message of stepReceipt.notes)steps.append(element('p',message));
+      const list=element('ol');
+      for(const item of stepReceipt.items) {
+        const row=element('li');
+        const metrics=element('dl');
+        definition(metrics,[['OpenCode input, engine-defined',item.input],['OpenCode output, engine-defined',item.output],
+          ['Cache read tokens',item.cached],['Cache write tokens',item.cacheWrite],['Reasoning tokens',item.reasoning]]);
+        row.append(metrics);
+        list.append(row);
+      }
+      steps.append(list);
+      detail.append(steps);
+    }
     box.append(detail);
-    if (focused===attempt.id) detail.querySelector('summary').focus({preventScroll:true});
+    if (focusedSteps===attempt.id) detail.querySelector('details[data-steps] summary')?.focus({preventScroll:true});
+    else if (focused===attempt.id) detail.querySelector('summary').focus({preventScroll:true});
   }
 }
 function renderTerminal(attempt) {
