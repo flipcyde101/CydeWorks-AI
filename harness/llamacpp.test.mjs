@@ -28,3 +28,23 @@ test('invalid ports, private path identifiers, and non-llama services are held',
   const unavailable=createLlamaCpp({port:'12345',transport:async()=>{throw Error('PRIVATE_PATH');}});
   await assert.rejects(()=>unavailable.models(),error=>!/PRIVATE_PATH/.test(error.message));
 });
+
+test('recognized llama.cpp quantization is labeled as server metadata and affects the fingerprint',async()=>{
+  const reported=async ftype=>(await createLlamaCpp({port:'12345',transport:transportFor({...model,
+    meta:{...model.meta,ftype}})}).models())[0];
+  const medium=await reported('Q4_K - Medium');
+  assert.equal(medium.quantization,'Q4_K - Medium');
+  assert.equal(medium.identityKind,'server-metadata');
+  assert.notEqual(medium.fingerprint,(await reported('Q4_K - Small')).fingerprint);
+  assert.equal((await reported('C:\\PRIVATE\\model.gguf')).quantization,null);
+  assert.doesNotMatch(JSON.stringify(await reported('C:\\PRIVATE\\model.gguf')),/PRIVATE/);
+  assert.equal((await reported('Q8_K_L - Large')).quantization,null);
+  assert.equal((await reported('all F32')).quantization,'all F32');
+  assert.equal((await reported('IQ4_XS - 4.25 bpw')).quantization,'IQ4_XS - 4.25 bpw');
+  assert.equal((await reported('(guessed) Q4_K - Medium')).quantization,'(guessed) Q4_K - Medium');
+  assert.equal((await reported(15)).quantization,null);
+  assert.notEqual((await reported('C:\\PRIVATE\\model.gguf')).fingerprint,
+    (await reported('C:\\OTHER\\model.gguf')).fingerprint);
+  assert.notEqual((await reported('\ud800')).fingerprint,(await reported('\ud801')).fingerprint);
+  await assert.rejects(()=>reported('x'.repeat(257)),/metadata/i);
+});

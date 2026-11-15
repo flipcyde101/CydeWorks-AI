@@ -61,13 +61,13 @@ The Ollama route is held if the local service reports cloud features enabled or 
 
 The OpenCode adapter can use an existing executable selected with the `BFE_OPENCODE_EXECUTABLE` environment variable before the preview starts. Supply an absolute path to a trusted executable. On Windows it must be a drive-letter path to an `.exe` file; network-style paths and command scripts are not accepted. For example, set `$env:BFE_OPENCODE_EXECUTABLE = 'C:\path\to\opencode.exe'` in the same PowerShell session before `npm start`. If the variable is unset, the preview uses its original Windows lab fallback at `work/paperclip-evaluation/node_modules/opencode-windows-x64/bin/opencode.exe`, relative to this repository root. Neither executable nor its dependencies are included. A file check does not verify the executable's trust or compatibility. The route remains unavailable if the path is invalid or the file is absent; the fixture remains available. Do not use the preview on sensitive or real repositories until an isolation boundary has been independently qualified.
 
-To discover a local llama.cpp server for OpenCode, set `BFE_LLAMACPP_PORT` to its loopback port before starting the preview. On PowerShell, for example, use `$env:BFE_LLAMACPP_PORT = '8080'`. The preview checks the server's health and model metadata and requires sufficient free memory. A fingerprint of the reported metadata helps detect changes, but does not verify the model weights. Requests and attached source are sent to that server through a loopback broker that rejects redirects. Network isolation, model quality and live terminal behavior need separate qualification.
+To discover a local llama.cpp server for OpenCode, set `BFE_LLAMACPP_PORT` to its loopback port before starting the preview. On PowerShell, for example, use `$env:BFE_LLAMACPP_PORT = '8080'`. The preview checks the server's health and model metadata and requires sufficient free memory. It displays a recognized server-reported quantization when available. A fingerprint of the reported metadata helps detect changes, but neither the label nor the fingerprint verifies the model weights. Requests and attached source are sent to that server through a loopback broker that rejects redirects. Network isolation, model quality and live terminal behavior need separate qualification.
 
 The Electron desktop directory is source and a dependency lockfile only. Native execution, signed packaging, OS acceptance, update, rollback and cross-platform delivery remain unverified.
 
 ## Tests
 
-From `harness`, run `npm test`. The latest complete run of the source used for this snapshot passed 119 synthetic tests. These tests do not establish model quality, protected repository execution or a signed desktop release.
+From `harness`, run `npm test`. The latest complete run of the source used for this snapshot passed 120 synthetic tests. These tests do not establish model quality, protected repository execution or a signed desktop release.
 
 ## License
 

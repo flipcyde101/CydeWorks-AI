@@ -11,7 +11,7 @@ test('the preview lists a configured llama.cpp route and holds changed metadata 
     response.setHeader('content-type','application/json');
     if(request.url==='/health')return response.end(JSON.stringify({status:'ok'}));
     if(request.url==='/v1/models')return response.end(JSON.stringify({data:[{id:'synthetic-model',
-      owned_by:'llamacpp',meta:{size:1,n_ctx:4096}}]}));
+      owned_by:'llamacpp',meta:{size:1,n_ctx:4096,ftype:'Q4_K - Medium'}}]}));
     response.writeHead(404);response.end();
   });
   for(const server of [ollama,llama]){server.listen(0,'127.0.0.1');await once(server,'listening');}
@@ -32,6 +32,7 @@ test('the preview lists a configured llama.cpp route and holds changed metadata 
   const routes=await (await fetch(origin+'/api/models',{headers:{Cookie:cookie}})).json();
   const route=routes.models.find(item=>item.engine==='opencode'&&item.backend==='llamacpp');
   assert.equal(route?.id,'synthetic-model');
+  assert.equal(route.quantization,'Q4_K - Medium');
   assert.match(route.fingerprint,/^[a-f0-9]{64}$/);
   assert.equal(routes.diagnostics.ollama.cloud,'enabled');
   const task=await (await post('/api/tasks',{title:'Synthetic',kind:'change',filename:'example.js',

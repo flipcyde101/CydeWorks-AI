@@ -306,7 +306,8 @@ function renderUsage() {
       : usage?.evidence==='provider reported'?'Final provider response; missing fields remain unavailable.':null],
       ['Route',attempt.provider==='fixture'?'Synthetic fixture':attempt.backend==='llamacpp'?'OpenCode → loopback llama.cpp':
         attempt.provider==='opencode'?'OpenCode → loopback Ollama':'Loopback Ollama endpoint'],
-      ['Quantization',attempt.quantization],[openCodeUsage?'OpenCode input, engine-defined':'Input tokens',usage?.input],
+      [attempt.backend==='llamacpp'?'Quantization (server reported)':'Quantization',attempt.quantization],
+      [openCodeUsage?'OpenCode input, engine-defined':'Input tokens',usage?.input],
       ['Cached input tokens',usage?.cached],[openCodeUsage?'OpenCode cache write':'Cache write tokens',usage?.cacheWrite],
       [openCodeUsage?'OpenCode output, engine-defined':'Output tokens',usage?.output],['Model load',seconds(usage?.loadMs)],['Prompt evaluation',seconds(usage?.promptMs)],
       ['Reported reasoning tokens',usage?.reasoning],
