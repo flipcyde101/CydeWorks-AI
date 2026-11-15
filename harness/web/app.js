@@ -4,6 +4,7 @@ import {summarizeUsage,describeStepReceipt} from './usage.js';
 import {describeProgress,progressAnnouncement} from './progress.js';
 import {bindRemovalDialog} from './removal-dialog.js';
 import {diagnosticMessages} from './route-diagnostics.js';
+import {bindProposalEditor} from './proposal-editor.js';
 const $ = id => document.getElementById(id);
 const form = $('create');
 const field = name => form.elements.namedItem(name);
@@ -408,8 +409,11 @@ function render() {
   $('result').hidden=!attempt?.artifact;
   if (attempt?.artifact) {
     $('summary').textContent=attempt.artifact.summary;
-    $('raw-proposal').hidden=!attempt.artifact.rawContent;
-    $('raw-proposal-content').textContent=attempt.artifact.rawContent??'';
+    const originalRaw=attempt.originalArtifact?.rawContent??attempt.artifact.rawContent;
+    $('raw-proposal').hidden=!originalRaw;
+    $('raw-proposal-content').textContent=originalRaw??'';
+    $('original-proposal').hidden=!attempt.originalArtifact?.content;
+    $('original-proposal-content').textContent=attempt.originalArtifact?.content??'';
     $('before').textContent=task.source;
     $('artifact').textContent=attempt.artifact.content;
     $('patch-review').hidden=!attempt.artifact.patch;
@@ -421,13 +425,14 @@ function render() {
       return li;
     }));
     $('accept').hidden=$('reject').hidden=task.status!=='review';
+    $('edit-proposal').hidden=task.status!=='review';
     $('accept').disabled=attempt.checks.some(check=>!check.pass);
     $('download').hidden=task.status!=='accepted';
     $('download-patch').hidden=task.status!=='accepted'||!attempt.artifact.patch;
   }
   renderUsage();
   $('events').replaceChildren(...task.events.map(event=>element('li',new Date(event.at).toLocaleString()+' · '+event.event.replaceAll('.',' / ').replaceAll('_',' '))));
-  for (const id of ['run-button','terminal-take','terminal-release','terminal-status','terminal-stop','edit','reject']) {
+  for (const id of ['run-button','terminal-take','terminal-release','terminal-status','terminal-stop','edit','edit-proposal','reject']) {
     $(id).disabled=connection!=='connected'||needsReconcile;
   }
   cancel.disabled=connection!=='connected'||needsReconcile;
@@ -508,6 +513,14 @@ for (const [id,decision] of [['accept','accepted'],['reject','rejected']]) $(id)
   render();
   await refreshList();
 });
+bindProposalEditor({openButton:$('edit-proposal'),dialog:$('proposal-dialog'),form:$('proposal-form'),
+  content:$('proposal-content'),status:$('proposal-status'),saveButton:$('proposal-save'),cancelButton:$('proposal-cancel'),
+  normalizeChoice:$('proposal-normalize'),normalizeGroup:$('proposal-normalize-group'),
+  current:()=>task?{id:task.id,version:task.version,status:task.status,artifact:task.attempts.at(-1)?.artifact}:null,
+  submit:(id,body)=>api('/api/tasks/'+id+'/revise',body),onSaved:(id,result)=>{
+    if(task?.id===id && result.version>=task.version) {task=result;render();note('Edited proposal saved for review.');}
+    void refreshList().catch(()=>note('Edited proposal saved, but the task list could not be refreshed.'));
+  }});
 $('download').onclick=()=>download(task.kind==='change'?'proposed-'+task.filename:'brief.md',task.attempts.at(-1).artifact.content);
 $('download-patch').onclick=()=>download('proposal.patch',task.attempts.at(-1).artifact.patch);
 bindExportDialog({openButton:$('export'),dialog:$('export-dialog'),mode:$('export-mode'),
@@ -524,7 +537,7 @@ bindRemovalDialog({openButton:$('remove-task'),dialog:$('removal-dialog'),target
       form.reset();
       for(const name of ['title','request','source','filename','expected'])field(name).value='';
       field('kind').onchange();
-      for(const name of ['task-title','status','scope-meta','source','before','artifact','summary','checks','patch','events','usage','progress'])
+      for(const name of ['task-title','status','scope-meta','source','before','artifact','summary','checks','patch','events','usage','progress','original-proposal-content','raw-proposal-content'])
         $(name).replaceChildren();
       $('detail').hidden=true;$('compose').hidden=false;
     }

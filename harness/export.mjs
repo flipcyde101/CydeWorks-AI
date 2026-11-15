@@ -24,7 +24,7 @@ function minimalAttempt(attempt) {
 export function exportTask(task,mode='minimal') {
   if (mode==='standard') {
     const {source,request,expected,attempts,...meta}=task;
-    return {schema:1,mode,task:{...meta,attempts:attempts.map(({artifact,checks,...attempt})=>({...attempt,checks}))}};
+    return {schema:1,mode,task:{...meta,attempts:attempts.map(({artifact,originalArtifact,checks,...attempt})=>({...attempt,checks}))}};
   }
   if (mode!=='minimal') throw Object.assign(Error('Choose a supported export mode.'),{status:400});
   return {schema:2,mode,task:{

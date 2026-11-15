@@ -60,6 +60,7 @@ const assets = new Map(await Promise.all([
   ['/progress.js','progress.js','text/javascript'],
   ['/removal-dialog.js','removal-dialog.js','text/javascript'],
   ['/route-diagnostics.js','route-diagnostics.js','text/javascript'],
+  ['/proposal-editor.js','proposal-editor.js','text/javascript'],
 ].map(async ([route,file,type]) => [route,{data:await readFile(resolve(root,'web',file)),type}])));
 let active;
 
@@ -260,7 +261,7 @@ const server=http.createServer(async (req,res) => {
       save(task,'task.created');
       return send(201,view(task));
     }
-    const match=/^\/api\/tasks\/([a-f0-9-]{36})(?:\/(scope|run|cancel|review|export|terminal|removal-preview|remove))?$/.exec(path);
+    const match=/^\/api\/tasks\/([a-f0-9-]{36})(?:\/(scope|run|cancel|review|revise|export|terminal|removal-preview|remove))?$/.exec(path);
     if (!match) fail(404,'Route not found.');
     const [,id,action]=match;
     if (req.method==='GET' && (!action || action==='export' || action==='removal-preview')) {
@@ -355,6 +356,23 @@ const server=http.createServer(async (req,res) => {
       // The executor owns its in-memory copy and records the final outcome.
       active.controller.abort();
       return send(202,{status:'cancelling'});
+    } else if (action==='revise') {
+      const attempt=latest(task);
+      if(task.status!=='review'||!attempt?.artifact||data.artifactHash!==attempt.artifact.sha256)
+        fail(409,'The proposal changed or is no longer reviewable.');
+      const content=need(data.content,12000,'proposal');
+      if(content===attempt.artifact.content)fail(400,'The proposal has no changes to save.');
+      if((attempt.operatorEdits?.length??0)>=20)fail(409,'This attempt has reached its edit limit.');
+      const revised=inspect(task,{artifact:{summary:'Edited by the operator. Review the changes and checks.',content}});
+      if(!revised.artifact)fail(400,'The edited proposal could not be reviewed.');
+      const previous=attempt.artifact;
+      attempt.originalArtifact ??= previous;
+      attempt.operatorEdits ??= [];
+      attempt.operatorEdits.push({previousHash:previous.sha256,artifactHash:revised.artifact.sha256,at:now()});
+      attempt.artifact=revised.artifact;
+      attempt.checks=revised.checks;
+      save(task,'proposal.operator_edited');
+      return send(200,view(task));
     } else if (action==='review') {
       const attempt=latest(task);
       if (task.status!=='review' || data.artifactHash!==attempt?.artifact?.sha256) fail(409,'The proposal changed or is no longer reviewable.');

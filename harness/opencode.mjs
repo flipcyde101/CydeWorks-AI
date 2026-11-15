@@ -67,7 +67,8 @@ export function classifyOutput({code,failure,finishReason,output,kind,filename,u
     ?lines.map(line=>/^(\d+): ?(.*)$/.exec(line)):[];
   const normalize=numbered.length===lines.length&&numbered.every((match,index)=>match&&Number(match[1])===index+1);
   const artifact=normalize?{summary:'OpenCode proposal. Sequential line numbers were removed.',
-    content:numbered.map(match=>match[2]).join('\n'),rawContent:output}:{summary:'OpenCode proposal',content:raw};
+    content:numbered.map(match=>match[2]).join('\n'),rawContent:output}:{summary:'OpenCode proposal',content:raw,
+      ...(kind==='change'&&raw!==output?{rawContent:output}:{})};
   return {artifact,usage,sessionId,settled:true};
 }
 

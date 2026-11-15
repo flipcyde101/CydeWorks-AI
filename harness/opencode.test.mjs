@@ -126,6 +126,10 @@ test('a numbered code proposal retains the original and removes only consistent 
   assert.match(result.artifact.summary,/line numbers were removed/i);
   const fenced=' \n```js\n1: const x = 1;\n2: export {x};\n```\n';
   assert.equal(classifyOutput({code:0,finishReason:'stop',kind:'change',filename:'example.js',output:fenced}).artifact.rawContent,fenced);
+  const ordinaryFence='```js\nconst x = 1;\n```\n';
+  const plain=classifyOutput({code:0,finishReason:'stop',kind:'change',filename:'example.js',output:ordinaryFence});
+  assert.equal(plain.artifact.content,'const x = 1;');
+  assert.equal(plain.artifact.rawContent,ordinaryFence);
   for(const other of [
     {filename:'notes.txt',output:numbered,kind:'change'},
     {filename:'example.js',output:'1: first\n3: third',kind:'change'},
