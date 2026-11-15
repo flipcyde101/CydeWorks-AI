@@ -4,6 +4,8 @@ import {resolve,win32,posix} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createInterface} from 'node:readline';
 import {ollama,ollamaEndpoint} from './providers.mjs';
+import {llamaCpp} from './llamacpp.mjs';
+import {createInferenceBroker} from './inference-broker.mjs';
 
 const fallbackExecutable=fileURLToPath(new URL('../work/paperclip-evaluation/node_modules/opencode-windows-x64/bin/opencode.exe',import.meta.url));
 const root=fileURLToPath(new URL('./.state/opencode/',import.meta.url));
@@ -48,7 +50,7 @@ export function classifyDiagnostic(text) {
   return null;
 }
 
-export function classifyOutput({code,failure,finishReason,output,kind,usage,sessionId,diagnostic}) {
+export function classifyOutput({code,failure,finishReason,output,kind,filename,usage,sessionId,diagnostic}) {
   const settled=code===0&&!failure&&typeof finishReason==='string';
   const problem=failure ?? (code===null?'OpenCode ended without an exit code.'
     : code!==0?'OpenCode exited with code '+code+'. '+(diagnostic??'Check the local model and recovery status.')
@@ -58,8 +60,14 @@ export function classifyOutput({code,failure,finishReason,output,kind,usage,sess
     artifact:null,usage,sessionId,settled,problem,
   };
   const fenced=/^```[^\n]*\n([\s\S]*?)\n```\s*$/.exec(output.trim());
-  return {artifact:{summary:'OpenCode proposal',content:kind==='change'?(fenced?.[1]??output.trim()):output},
-    usage,sessionId,settled:true};
+  const raw=kind==='change'?(fenced?.[1]??output.trim()):output;
+  const lines=raw.split('\n');
+  const numbered=kind==='change'&&/\.(?:js|mjs|cjs|ts|tsx|jsx|py)$/i.test(filename??'')&&lines.length>1
+    ?lines.map(line=>/^(\d+): ?(.*)$/.exec(line)):[];
+  const normalize=numbered.length===lines.length&&numbered.every((match,index)=>match&&Number(match[1])===index+1);
+  const artifact=normalize?{summary:'OpenCode proposal. Sequential line numbers were removed.',
+    content:numbered.map(match=>match[2]).join('\n'),rawContent:output}:{summary:'OpenCode proposal',content:raw};
+  return {artifact,usage,sessionId,settled:true};
 }
 
 export async function collectOpenCode(child,task,{signal,progress,terminal}) {
@@ -108,11 +116,11 @@ export async function collectOpenCode(child,task,{signal,progress,terminal}) {
     const [{code}]=await Promise.all([closed,consume]);
     terminal('OpenCode process exited'+(code===null?' after termination.':' with code '+code+'.'));
     if (stopped) {
-      const error=new Error('OpenCode process exit was observed. Ollama process termination was not verified.');
+      const error=new Error('OpenCode process exit was observed. Local model server termination was not verified.');
       error.processExited=true;
       throw error;
     }
-    return classifyOutput({code,failure,finishReason,output,kind:task.kind,usage,sessionId,diagnostic});
+    return classifyOutput({code,failure,finishReason,output,kind:task.kind,filename:task.filename,usage,sessionId,diagnostic});
   } catch (error) {
     if (error && typeof error==='object' && usage) error.partialUsage=usage;
     throw error;
@@ -121,16 +129,19 @@ export async function collectOpenCode(child,task,{signal,progress,terminal}) {
   }
 }
 
-export function createOpenCode({executablePath=executable,workspaceRoot=root,io={mkdir,writeFile},spawnProcess=spawn,provider=ollama}={}) {
+export function createOpenCode({executablePath=executable,workspaceRoot=root,io={mkdir,writeFile},spawnProcess=spawn,
+  provider=ollama,llamaProvider=llamaCpp,brokerFactory=createInferenceBroker}={}) {
   const candidate=selectOpenCodeExecutable(executablePath,{fallback:null});
   const adapter={
   availability:()=>openCodeAvailability({candidate}),
-  async models() {
+  async models({backend='ollama'}={}) {
     const state=await adapter.availability();
     if(state==='invalid')throw Error('Set an absolute path to the OpenCode executable.');
     if(state==='missing')throw Error('The configured OpenCode executable was not found.');
     if(state!=='present')throw Error('The configured OpenCode executable could not be checked.');
-    return provider.models();
+    if(backend==='llamacpp')return llamaProvider.models();
+    if(backend==='ollama')return (await provider.models()).map(model=>({...model,backend:'ollama'}));
+    throw Error('Choose a supported local model route.');
   },
   async run(task,{signal,progress,terminal,attemptId}) {
     if(!candidate)throw Error('Set an absolute path to the OpenCode executable.');
@@ -142,30 +153,37 @@ export function createOpenCode({executablePath=executable,workspaceRoot=root,io=
       ? task.source.split(/\n+/).filter(line=>line.trim()).map((line,i)=>'['+(i+1)+'] '+line).join('\n')
       : task.source;
     await io.writeFile(input,source,{flag:'wx'});
-    const config={
-      enabled_providers:['harness-ollama'],model,small_model:model,autoupdate:false,share:'disabled',
-      permission:{'*':'deny',external_directory:'deny'},
-      provider:{'harness-ollama':{npm:'@ai-sdk/openai-compatible',name:'CydeWorks AI local Ollama',
-        options:{baseURL:ollamaEndpoint+'/v1'},
-        models:{[task.model]:{name:task.model,limit:{context:4096,output:768},
-          options:{reasoningEffort:'none',reasoning_effort:'none'}}},
-      }},
-    };
-    const env=Object.fromEntries(['PATH','PATHEXT','SystemRoot','WINDIR','ComSpec'].filter(key=>process.env[key]).map(key=>[key,process.env[key]]));
-    for (const key of ['HOME','USERPROFILE','APPDATA','LOCALAPPDATA','TEMP','TMP','XDG_CONFIG_HOME','XDG_DATA_HOME','XDG_CACHE_HOME','XDG_STATE_HOME']) {
-      env[key]=resolve(dir,key);
-      await io.mkdir(env[key],{recursive:true});
+    const endpoint=task.backend==='llamacpp'?llamaProvider.endpoint:ollamaEndpoint;
+    if(!endpoint)throw Error('The selected local model endpoint is unavailable.');
+    const broker=await brokerFactory(endpoint,{signal,model:task.model});
+    try {
+      const config={
+        enabled_providers:['harness-ollama'],model,small_model:model,autoupdate:false,share:'disabled',
+        permission:{'*':'deny',external_directory:'deny'},
+        provider:{'harness-ollama':{npm:'@ai-sdk/openai-compatible',name:task.backend==='llamacpp'?'CydeWorks AI local llama.cpp':'CydeWorks AI local Ollama',
+          options:{baseURL:broker.endpoint+'/v1',headers:{'x-cydeworks-local':broker.token}},
+          models:{[task.model]:{name:task.model,limit:{context:4096,output:768},
+            options:{reasoningEffort:'none',reasoning_effort:'none'}}},
+        }},
+      };
+      const env=Object.fromEntries(['PATH','PATHEXT','SystemRoot','WINDIR','ComSpec'].filter(key=>process.env[key]).map(key=>[key,process.env[key]]));
+      for (const key of ['HOME','USERPROFILE','APPDATA','LOCALAPPDATA','TEMP','TMP','XDG_CONFIG_HOME','XDG_DATA_HOME','XDG_CACHE_HOME','XDG_STATE_HOME']) {
+        env[key]=resolve(dir,key);
+        await io.mkdir(env[key],{recursive:true});
+      }
+      Object.assign(env,{OPENCODE_CONFIG_CONTENT:JSON.stringify(config),OPENCODE_DISABLE_PROJECT_CONFIG:'true',
+        OPENCODE_DISABLE_MODELS_FETCH:'true',OPENCODE_DISABLE_AUTOUPDATE:'true',
+        OPENCODE_DISABLE_DEFAULT_PLUGINS:'true',OPENCODE_DISABLE_LSP_DOWNLOAD:'true',
+        OPENCODE_DISABLE_NONINTERACTIVE_TTY:'true'});
+      signal.throwIfAborted();
+      const child=spawnProcess(candidate,['run','--pure','--format','json','--model',model,'--file',input,'--title','CydeWorks AI approved task'],{
+        cwd:dir,env,windowsHide:true,stdio:['pipe','pipe','pipe'],
+      });
+      // Keep the approved request out of the operating system's command-line listing.
+      return await collectOpenCode(child,task,{signal,progress,terminal});
+    } finally {
+      await broker.close();
     }
-    Object.assign(env,{OPENCODE_CONFIG_CONTENT:JSON.stringify(config),OPENCODE_DISABLE_PROJECT_CONFIG:'true',
-      OPENCODE_DISABLE_MODELS_FETCH:'true',OPENCODE_DISABLE_AUTOUPDATE:'true',
-      OPENCODE_DISABLE_DEFAULT_PLUGINS:'true',OPENCODE_DISABLE_LSP_DOWNLOAD:'true',
-      OPENCODE_DISABLE_NONINTERACTIVE_TTY:'true'});
-    signal.throwIfAborted();
-    const child=spawnProcess(candidate,['run','--pure','--format','json','--model',model,'--file',input,'--title','CydeWorks AI approved task'],{
-      cwd:dir,env,windowsHide:true,stdio:['pipe','pipe','pipe'],
-    });
-    // Keep the approved request out of the operating system's command-line listing.
-    return collectOpenCode(child,task,{signal,progress,terminal});
   },
   };
   return adapter;

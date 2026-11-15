@@ -16,6 +16,7 @@ import {assessRoute,matchesModelIdentity} from './route.mjs';
 import {createOwnerLease} from './owner-lease.mjs';
 import {previewRemoval,verifyRemoval} from './removal.mjs';
 import {buildReadiness} from './readiness.mjs';
+import {llamaCpp} from './llamacpp.mjs';
 
 const root = dirname(fileURLToPath(import.meta.url));
 const port = Number(process.env.BFE_PORT || 15371);
@@ -111,22 +112,30 @@ function inspect(task, result) {
       return refs.length > 0 && refs.every(ref => +ref[1] >= 1 && +ref[1] <= count);
     })()}];
   const patch=task.kind==='change' ? unifiedPatch(task.filename,task.source,artifact.content) : null;
-  return {artifact:{summary:artifact.summary,content:artifact.content,sha256:hash(artifact.content),patch},checks};
+  return {artifact:{summary:artifact.summary,content:artifact.content,sha256:hash(artifact.content),patch,
+    ...(typeof artifact.rawContent==='string'&&artifact.rawContent.length<=24000?{rawContent:artifact.rawContent}:{})},checks};
 }
 
 async function execute(task, run) {
   const attempt = latest(task);
   try {
     const adapter = providers[attempt.provider];
-    const choices = await adapter.models();
-    const selected = choices.find(model => model.id === task.model);
+    const backend=attempt.backend??'ollama';
+    const choices = await adapter.models({backend});
+    const selected = choices.find(model => model.id === task.model &&
+      (model.backend??(attempt.provider==='fixture'?'fixture':'ollama'))===backend);
     if (!selected) throw Error('The selected local model is unavailable or exceeds the configured model limit.');
-    if(attempt.provider!=='fixture'&&!matchesModelIdentity(attempt.approvedModelDigest,selected.digest))
+    const approvedIdentity=backend==='llamacpp'?attempt.approvedModelFingerprint:attempt.approvedModelDigest;
+    const reportedIdentity=backend==='llamacpp'?selected.fingerprint:selected.digest;
+    if(attempt.provider!=='fixture'&&!matchesModelIdentity(approvedIdentity,reportedIdentity))
       throw Error('The model identity changed or is unavailable. Refresh routes and approve the current model again.');
     run.controller.signal.throwIfAborted();
     const readiness=assessRoute({...selected,engine:attempt.provider},freemem());
     if(!readiness.eligible)throw Error(readiness.reason);
-    attempt.modelDigest = selected.digest;
+    if(backend==='llamacpp') {
+      attempt.modelFingerprint=selected.fingerprint;
+      attempt.identityKind='server-metadata';
+    } else attempt.modelDigest=selected.digest;
     attempt.quantization = selected.quantization ?? null;
     run.controller.signal.throwIfAborted();
     attempt.execution.phase='dispatching';
@@ -134,7 +143,7 @@ async function execute(task, run) {
     // Persist before crossing the provider boundary. A crash after this point
     // is conservatively treated as an unknown outcome.
     save(task,'attempt.dispatching');
-    const result = await adapter.run(task, {
+    const result = await adapter.run({...task,backend}, {
       attemptId:attempt.id,
       signal:AbortSignal.any([run.controller.signal, AbortSignal.timeout(120000)]),
       progress(chars) { if (chars !== run.chars) { run.chars=chars; run.lastActivity=now(); } },
@@ -218,15 +227,21 @@ const server=http.createServer(async (req,res) => {
     const cookie=req.headers.cookie?.split(';').map(value=>value.trim()).find(value=>value.startsWith('bfe_session='));
     if (!equal(cookie?.slice('bfe_session='.length),session)) fail(401,'Unlock this workspace with its local access.key file.');
     if (req.method==='GET' && path==='/api/models') {
-      const [inspection,codeCheck]=await Promise.allSettled([ollama.inspect(),opencode.availability()]);
+      const [inspection,codeCheck,llamaCheck]=await Promise.allSettled([ollama.inspect(),opencode.availability(),llamaCpp.inspect()]);
       const installed=inspection.status==='fulfilled'?inspection.value.models:[];
       const engines=codeCheck.status==='fulfilled'&&codeCheck.value==='present'?installed:[];
+      const llamaModels=codeCheck.status==='fulfilled'&&codeCheck.value==='present'&&llamaCheck.status==='fulfilled'
+        ?llamaCheck.value.models:[];
       const diagnostics=buildReadiness(inspection,codeCheck);
+      if(llamaCpp.configured&&llamaCheck.status==='rejected')diagnostics.messages.push({code:'llamacpp_unavailable',
+        text:'Could not verify the configured local llama.cpp model. Check the service and refresh routes.'});
       const available=freemem();
       const models=[...engines.map(model=>({...model,engine:'opencode'})),
+        ...llamaModels.map(model=>({...model,engine:'opencode'})),
         ...installed.map(model=>({...model,engine:'ollama'})),
         ...(await fixture.models()).map(model=>({...model,engine:'fixture'}))];
-      return send(200,{models:models.map(model=>({...model,endpoint:model.engine==='fixture'?null:ollamaEndpoint,
+      return send(200,{models:models.map(model=>({...model,endpoint:model.engine==='fixture'?null:
+        model.backend==='llamacpp'?llamaCpp.endpoint:ollamaEndpoint,
         readiness:assessRoute(model,available)})),diagnostics});
     }
     if (req.method==='GET' && path==='/api/tasks') {
@@ -314,11 +329,17 @@ const server=http.createServer(async (req,res) => {
       task.model=need(data.model,100,'model');
       const provider=data.engine ?? (task.model==='fixture'?'fixture':'ollama');
       if (!Object.hasOwn(providers,provider) || (provider==='fixture')!==(task.model==='fixture')) fail(400,'Choose a supported route.');
-      const approvedModelDigest=provider==='fixture'?null:data.modelDigest;
-      if(provider!=='fixture'&&!matchesModelIdentity(approvedModelDigest,approvedModelDigest))
-        fail(400,'Refresh routes and select a model with a reported digest.');
+      const backend=provider==='fixture'?'fixture':data.backend??'ollama';
+      if(!['fixture','ollama','llamacpp'].includes(backend)||(backend==='llamacpp'&&provider!=='opencode')||
+          (backend==='fixture'&&provider!=='fixture'))fail(400,'Choose a supported local model route.');
+      const approvedModelDigest=provider==='fixture'||backend==='llamacpp'?null:data.modelDigest;
+      const approvedModelFingerprint=backend==='llamacpp'?data.modelFingerprint:null;
+      const approvedIdentity=backend==='llamacpp'?approvedModelFingerprint:approvedModelDigest;
+      if(provider!=='fixture'&&!matchesModelIdentity(approvedIdentity,approvedIdentity))
+        fail(400,'Refresh routes and select a model with available identity information.');
       const attempt={id:randomUUID(), model:task.model,provider,started:now(),status:'running', usage:null,
-        approvedModelDigest,scopeHash:hash(JSON.stringify([task.sourceHash,task.request,task.expected,task.kind,task.model,provider,approvedModelDigest]))};
+        backend,approvedModelDigest,approvedModelFingerprint,
+        scopeHash:hash(JSON.stringify([task.sourceHash,task.request,task.expected,task.kind,task.model,provider,backend,approvedIdentity]))};
       attempt.execution={phase:'claimed',claimId:attempt.id,claimedAt:now()};
       task.attempts.push(attempt);
       task.status='running';

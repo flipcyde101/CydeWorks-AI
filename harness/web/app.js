@@ -13,7 +13,8 @@ let actionRevision=0;
 const resumeKey='bfe-last-task';
 const remember=id=>{try { if (id) sessionStorage.setItem(resumeKey,id); else sessionStorage.removeItem(resumeKey); } catch { /* Storage may be disabled. */ }};
 const remembered=()=>{try { return sessionStorage.getItem(resumeKey); } catch { return null; }};
-const routeKey=model=>model.engine+'/'+model.id;
+const routeBackend=model=>model.engine==='fixture'?'fixture':model.backend??'ollama';
+const routeKey=model=>JSON.stringify([model.engine,routeBackend(model),model.id]);
 
 function element(tag,text) {
   const node=document.createElement(tag);
@@ -139,18 +140,20 @@ function watchList() {
 }
 function showRoute() {
   const model=models.find(item=>routeKey(item)===$('model').value);
-  const destination=model?.id==='fixture'
+  const destination=model?.engine==='fixture'
     ? 'Synthetic fixture. This route generates a sample without contacting a model.'
+    : model?.backend==='llamacpp' ? 'OpenCode sends the approved request and source to llama.cpp on this computer ('+model.endpoint+'). The server controls model execution; network isolation is not verified.'
     : model ? (model.engine==='opencode'?'OpenCode → ':'')+'Ollama endpoint on this computer ('+model.endpoint+') receives the approved request and source. The server controls model execution; its settings may change, and network isolation is not verified.'
       : 'No eligible route is selected.';
-  $('destination').textContent=destination+(model?.digest?' Ollama reported this digest at preflight: '+model.digest.slice(0,12)+
+  $('destination').textContent=destination+(model?.fingerprint?' The fingerprint represents server-reported metadata, not the model weights.':
+    model?.digest?' Ollama reported this digest at preflight: '+model.digest.slice(0,12)+
     '… The model tag could change before execution.':'')+
     (model?.readiness?.reason?' '+model.readiness.reason:'');
 }
 function populateRoutes(inventory,preferred) {
   models=inventory.models;
   $('model').replaceChildren(...models.map(model=>{
-    const label=model.engine==='opencode'?'OpenCode · ':model.engine==='ollama'?'Ollama · ':'';
+    const label=model.backend==='llamacpp'?'OpenCode · llama.cpp · ':model.engine==='opencode'?'OpenCode · ':model.engine==='ollama'?'Ollama · ':'';
     const option=element('option',label+model.label+(model.quantization?' · '+model.quantization:'')+
       (model.readiness?.eligible?'':' (not ready)'));
     option.value=routeKey(model);
@@ -158,12 +161,13 @@ function populateRoutes(inventory,preferred) {
     return option;
   }));
   const unavailable=models.filter(model=>!model.readiness?.eligible).map(model=>
-    element('li',(model.engine==='opencode'?'OpenCode · ':model.engine==='ollama'?'Ollama · ':'')+
+    element('li',(model.backend==='llamacpp'?'OpenCode · llama.cpp · ':model.engine==='opencode'?'OpenCode · ':model.engine==='ollama'?'Ollama · ':'')+
       model.label+': '+(model.readiness?.reason??'Availability is unknown.')));
   const diagnosticRows=diagnosticMessages(inventory).map(message=>element('li',message));
   $('route-exclusions').replaceChildren(...diagnosticRows,...unavailable);
   const selected=models.find(model=>routeKey(model)===preferred&&model.readiness?.eligible) ??
-    models.find(model=>model.id===task?.model&&model.engine===task.attempts.at(-1)?.provider&&model.readiness?.eligible) ??
+    models.find(model=>model.id===task?.model&&model.engine===task.attempts.at(-1)?.provider&&
+      routeBackend(model)===(task.attempts.at(-1)?.backend??(task.attempts.at(-1)?.provider==='fixture'?'fixture':'ollama'))&&model.readiness?.eligible) ??
     [...models].filter(model=>model.bytes&&model.readiness?.eligible).sort((a,b)=>a.bytes-b.bytes)[0] ??
     models.find(model=>model.readiness?.eligible);
   $('model').value=selected?routeKey(selected):'';
@@ -284,7 +288,8 @@ function renderUsage() {
     definition(dl,[['Evidence',usage?.evidence],['Receipt coverage',usage?.evidence==='OpenCode reported'
       ? 'Last reported OpenCode step. Earlier or missing steps are not included.'
       : usage?.evidence==='provider reported'?'Final provider response; missing fields remain unavailable.':null],
-      ['Route',attempt.provider==='fixture'?'Synthetic fixture':attempt.provider==='opencode'?'OpenCode → loopback Ollama':'Loopback Ollama endpoint'],
+      ['Route',attempt.provider==='fixture'?'Synthetic fixture':attempt.backend==='llamacpp'?'OpenCode → loopback llama.cpp':
+        attempt.provider==='opencode'?'OpenCode → loopback Ollama':'Loopback Ollama endpoint'],
       ['Quantization',attempt.quantization],['Input tokens',usage?.input],['Cached input tokens',usage?.cached],
       ['Output tokens',usage?.output],['Model load',seconds(usage?.loadMs)],['Prompt evaluation',seconds(usage?.promptMs)],
       ['Reported reasoning tokens',usage?.reasoning],
@@ -368,6 +373,8 @@ function render() {
   $('result').hidden=!attempt?.artifact;
   if (attempt?.artifact) {
     $('summary').textContent=attempt.artifact.summary;
+    $('raw-proposal').hidden=!attempt.artifact.rawContent;
+    $('raw-proposal-content').textContent=attempt.artifact.rawContent??'';
     $('before').textContent=task.source;
     $('artifact').textContent=attempt.artifact.content;
     $('patch-review').hidden=!attempt.artifact.patch;
@@ -453,7 +460,7 @@ $('run').onsubmit=event=>{
     const route=models.find(model=>routeKey(model)===$('model').value);
     if (!route?.readiness?.eligible) throw Error('Select an eligible route or refresh the route list.');
     task=await api(path()+'/run',{version:task.version,sourceHash:task.sourceHash,model:route.id,engine:route.engine,
-      modelDigest:route.digest??null,approve:$('approve').checked});
+      backend:routeBackend(route),modelDigest:route.digest??null,modelFingerprint:route.fingerprint??null,approve:$('approve').checked});
     detached=false;
     $('approve').checked=false;
     render();

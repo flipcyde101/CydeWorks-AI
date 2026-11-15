@@ -77,3 +77,33 @@ test('an invalid configured executable cannot be run even through the adapter di
   await assert.rejects(()=>adapter.run({},{signal:new AbortController().signal}),/absolute path/i);
   assert.equal(touched,false);
 });
+
+test('OpenCode sends a selected llama.cpp route to its configured loopback endpoint',async()=>{
+  const candidate=resolve('synthetic-opencode.exe');
+  let configuration,closed=false;
+  const spawnProcess=(_file,_args,options)=>{
+    configuration=JSON.parse(options.env.OPENCODE_CONFIG_CONTENT);
+    const child=new EventEmitter();
+    child.stdin=new PassThrough();child.stdout=new PassThrough();child.stderr=new PassThrough();child.kill=()=>{};
+    setImmediate(()=>{
+      child.stdout.write(JSON.stringify({type:'text',part:{text:'Synthetic result'}})+'\n');
+      child.stdout.write(JSON.stringify({type:'step_finish',part:{reason:'stop'}})+'\n');
+      child.stdout.end();child.stderr.end();child.emit('close',0,null);
+    });
+    return child;
+  };
+  const adapter=createOpenCode({executablePath:candidate,workspaceRoot:resolve('synthetic-work'),
+    io:{mkdir:async()=>{},writeFile:async()=>{}},spawnProcess,
+    brokerFactory:async(target,options)=>{
+      assert.equal(target,'http://127.0.0.1:8080');
+      assert.equal(options.model,'synthetic');
+      return {endpoint:'http://127.0.0.1:45678',token:'synthetic-token',close:async()=>{closed=true;}};
+    },
+    llamaProvider:{endpoint:'http://127.0.0.1:8080',models:async()=>[]}});
+  await adapter.run({kind:'change',backend:'llamacpp',source:'Synthetic',request:'Revise',model:'synthetic'},
+    {signal:new AbortController().signal,progress(){},terminal(){},attemptId:'synthetic-attempt'});
+  assert.equal(configuration.provider['harness-ollama'].options.baseURL,'http://127.0.0.1:45678/v1');
+  assert.equal(configuration.provider['harness-ollama'].options.headers['x-cydeworks-local'],'synthetic-token');
+  assert.equal(configuration.permission['*'],'deny');
+  assert.equal(closed,true);
+});
