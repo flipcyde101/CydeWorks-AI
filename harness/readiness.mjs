@@ -3,7 +3,7 @@ export function buildReadiness(ollamaResult,opencodeResult) {
     ?ollamaResult.value:null;
   const reported=inspection?.cloudDisabled;
   const cloud=reported===true?'disabled':reported===false?'enabled':'unknown';
-  const opencode=opencodeResult?.status==='fulfilled'&&['present','missing','unknown'].includes(opencodeResult.value)
+  const opencode=opencodeResult?.status==='fulfilled'&&['present','missing','unknown','invalid'].includes(opencodeResult.value)
     ?opencodeResult.value:'unknown';
   const report={ollama:{status:inspection?'available':'unavailable',cloud,modelCount:inspection?inspection.models.length:null},
     opencode:{status:opencode},messages:[]};
@@ -16,5 +16,6 @@ export function buildReadiness(ollamaResult,opencodeResult) {
   }
   if(opencode==='missing')add('opencode_missing','The configured OpenCode executable was not found. The direct Ollama route is separate.');
   if(opencode==='unknown')add('opencode_unknown','The configured OpenCode executable could not be checked.');
+  if(opencode==='invalid')add('opencode_invalid','Set an absolute path to the OpenCode executable and restart the preview.');
   return report;
 }

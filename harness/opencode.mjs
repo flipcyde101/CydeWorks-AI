@@ -1,19 +1,31 @@
 import {spawn} from 'node:child_process';
 import {access, stat, mkdir, writeFile} from 'node:fs/promises';
-import {resolve} from 'node:path';
+import {resolve,win32,posix} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {createInterface} from 'node:readline';
 import {ollama,ollamaEndpoint} from './providers.mjs';
 
-const executable=fileURLToPath(new URL('../work/paperclip-evaluation/node_modules/opencode-windows-x64/bin/opencode.exe',import.meta.url));
+const fallbackExecutable=fileURLToPath(new URL('../work/paperclip-evaluation/node_modules/opencode-windows-x64/bin/opencode.exe',import.meta.url));
 const root=fileURLToPath(new URL('./.state/opencode/',import.meta.url));
 const number=value=>Number.isSafeInteger(value)&&value>=0 ? value : null;
 
-export async function openCodeAvailability({inspect=stat,probe=access}={}) {
+export function selectOpenCodeExecutable(value,{platform=process.platform,fallback=fallbackExecutable}={}) {
+  if(value===undefined)return fallback;
+  if(typeof value!=='string'||value.length>1024||/[\u0000-\u001f\u007f]/.test(value))return null;
+  const path=platform==='win32'?win32:posix;
+  if(!path.isAbsolute(value))return null;
+  if(platform==='win32'&&(!/^[a-z]:[\\/]/i.test(value)||!/\.exe$/i.test(value)))return null;
+  return value;
+}
+
+const executable=selectOpenCodeExecutable(process.env.BFE_OPENCODE_EXECUTABLE);
+
+export async function openCodeAvailability({candidate=executable,inspect=stat,probe=access}={}) {
+  if(!candidate)return 'invalid';
   try {
-    const info=await inspect(executable);
+    const info=await inspect(candidate);
     if(!info.isFile())return 'missing';
-    await probe(executable);
+    await probe(candidate);
     return 'present';
   }
   catch(error) {return error?.code==='ENOENT'?'missing':'unknown';}
@@ -109,23 +121,27 @@ export async function collectOpenCode(child,task,{signal,progress,terminal}) {
   }
 }
 
-export const opencode={
-  availability:openCodeAvailability,
+export function createOpenCode({executablePath=executable,workspaceRoot=root,io={mkdir,writeFile},spawnProcess=spawn,provider=ollama}={}) {
+  const candidate=selectOpenCodeExecutable(executablePath,{fallback:null});
+  const adapter={
+  availability:()=>openCodeAvailability({candidate}),
   async models() {
-    const state=await opencode.availability();
+    const state=await adapter.availability();
+    if(state==='invalid')throw Error('Set an absolute path to the OpenCode executable.');
     if(state==='missing')throw Error('The configured OpenCode executable was not found.');
     if(state!=='present')throw Error('The configured OpenCode executable could not be checked.');
-    return ollama.models();
+    return provider.models();
   },
   async run(task,{signal,progress,terminal,attemptId}) {
-    const dir=resolve(root,attemptId);
-    await mkdir(dir,{recursive:true});
+    if(!candidate)throw Error('Set an absolute path to the OpenCode executable.');
+    const dir=resolve(workspaceRoot,attemptId);
+    await io.mkdir(dir,{recursive:true});
     const input=resolve(dir,'approved-input.txt');
     const model='harness-ollama/'+task.model;
     const source=task.kind==='brief'
       ? task.source.split(/\n+/).filter(line=>line.trim()).map((line,i)=>'['+(i+1)+'] '+line).join('\n')
       : task.source;
-    await writeFile(input,source,{flag:'wx'});
+    await io.writeFile(input,source,{flag:'wx'});
     const config={
       enabled_providers:['harness-ollama'],model,small_model:model,autoupdate:false,share:'disabled',
       permission:{'*':'deny',external_directory:'deny'},
@@ -138,17 +154,21 @@ export const opencode={
     const env=Object.fromEntries(['PATH','PATHEXT','SystemRoot','WINDIR','ComSpec'].filter(key=>process.env[key]).map(key=>[key,process.env[key]]));
     for (const key of ['HOME','USERPROFILE','APPDATA','LOCALAPPDATA','TEMP','TMP','XDG_CONFIG_HOME','XDG_DATA_HOME','XDG_CACHE_HOME','XDG_STATE_HOME']) {
       env[key]=resolve(dir,key);
-      await mkdir(env[key],{recursive:true});
+      await io.mkdir(env[key],{recursive:true});
     }
     Object.assign(env,{OPENCODE_CONFIG_CONTENT:JSON.stringify(config),OPENCODE_DISABLE_PROJECT_CONFIG:'true',
       OPENCODE_DISABLE_MODELS_FETCH:'true',OPENCODE_DISABLE_AUTOUPDATE:'true',
       OPENCODE_DISABLE_DEFAULT_PLUGINS:'true',OPENCODE_DISABLE_LSP_DOWNLOAD:'true',
       OPENCODE_DISABLE_NONINTERACTIVE_TTY:'true'});
     signal.throwIfAborted();
-    const child=spawn(executable,['run','--pure','--format','json','--model',model,'--file',input,'--title','CydeWorks AI approved task'],{
+    const child=spawnProcess(candidate,['run','--pure','--format','json','--model',model,'--file',input,'--title','CydeWorks AI approved task'],{
       cwd:dir,env,windowsHide:true,stdio:['pipe','pipe','pipe'],
     });
     // Keep the approved request out of the operating system's command-line listing.
     return collectOpenCode(child,task,{signal,progress,terminal});
   },
-};
+  };
+  return adapter;
+}
+
+export const opencode=createOpenCode();

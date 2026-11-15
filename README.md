@@ -59,13 +59,13 @@ The service binds to loopback. It stores local task records under `.state`; the 
 
 The Ollama route is held if the local service reports cloud features enabled or its cloud status is unavailable. The direct Ollama adapter uses a dedicated loopback connection that ignores environment proxy settings. This does not establish OS-enforced network isolation or constrain separate runtimes. A reported model digest is checked before dispatch, but a mutable model tag means this is not proof of execution identity. Local models and OpenCode have not passed the intended live coding and detach/reattach qualification.
 
-The OpenCode adapter currently expects an existing Windows executable at `work/paperclip-evaluation/node_modules/opencode-windows-x64/bin/opencode.exe`, relative to this repository root. That executable and its dependencies are not included. The route is unavailable when the file is absent; the fixture remains available. Do not use the preview on sensitive or real repositories until an isolation boundary has been independently qualified.
+The OpenCode adapter can use an existing executable selected with the `BFE_OPENCODE_EXECUTABLE` environment variable before the preview starts. Supply an absolute path to a trusted executable. On Windows it must be a drive-letter path to an `.exe` file; network-style paths and command scripts are not accepted. For example, set `$env:BFE_OPENCODE_EXECUTABLE = 'C:\path\to\opencode.exe'` in the same PowerShell session before `npm start`. If the variable is unset, the preview uses its original Windows lab fallback at `work/paperclip-evaluation/node_modules/opencode-windows-x64/bin/opencode.exe`, relative to this repository root. Neither executable nor its dependencies are included. A file check does not verify the executable's trust or compatibility. The route remains unavailable if the path is invalid or the file is absent; the fixture remains available. Do not use the preview on sensitive or real repositories until an isolation boundary has been independently qualified.
 
 The Electron desktop directory is source and a dependency lockfile only. Native execution, signed packaging, OS acceptance, update, rollback and cross-platform delivery remain unverified.
 
 ## Tests
 
-From `harness`, run `npm test`. The latest complete run of the source used for this snapshot passed 86 synthetic tests. These tests do not establish model quality, protected repository execution or a signed desktop release.
+From `harness`, run `npm test`. The latest complete run of the source used for this snapshot passed 93 synthetic tests. These tests do not establish model quality, protected repository execution or a signed desktop release.
 
 ## License
 
