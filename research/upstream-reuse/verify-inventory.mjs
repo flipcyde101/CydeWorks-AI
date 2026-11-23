@@ -42,4 +42,16 @@ for (const dir of readdirSync(root,{withFileTypes:true}).filter(x=>x.isDirectory
   projects++;
 }
 if(traces.length!==sources)throw Error('Trace and source counts differ.');
-console.log(JSON.stringify({projects,sources,licensesAndNotices:notices,referenceOnly,verified:true}));
+const modules = JSON.parse(read(root,'module-traces.json')).records;
+const tracedModules = new Set();
+for (const record of modules) {
+  if (!traces.some(file => file.project === record.project && basename(file.path) === record.file))
+    throw Error('Module trace is missing its pinned source.');
+  if (record.error !== null || !/^ev_[a-f0-9]{64}$/.test(record.analysis) ||
+      !/^ev_[a-f0-9]{64}$/.test(record.trace) || !(record.summary?.matched_seeds > 0))
+    throw Error('Module analysis or feature trace is incomplete.');
+  const key = record.project + '/' + record.file;
+  if (tracedModules.has(key)) throw Error('Duplicate module trace.');
+  tracedModules.add(key);
+}
+console.log(JSON.stringify({projects,sources,licensesAndNotices:notices,referenceOnly,moduleTraces:modules.length,verified:true}));
