@@ -52,12 +52,26 @@ function replayResult(journalPath, reservation, verification) {
     outcome:result?'completed':'held',checkpointBound:Boolean(checkpoint),result};
 }
 
-// A server-owned claim for the fixed two-file route. Duplicate requests only read the
-// existing registry state. Exclusive journal creation also fences uncertain storage.
-export function reserveOwnedFixture({registryPath,journalPath,requestId,snapshot,route,baseRevision}) {
+function fixtureScope({requestId,snapshot,route,baseRevision}) {
   const verification=buildScope({baseRevision,baseFileDigests:snapshot.fileDigests,cases:FIXED_CASES});
-  const scope={requestId,model:modelName,profile:LOCAL_QWEN_PROFILE,fileDigests:snapshot.fileDigests,
+  return {requestId,model:modelName,profile:LOCAL_QWEN_PROFILE,fileDigests:snapshot.fileDigests,
     promptDigest:snapshot.promptDigest,route:stableRoute(route.identity),verification};
+}
+
+// Viewing a task must never reserve, launch or resume an attempt.
+export function inspectOwnedFixture(input) {
+  const scope=fixtureScope(input);
+  const registry=openClaimRegistry(input.registryPath);
+  try {
+    const prior=registry.inspect({requestId:input.requestId,scope});
+    return prior.found ? replayResult(input.journalPath,prior,scope.verification) : null;
+  } finally {registry.close();}
+}
+
+// Exclusive journal creation also fences uncertain storage.
+export function reserveOwnedFixture({registryPath,journalPath,requestId,snapshot,route,baseRevision}) {
+  const scope=fixtureScope({requestId,snapshot,route,baseRevision});
+  const {verification}=scope;
   const registry=openClaimRegistry(registryPath);
   const base={requestId,scope};
   let journal;

@@ -48,6 +48,15 @@ if (database !== ':memory:') {
   key=(await readFile(keyPath,'utf8')).trim();
 }
 if (!/^[a-f0-9]{64}$/.test(key ?? '')) throw Error('The workspace access key is invalid.');
+const twoFile=process.env.BFE_STAGING_RUNNER==='qualified-qwen-two-file'
+  ? (await import('./two-file-staging.mjs')).createTwoFileStaging() : null;
+if(twoFile) {
+  for(const [route,file,type] of [['/two-file','index.html','text/html'],['/two-file.js','page.js','text/javascript'],['/two-file.css','style.css','text/css']])
+    assets.set(route,{data:await readFile(resolve(root,'staging-web',file)),type});
+  const entry=assets.get('/');
+  const link='<nav aria-label="Staging workspace"><a href="/two-file">Open the two-file coding task</a></nav>';
+  entry.data=Buffer.from(entry.data.toString('utf8').replace(/<body(?:\s[^>]*)?>/i,opening=>opening+link));
+}
 let session=randomBytes(32).toString('hex');
 const removalSecret=randomBytes(32);
 function equal(candidate, expected) {
@@ -263,6 +272,15 @@ const server=http.createServer(async (req,res) => {
       requireSession();
       return data;
     };
+    if(path==='/api/staging/two-file' || path.startsWith('/api/staging/two-file/')) {
+      if(!twoFile) fail(404,'This workspace has no staged coding task.');
+      if(path==='/api/staging/two-file' && req.method==='GET') return send(200,twoFile.status());
+      const action=path==='/api/staging/two-file/start'?'start':path==='/api/staging/two-file/stop'?'stop':null;
+      if(!action) fail(404,'Unknown two-file action.');
+      if(req.method!=='POST') fail(405,'Use POST for this action.');
+      const result=twoFile.act(action,await authenticatedBody());
+      return send(200,result);
+    }
     if(path==='/api/session/lock') {
       if(req.method!=='POST')fail(405,'Use POST to lock the workspace.');
       const data=await authenticatedBody();
@@ -530,6 +548,7 @@ function desktopSend(message) {
   else if(nodeParent&&process.connected)process.send(message);
 }
 function closeOrphanedWorkspace() {
+  twoFile?.close();
   server.closeAllConnections();
   server.close();
   process.exit(0);

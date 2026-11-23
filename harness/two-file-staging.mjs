@@ -1,0 +1,125 @@
+import {createHash} from 'node:crypto';
+import {existsSync,readFileSync,realpathSync,writeFileSync} from 'node:fs';
+import {join} from 'node:path';
+import {approvedTwoFileScope,requestLocalProposal} from '../research/isolated-runner-20261118/owned-qwen.mjs';
+import {ownedModelRoute} from '../research/isolated-runner-20261118/owned-model-connection.mjs';
+import {createOpenCodeStopWslAdapter,LOCAL_QWEN_PROFILE} from '../research/isolated-runner-20261118/opencode-stop-wsl.mjs';
+import {checkOwnedProposal} from '../research/isolated-runner-20261118/owned-proposal-check.mjs';
+import {createFixtureBase} from '../research/isolated-runner-20261118/verified-patch.mjs';
+import {openClaimRegistry} from '../research/isolated-runner-20261118/durable-request-claims.mjs';
+import {inspectOwnedFixture,reserveOwnedFixture} from '../research/isolated-runner-20261118/owned-fixture-claim.mjs';
+
+const pins=Object.freeze({
+  modelSha256:'7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5',
+  serverSha256:'740af7a7897cc7848cc9d8ee58e91889c10341f364c437f9b62bf4e254b4e7ac',
+  workerSha256:'9ca0b9953d49997601655e54f846a3efa464f237e47c6f1b04716d0f2e64c4c2',
+});
+const reject=(status,message)=>{throw Object.assign(Error(message),{status});};
+const digest=text=>createHash('sha256').update(text).digest('hex');
+
+export function validateTwoFileAction(action,body,scope) {
+  if(action!=='start' && action!=='stop') reject(400,'Unknown two-file action.');
+  const fields=action==='start'?['approved','approval','requestId']:['generation','requestId'];
+  if (!body || Array.isArray(body) || typeof body!=='object' ||
+      Object.keys(body).sort().join(',')!==fields.sort().join(',')) reject(400,'Use the controls for this task.');
+  if (body.requestId!==scope.requestId) reject(409,'This task has changed. Reload its scope.');
+  if (action==='start' && (body.approved!==true || body.approval!==scope.approval))
+    reject(409,'Review and approve the current task and local route.');
+  if (action==='stop' && (typeof body.generation!=='string' || !scope.generation || body.generation!==scope.generation))
+    reject(409,'This attempt has changed. Refresh its status.');
+}
+
+export function createTwoFileStaging(env=process.env) {
+  if(env.BFE_STAGING_RUNNER!=='qualified-qwen-two-file') return null;
+  const scratch=env.TEMP,runKey=env.CYDEWORKS_PROOF_RUN;
+  if(process.platform!=='win32' || env.BFE_TEST_MEMORY!=='1' || env.CYDEWORKS_OWNED_QWEN!=='1' ||
+      !/^[a-f0-9]{12}$/.test(runKey) || !/^D:\\Codex\\Projects\\_scratch\\cydeworks-combined-[0-9a-f]{12}$/i.test(scratch) ||
+      realpathSync.native(scratch).toLowerCase()!==scratch.toLowerCase())
+    throw Error('Start this staging profile through the qualified Dell launcher.');
+  const identity={pid:Number(env.CYDEWORKS_MODEL_PID),port:Number(env.CYDEWORKS_MODEL_PORT),
+    birthTicks:env.CYDEWORKS_MODEL_BIRTH,workerSha256:env.CYDEWORKS_WORKER_SHA,
+    modelSha256:env.CYDEWORKS_MODEL_SHA,serverSha256:env.CYDEWORKS_SERVER_SHA};
+  if(Object.entries(pins).some(([key,value])=>identity[key]!==value)) throw Error('The staged runtime differs from the qualified build.');
+  const snapshot=approvedTwoFileScope(),route=ownedModelRoute(identity);
+  const prefix=join(scratch,runKey+'-browser'),baseRepoDir=prefix+'-base';
+  const registryPath=prefix+'-requests.sqlite',journalPath=prefix+'.jsonl';
+  const revisionFile=prefix+'.revision';
+  let baseRevision;
+  if(existsSync(revisionFile)) {
+    baseRevision=readFileSync(revisionFile,'utf8');
+    if(!/^[a-f0-9]{40}$/.test(baseRevision) || !existsSync(registryPath)) throw Error('The staging base needs recovery.');
+  } else {
+    baseRevision=createFixtureBase(baseRepoDir,snapshot.original);
+    openClaimRegistry(registryPath,{initialize:true}).close();
+    writeFileSync(revisionFile,baseRevision,{flag:'wx',flush:true});
+  }
+  const requestId='browser-'+runKey;
+  const input={registryPath,journalPath,requestId,snapshot,route,baseRevision};
+  const approval=digest(JSON.stringify([requestId,snapshot.promptDigest,baseRevision,identity,LOCAL_QWEN_PROFILE]));
+  const details={requestId,approval,baseRevision,request:snapshot.request,
+    files:Object.entries(snapshot.original).map(([name,source])=>({name,source,sha256:snapshot.fileDigests[name]})),
+    route:'OpenCode 1.18.34 / local Qwen3-4B Q4_K_M',modelSha256:pins.modelSha256};
+  let active=null,last=null;
+  function status() {
+    if(active) return {...details,phase:active.phase,generation:active.generation,startedAt:active.startedAt};
+    const existing=inspectOwnedFixture(input);
+    if(existing?.outcome==='completed') {
+      const {checked,patch}=existing.result;
+      return {...details,phase:'completed',generation:null,patch,patchSha256:checked.patchSha256,
+        passedCases:checked.verification.passedCases,baseUnchanged:checked.baseUnchanged};
+    }
+    if(existing) return {...details,phase:last?.phase??'held',generation:null,reason:last?.reason??'Recover the existing attempt before any new work.'};
+    return {...details,phase:'ready',generation:null};
+  }
+  async function execute(job,reservation) {
+    const host=createOpenCodeStopWslAdapter({profile:LOCAL_QWEN_PROFILE,guestPath:join(scratch,'opencode-stop-guest.py'),
+      holdTimeoutMs:35000,stopTimeoutMs:9000});
+    const signal=AbortSignal.any([job.control.signal,AbortSignal.timeout(195000)]);
+    let worker,cleanup=null;
+    try {
+      worker=await host.start({nonce:reservation.nonce,signal,record:owned=>{
+        worker=owned;reservation.recordWorker(owned);
+      }});
+      signal.throwIfAborted();
+      const claim={...reservation.journal,beginModelIntent(value){
+        reservation.journal.beginModelIntent(value);job.phase='inference';
+      }};
+      const proposal=await requestLocalProposal({host,identity:worker,route:ownedModelRoute(identity,{signal}),scope:snapshot,signal,claim});
+      signal.throwIfAborted();
+      job.phase='checking';
+      cleanup=await host.stopAndVerify(worker);
+      if(cleanup.cleanup!=='verified' || proposal.receipt.state!=='settled' || proposal.receipt.dispatched!==1)
+        throw Error('Worker cleanup or inference settlement is incomplete.');
+      const {checked,patch}=await checkOwnedProposal({python:env.CYDEWORKS_VERIFIER_PYTHON,scope:reservation.verification,
+        claimId:reservation.journal.id,nonce:reservation.nonce,candidateFiles:proposal.candidate,original:snapshot.original,
+        baseRepoDir,scratchRoot:scratch,signal});
+      reservation.publish(checked,signal,patch);
+    } catch {
+      if(worker && !cleanup) {
+        try{cleanup=await host.stopAndVerify(worker);}catch{}
+      }
+      const stopped=job.control.signal.aborted && cleanup?.cleanup==='verified';
+      last={phase:stopped?'stopped':'held',reason:stopped?'Worker cleanup verified. The interrupted model outcome is unknown.':
+        'The checked result is unavailable. This attempt is held and cannot run again.'};
+      try{reservation.journal.append({state:'interrupted',cleanup:cleanup?.cleanup==='verified'?'verified':'unknown',modelOutcome:'unknown'});}catch{}
+    } finally {
+      job.control.abort();
+      try{reservation.close();}finally{active=null;}
+    }
+  }
+  function act(action,body) {
+    validateTwoFileAction(action,body,{requestId,approval,generation:active?.generation});
+    if(action==='stop') {
+      active.phase='stopping';active.control.abort();
+      return status();
+    }
+    if(active) return status();
+    const reservation=reserveOwnedFixture(input);
+    if(reservation.existing) return status();
+    const job={control:new AbortController(),generation:reservation.nonce,phase:'starting',startedAt:Date.now()};
+    active=job;last=null;
+    void execute(job,reservation).catch(()=>{last={phase:'held',reason:'Recovery required.'};});
+    return status();
+  }
+  return {status,act,close:()=>active?.control.abort()};
+}
