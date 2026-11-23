@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
-import {cp,writeFile} from 'node:fs/promises';
+import {cp,readFile,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
+import {runInNewContext} from 'node:vm';
 import test from 'node:test';
 import {terminalWorkspace} from './test-support/terminal-workspace.mjs';
 import {createTwoFileStaging,validateTwoFileAction} from './two-file-staging.mjs';
@@ -59,4 +60,32 @@ test('enabled staging rechecks the current session on download and keeps every m
   assert.equal(await allowed.text(),'checked synthetic patch');
   assert.equal((await request('/api/session/lock',{})).status,200);
   assert.equal((await request(download,{})).status,401);
+});
+
+test('the staging page fetches initial state and conceals every protected field when locked',async()=>{
+  const page=await readFile(new URL('./staging-web/page.js',import.meta.url),'utf8');
+  const nodes=new Map(),calls=[];
+  const element=id=>{
+    if(!nodes.has(id))nodes.set(id,{hidden:false,checked:false,disabled:false,textContent:''});
+    return nodes.get(id);
+  };
+  const result={requestId:'browser-123',approval:'reviewed',phase:'completed',baseRevision:'base',modelSha256:'model',
+    route:'synthetic',request:'scope',files:[],passedCases:12,patch:'synthetic reviewed bytes',patchSha256:'digest'};
+  await runInNewContext('(async()=>{'+page+'\n})()',{
+    document:{getElementById:element,addEventListener(){}},setInterval(){},
+    fetch:async (path,options)=>{
+      calls.push([path,options.method??'GET']);
+      return {status:200,ok:true,json:async()=>path.endsWith('/lock')?{locked:true}:result};
+    },
+  });
+  assert.deepEqual(calls,[['/api/staging/two-file','GET']]);
+  assert.equal(element('task').hidden,false);assert.equal(element('result').hidden,false);
+  assert.equal(element('lock-now').hidden,false);assert.equal(element('patch').textContent,result.patch);
+  element('consent').checked=true;
+  await element('lock-now').onclick();
+  assert.deepEqual(calls.at(-1),['/api/session/lock','POST']);
+  assert.equal(element('lock').hidden,false);
+  for(const id of ['task','result','stop','lock-now'])assert.equal(element(id).hidden,true,id);
+  for(const id of ['scope','route','phase','activity','timing','checks','patch'])assert.equal(element(id).textContent,'',id);
+  assert.equal(element('consent').checked,false);assert.equal(element('run').disabled,true);
 });
