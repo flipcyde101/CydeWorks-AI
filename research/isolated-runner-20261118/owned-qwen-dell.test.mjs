@@ -120,7 +120,12 @@ async function runWorker(name) {
       identity=owned;
       reserved.recordWorker(owned);
     }});
-    const execution = requestLocalProposal({host,identity,route,scope,signal:controller.signal,claim});
+    const intent=Promise.withResolvers();
+    const observedClaim={...claim,beginModelIntent(promptDigest) {
+      claim.beginModelIntent(promptDigest);
+      intent.resolve();
+    }};
+    const execution = requestLocalProposal({host,identity,route,scope,signal:controller.signal,claim:observedClaim});
     const result = execution.then(value => ({value}),error => ({error}));
     if (name === 'fresh') {
       const {value,error} = await result;
@@ -145,7 +150,9 @@ async function runWorker(name) {
       return {files:value.fileDigests,usage,dispatched:value.receipt.dispatched,patchSha256:checked.patchSha256,
         passedCases:checked.verification.passedCases,baseUnchanged:checked.baseUnchanged};
     }
-    const observed = await Promise.race([observedSlot(true,45000),result.then(r=>{throw r.error ?? Error('Model completed before interruption');})]);
+    // Avoid polling the model while Windows and the guest are still starting OpenCode.
+    const observed = await Promise.race([intent.promise.then(()=>observedSlot(true,45000)),
+      result.then(r=>{throw r.error ?? Error('Model completed before interruption');})]);
     let live = false;
     const heartbeatDeadline = performance.now() + 1800;
     do {

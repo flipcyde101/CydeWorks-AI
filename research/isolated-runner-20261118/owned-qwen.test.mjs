@@ -85,12 +85,67 @@ test('TCP peer identity is established before HTTP headers or prompt bytes are r
   let inspected=0;
   const rejected=ownedModelRoute(fakeModel(port),{checkPeer:async()=>{inspected++;throw Error('stale PID');}});
   await assert.rejects(response(rejected),/ownership/);
+  assert.equal(rejected.peerEvidence().reason,'owner-query-error');
+  assert.equal(JSON.stringify(rejected.peerEvidence()).includes('stale PID'),false);
   await assert.rejects(response(rejected,port===65535?port-1:port+1),/Endpoint/);
   assert.equal(inspected,1); assert.equal(bytes,0);
   const accepted=ownedModelRoute(fakeModel(port),{checkPeer:async facts=>{
     assert.equal(bytes,0);assert.equal(facts.model.port,port);assert.ok(facts.localPort>0);
   }});
   await response(accepted);assert.ok(bytes>0);
+  assert.equal(accepted.peerEvidence().stage,'verified');
+});
+
+test('TCP peer identity inspection starts before opening the model socket and still checks its exact port',async t=>{
+  let connections=0,verified=false,closed=0,bytes=0;
+  const server=createServer((req,res)=>{req.resume();res.end('ok');});
+  server.on('connection',socket=>{
+    connections++;
+    socket.on('data',chunk=>{assert.equal(verified,true);bytes+=chunk.length;});
+  });
+  server.listen(0,'127.0.0.1');await once(server,'listening');
+  t.after(()=>new Promise(resolve=>server.close(resolve)));
+  const ready=Promise.withResolvers(),start=Promise.withResolvers();
+  const port=server.address().port;
+  const route=ownedModelRoute(fakeModel(port),{preparePeer:async({signal})=>{
+    start.resolve();await ready.promise;signal.throwIfAborted();
+    return {verify:async({localPort})=>{
+      assert.ok(localPort>0);assert.equal(bytes,0);verified=true;
+    },close:()=>{closed++;}};
+  }});
+  const agent=new Agent({keepAlive:false,proxyEnv:{}});agent.createConnection=route.connectUpstream;
+  t.after(()=>agent.destroy());
+  const reply=new Promise((resolve,reject)=>{
+    const req=request({agent,hostname:'127.0.0.1',port},res=>{res.resume();res.on('end',resolve);});
+    req.on('error',reject);req.end();
+  });
+  await Promise.race([start.promise,reply.then(()=>{throw Error('Socket opened before inspector startup');})]);
+  assert.equal(connections,0);
+  ready.resolve();
+  await reply;
+  assert.equal(connections,1);assert.ok(bytes>0);assert.equal(closed,1);
+});
+
+test('TCP peer identity cancellation during inspector preparation never opens a connection',async t=>{
+  let connections=0,closes=0;
+  const server=createServer();server.on('connection',()=>{connections++;});
+  server.listen(0,'127.0.0.1');await once(server,'listening');
+  t.after(()=>new Promise(resolve=>server.close(resolve)));
+  const port=server.address().port,controller=new AbortController();
+  const began=Promise.withResolvers(),release=Promise.withResolvers();
+  const route=ownedModelRoute(fakeModel(port),{signal:controller.signal,preparePeer:async({signal})=>{
+    began.resolve();await release.promise;assert.ok(signal.aborted);
+    return {verify:()=>assert.fail('Cancelled inspector verified a socket'),close:()=>{closes++;}};
+  }});
+  const agent=new Agent({keepAlive:false,proxyEnv:{}});agent.createConnection=route.connectUpstream;
+  t.after(()=>agent.destroy());
+  const failure=new Promise(resolve=>{
+    const req=request({agent,hostname:'127.0.0.1',port});req.once('error',resolve);req.end();
+  });
+  await began.promise;controller.abort();
+  assert.match((await failure).message,/cancelled/);release.resolve();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(connections,0);assert.equal(closes,1);assert.equal(route.peerEvidence().reason,'cancelled');
 });
 
 test('concurrent broker submissions produce at most one actual upstream request',async t=>{
@@ -114,7 +169,8 @@ test('a missing, copied or test-only route cannot reach the worker or send promp
   assert.equal(typeof made.connectUpstream,'function');
   const host = {readModelMessage(){throw Error('Touched worker');}};
   for (const route of [undefined,{endpoint:made.endpoint},{...made},
-    ownedModelRoute(fakeModel(45123),{checkPeer:async()=>{}})]) {
+    ownedModelRoute(fakeModel(45123),{checkPeer:async()=>{}}),
+    ownedModelRoute(fakeModel(45123),{preparePeer:async()=>({verify:async()=>{},close(){}})})]) {
     await assert.rejects(requestLocalProposal({route,host}), /launcher-issued/);
   }
 });
@@ -142,6 +198,27 @@ test('Windows withholds HTTP bytes from a real loopback listener owned by the wr
     assert.equal(connections,1);
     assert.equal(bytes,0);
   });
+
+test('a local 502 records its transport boundary and leaves prompt bytes and model outcome private',async t=>{
+  let bytes=0;
+  const receiver=createServer();
+  receiver.on('connection',socket=>socket.on('data',data=>{bytes+=data.length;}));
+  receiver.listen(0,'127.0.0.1');await once(receiver,'listening');
+  t.after(()=>new Promise(resolve=>receiver.close(resolve)));
+  const scope=approvedTwoFileScope(),route=ownedModelRoute(fakeModel(receiver.address().port));
+  const replies=[{type:'ready'},{type:'model-request',promptDigest:scope.promptDigest}];
+  const host={readModelMessage:async()=>replies.shift(),sendModelMessage(){}};
+  const rows=[];
+  const claim={beginModelIntent:d=>{assert.equal(d,scope.promptDigest);rows.push('intent');},append:r=>rows.push(r)};
+  await assert.rejects(requestLocalProposal({host,identity:{},route,scope,signal:AbortSignal.timeout(18000),claim}),/HTTP 502/);
+  assert.equal(bytes,0);assert.equal(rows.length,2);assert.equal(rows[0],'intent');
+  const row=rows[1];
+  assert.equal(row.state,'model-transport-failed');assert.equal(row.httpStatus,502);
+  assert.equal(row.upstreamStatus,null);assert.equal(row.brokerEvidence,'upstream-error');
+  assert.equal(row.peer.stage,'failed');assert.ok(Number.isSafeInteger(row.peer.elapsedMs));
+  assert.deepEqual(Object.keys(row.peer).sort(),['elapsedMs','reason','stage']);
+  assert.ok(!JSON.stringify(row).includes(scope.request));
+});
 
 for(const boundary of ['before worker release','after model intent','before result publication']) {
   test('same stable request stays held following interruption '+boundary,t=>{

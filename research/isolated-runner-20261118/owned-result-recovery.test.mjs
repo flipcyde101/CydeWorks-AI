@@ -17,6 +17,31 @@ const files={
 const model={pid:321,port:12345,birthTicks:'638000000000000000',
   modelSha256:'a'.repeat(64),serverSha256:'b'.repeat(64),workerSha256:'c'.repeat(64)};
 
+test('the actual two-file checker rejects invalid, over-budget, expired and fabricated results before publication',
+  {skip:!python},async t=>{
+    const dir=mkdtempSync(join(tmpdir(),'owned-negative-'));
+    let claim;
+    t.after(()=>{try{claim?.close();}finally{rmSync(dir,{recursive:true,force:true});}});
+    const snapshot=approvedTwoFileScope(),baseRepoDir=join(dir,'base');
+    const baseRevision=createFixtureBase(baseRepoDir,snapshot.original);
+    const registryPath=join(dir,'claims.sqlite'),journalPath=join(dir,'events.jsonl');
+    openClaimRegistry(registryPath,{initialize:true}).close();
+    const input={registryPath,journalPath,requestId:'negative-check',snapshot,baseRevision,route:{identity:model}};
+    claim=reserveOwnedFixture(input);
+    claim.recordWorker({nonce:claim.nonce,bootId:'same-boot',init:{pid:123,start:42}});
+    claim.journal.beginModelIntent(snapshot.promptDigest);
+    const check=(candidateFiles,signal)=>checkOwnedProposal({python,scope:claim.verification,claimId:claim.journal.id,
+      nonce:claim.nonce,candidateFiles,original:snapshot.original,baseRepoDir,scratchRoot:dir,signal});
+    const signal=new AbortController().signal;
+    await assert.rejects(check({...files,'limits.py':'def clamp(:\n'},signal),/verifier|attestation|passed/i);
+    const oversized='def clamp(value):\n'+('    value = value + 1\n').repeat(2500)+'    return value\n';
+    await assert.rejects(check({...files,'limits.py':oversized},signal),/verifier|limit|scope|attestation|passed/i);
+    await assert.rejects(check(files,AbortSignal.timeout(1)),error=>['AbortError','TimeoutError'].includes(error.name));
+    assert.throws(()=>claim.publish({verification:{passedCases:12}},signal,'fabricated'),/does not belong/);
+    const replay=reserveOwnedFixture(input);
+    assert.equal(replay.dispatchAuthorized,false);assert.equal(replay.result,null);assert.equal(replay.outcome,'held');
+  });
+
 for(const fault of ['artifact write','after artifact flush','after journal flush','successful commit']) {
   test('replay returns a held attempt or the exact attested result ('+fault+')',{skip:!python},async t=>{
     const dir=mkdtempSync(join(tmpdir(),'owned-result-'));

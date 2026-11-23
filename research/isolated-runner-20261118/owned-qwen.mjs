@@ -26,7 +26,12 @@ export function approvedTwoFileScope() {
 export async function requestLocalProposal({host, identity, route, scope, signal, claim}) {
   if (!isLauncherModelRoute(route)) throw Error('A launcher-issued model connection is required.');
   const expect = async type => {
-    const value = await host.readModelMessage(identity, 25000);
+    let value;
+    try {value=await host.readModelMessage(identity,25000);}
+    catch(error) {
+      signal.throwIfAborted();
+      throw Error('OpenCode relay ended while waiting for '+type+'.',{cause:error});
+    }
     if (value?.type !== type) throw Error('Unexpected message from the owned worker, expected ' + type + '.');
     return value;
   };
@@ -44,7 +49,15 @@ export async function requestLocalProposal({host, identity, route, scope, signal
     const reply = await callBroker(broker, {model:modelName, stream:false,
       temperature:0, chat_template_kwargs:{enable_thinking:false},
       response_format:{type:'json_object'}, messages:[{role:'user', content:scope.prompt}]}, signal, 512);
-    if (reply.status !== 200) throw Error('Local model returned HTTP ' + reply.status + '.');
+    if (reply.status !== 200) {
+      const settlement=broker.settlement();
+      const record=settlement.records[0];
+      const peer=route.peerEvidence();
+      claim.append({state:'model-transport-failed',httpStatus:reply.status,upstreamStatus:record?.statusCode??null,
+        brokerEvidence:record?.evidence??settlement.evidence,peer});
+      throw Error('Local model request returned HTTP '+reply.status+' ('+
+        (peer.reason??peer.stage)+', '+settlement.evidence+').');
+    }
     const body = JSON.parse(reply.body);
     const choice = body.choices?.[0];
     if (body.model !== modelName || body.choices?.length !== 1 || choice?.finish_reason !== 'stop' ||
