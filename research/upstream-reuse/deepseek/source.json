@@ -1,0 +1,29 @@
+{
+  "repository": "deepseek-ai/deepseek-harness",
+  "commit": "4b399c39a6d1479cd84ca591b4d7c88e24d38a96",
+  "licenseFinding": "MIT",
+  "licenseUrl": "https://github.com/deepseek-ai/deepseek-harness/blob/4b399c39a6d1479cd84ca591b4d7c88e24d38a96/LICENSE",
+  "files": [
+    {
+      "path": "packages/llm/token-meter/src/turn-usage.ts",
+      "bytes": 10432,
+      "sha256": "5fcf1d4099616a221f9368c3148ca8ea0121e9e50cd3ebc5daefa004137fb6bd",
+      "local": "turn-usage.ts.source",
+      "permalink": "https://github.com/deepseek-ai/deepseek-harness/blob/4b399c39a6d1479cd84ca591b4d7c88e24d38a96/packages/llm/token-meter/src/turn-usage.ts"
+    }
+  ],
+  "attribution": [
+    {
+      "local": "LICENSE.upstream.txt",
+      "bytes": 1065,
+      "sha256": "ebb4f09972aee8608be255debaf78451a68e95c290f55c240dec2ecfa16ea6be",
+      "permalink": "https://github.com/deepseek-ai/deepseek-harness/blob/4b399c39a6d1479cd84ca591b4d7c88e24d38a96/LICENSE"
+    },
+    {
+      "local": "THIRD_PARTY_NOTICES.md.upstream.txt",
+      "bytes": 27406,
+      "sha256": "705ee222a35d6790ffddca52b0acbf04034a3d5967d7d2ac3181c0aa1d0824cb",
+      "permalink": "https://github.com/deepseek-ai/deepseek-harness/blob/4b399c39a6d1479cd84ca591b4d7c88e24d38a96/THIRD_PARTY_NOTICES.md"
+    }
+  ]
+}

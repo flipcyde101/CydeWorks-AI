@@ -1,0 +1,16 @@
+{
+  "repository": "am-will/swarms",
+  "commit": "110268148a1fdf149a19e4dab848a1c0fca9835d",
+  "licenseFinding": "MIT declaration only",
+  "licenseUrl": "https://github.com/am-will/swarms/blob/110268148a1fdf149a19e4dab848a1c0fca9835d/README.md",
+  "files": [
+    {
+      "path": "skills/swarm-planner/SKILL.md",
+      "bytes": 5505,
+      "sha256": "27eb95c2b6af260dd33c9b381755ed3bcf1a5b95d87649ae6f38daddb18385e4",
+      "local": null,
+      "permalink": "https://github.com/am-will/swarms/blob/110268148a1fdf149a19e4dab848a1c0fca9835d/skills/swarm-planner/SKILL.md"
+    }
+  ],
+  "attribution": []
+}

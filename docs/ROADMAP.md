@@ -2,6 +2,8 @@
 
 This checkpoint captures the November 18, 2026 local handoff. Verify the current code and evidence before relying on a dated status.
 
+The [upstream code register](../research/upstream-reuse/README.md) records the newer reuse decisions for each source, pinned implementation files, notices, tested integrations and provider interfaces.
+
 ## Verified scope
 
 - The existing Dell preview supports a scoped source brief or single-file proposal workflow. Receipt repair was exercised against four saved receipts and five attempts, and the workspace suite passed 288 tests.

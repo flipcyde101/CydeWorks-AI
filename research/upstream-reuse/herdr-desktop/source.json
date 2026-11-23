@@ -1,0 +1,29 @@
+{
+  "repository": "herdrdev/herdr-app",
+  "commit": "fa1f9523818fea6dc174c70e1b897e6c19460140",
+  "licenseFinding": "Apache-2.0",
+  "licenseUrl": "https://github.com/herdrdev/herdr-app/blob/fa1f9523818fea6dc174c70e1b897e6c19460140/LICENSE",
+  "files": [
+    {
+      "path": "src/terminal.rs",
+      "bytes": 239882,
+      "sha256": "0a7d1dc8e7520917c968291063a839ebd08d15ae0639b8ab80031b1bac42d43b",
+      "local": "terminal.rs.source",
+      "permalink": "https://github.com/herdrdev/herdr-app/blob/fa1f9523818fea6dc174c70e1b897e6c19460140/src/terminal.rs"
+    }
+  ],
+  "attribution": [
+    {
+      "local": "LICENSE.upstream.txt",
+      "bytes": 11357,
+      "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+      "permalink": "https://github.com/herdrdev/herdr-app/blob/fa1f9523818fea6dc174c70e1b897e6c19460140/LICENSE"
+    },
+    {
+      "local": "THIRD-PARTY-NOTICES.upstream.txt",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "permalink": "https://github.com/herdrdev/herdr-app/blob/fa1f9523818fea6dc174c70e1b897e6c19460140/THIRD-PARTY-NOTICES"
+    }
+  ]
+}

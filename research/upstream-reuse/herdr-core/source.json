@@ -1,0 +1,23 @@
+{
+  "repository": "herdrdev/herdr-core",
+  "commit": "300a455b8cfa91f8f068b49bb9d78b94d3bd4f0e",
+  "licenseFinding": "Apache-2.0",
+  "licenseUrl": "https://github.com/herdrdev/herdr-core/blob/300a455b8cfa91f8f068b49bb9d78b94d3bd4f0e/LICENSE",
+  "files": [
+    {
+      "path": "crates/herdr-core/src/attach.rs",
+      "bytes": 19392,
+      "sha256": "21788dc19f17fa8f8c7dc0df4653b3c3029fa42e7b40434fd50c85b05647c66f",
+      "local": "attach.rs.source",
+      "permalink": "https://github.com/herdrdev/herdr-core/blob/300a455b8cfa91f8f068b49bb9d78b94d3bd4f0e/crates/herdr-core/src/attach.rs"
+    }
+  ],
+  "attribution": [
+    {
+      "local": "LICENSE.upstream.txt",
+      "bytes": 11357,
+      "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+      "permalink": "https://github.com/herdrdev/herdr-core/blob/300a455b8cfa91f8f068b49bb9d78b94d3bd4f0e/LICENSE"
+    }
+  ]
+}

@@ -1,0 +1,23 @@
+{
+  "repository": "ollama/ollama",
+  "commit": "318ee284aa3b5558de57efefff730ea33c4a9bef",
+  "licenseFinding": "MIT",
+  "licenseUrl": "https://github.com/ollama/ollama/blob/318ee284aa3b5558de57efefff730ea33c4a9bef/LICENSE",
+  "files": [
+    {
+      "path": "server/sched.go",
+      "bytes": 61002,
+      "sha256": "2f36365ced6a811e601509909887080f296b88166f8506d538c9dc6ae026e550",
+      "local": "sched.go.source",
+      "permalink": "https://github.com/ollama/ollama/blob/318ee284aa3b5558de57efefff730ea33c4a9bef/server/sched.go"
+    }
+  ],
+  "attribution": [
+    {
+      "local": "LICENSE.upstream.txt",
+      "bytes": 1058,
+      "sha256": "5934ed2ce0d15154bcdb9c85203210abac0da4314af34081e36df4599f90b226",
+      "permalink": "https://github.com/ollama/ollama/blob/318ee284aa3b5558de57efefff730ea33c4a9bef/LICENSE"
+    }
+  ]
+}

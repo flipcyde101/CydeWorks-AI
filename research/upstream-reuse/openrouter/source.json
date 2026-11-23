@@ -1,0 +1,23 @@
+{
+  "repository": "OpenRouterTeam/typescript-sdk",
+  "commit": "3ff4953c6f9a09a74496608cccfcbbdc40ca1f3f",
+  "licenseFinding": "Apache-2.0",
+  "licenseUrl": "https://github.com/OpenRouterTeam/typescript-sdk/blob/3ff4953c6f9a09a74496608cccfcbbdc40ca1f3f/LICENSE.md",
+  "files": [
+    {
+      "path": "src/models/providerpreferences.ts",
+      "bytes": 12249,
+      "sha256": "e5d981be8149c62448bf6265f0fd489e3c110856701070ec52ebaefa240267fe",
+      "local": "providerpreferences.ts.source",
+      "permalink": "https://github.com/OpenRouterTeam/typescript-sdk/blob/3ff4953c6f9a09a74496608cccfcbbdc40ca1f3f/src/models/providerpreferences.ts"
+    }
+  ],
+  "attribution": [
+    {
+      "local": "LICENSE.upstream.txt",
+      "bytes": 10205,
+      "sha256": "7c509323d1bc3ceeb041405a3fc09fd3ed2c035b33ec69cf64e1449b49f5b3c9",
+      "permalink": "https://github.com/OpenRouterTeam/typescript-sdk/blob/3ff4953c6f9a09a74496608cccfcbbdc40ca1f3f/LICENSE.md"
+    }
+  ]
+}

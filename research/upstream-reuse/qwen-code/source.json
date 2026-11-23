@@ -1,0 +1,23 @@
+{
+  "repository": "QwenLM/qwen-code",
+  "commit": "56c15cf50286ff55f886d4375a46a362bef806d3",
+  "licenseFinding": "Apache-2.0",
+  "licenseUrl": "https://github.com/QwenLM/qwen-code/blob/56c15cf50286ff55f886d4375a46a362bef806d3/LICENSE",
+  "files": [
+    {
+      "path": "packages/core/src/core/loggingContentGenerator/context-usage-snapshot.ts",
+      "bytes": 9640,
+      "sha256": "403611d87071a6deec4ac9b228bd0b13f8e2b811a7b396babfe457b2263dcfd5",
+      "local": "context-usage-snapshot.ts.source",
+      "permalink": "https://github.com/QwenLM/qwen-code/blob/56c15cf50286ff55f886d4375a46a362bef806d3/packages/core/src/core/loggingContentGenerator/context-usage-snapshot.ts"
+    }
+  ],
+  "attribution": [
+    {
+      "local": "LICENSE.upstream.txt",
+      "bytes": 11361,
+      "sha256": "55367b61ccd2a016a0159ad886bd66a3ee6cb5e873d0c75c803c897dd245b075",
+      "permalink": "https://github.com/QwenLM/qwen-code/blob/56c15cf50286ff55f886d4375a46a362bef806d3/LICENSE"
+    }
+  ]
+}
