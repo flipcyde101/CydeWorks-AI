@@ -50,6 +50,25 @@ SCHEMA = "cydeworks.opencode-stop.v1"
 FRAME_MAX = 8192
 WORKLOAD_LINE_MAX = 4096
 WORKLOAD_FRAMES_MAX = 512
+
+
+class ModelFrameBudget:
+    """Bound heartbeat traffic independently of messages needed to finish."""
+
+    def __init__(self, lifetime):
+        # The relay waits 150 ms between reports. Allow scheduling jitter.
+        self.heartbeats_left = int(lifetime * 10) + 16
+        self.messages_left = WORKLOAD_FRAMES_MAX
+
+    def accept(self, heartbeat):
+        if heartbeat:
+            self.heartbeats_left -= 1
+        else:
+            self.messages_left -= 1
+        if min(self.heartbeats_left, self.messages_left) < 0:
+            raise RuntimeError("Model channel frame budget exceeded")
+
+
 # One serve iteration may publish only this many workload lines, and only
 # until this deadline. A slow stdout write therefore cannot stack into a
 # delay of control input or the hold and lifetime checks.
@@ -942,8 +961,11 @@ def serve(stdin=None, emit=write_frame, **options):
         supervisor.start(frame.get("nonce"), frame.get("profile"), frame.get("bwrap"))
         started = time.monotonic()
         workload_stream = supervisor.process.stdout if supervisor.process else None
+        model_budget = (ModelFrameBudget(supervisor.lifetime)
+                        if getattr(supervisor, "profile", None) == LOCAL_QWEN_PROFILE else None)
         workload_reader = (
-            LineReader(workload_stream, WORKLOAD_LINE_MAX, strict=False, max_lines=WORKLOAD_FRAMES_MAX)
+            LineReader(workload_stream, WORKLOAD_LINE_MAX, strict=False,
+                       max_lines=None if model_budget else WORKLOAD_FRAMES_MAX)
             if workload_stream is not None
             else None
         )
@@ -971,6 +993,7 @@ def serve(stdin=None, emit=write_frame, **options):
                         if not wline.endswith(b"\n") or len(wline) >= WORKLOAD_LINE_MAX:
                             raise RuntimeError("Incomplete model channel frame")
                         supervisor.note_probe_workload(wline)
+                        model_budget.accept(bool(supervisor.probe_heartbeat))
                         if supervisor.probe_heartbeat:
                             drained += 1
                             continue

@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import {fork} from 'node:child_process';
-import {randomUUID} from 'node:crypto';
 import {once} from 'node:events';
 import {readFileSync, realpathSync, writeFileSync} from 'node:fs';
 import {Agent, get} from 'node:http';
@@ -9,17 +8,23 @@ import test from 'node:test';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 import {claimRun, digest, reconcileClaim} from './runner-lifecycle.mjs';
-import {approvedTwoFileScope, modelName, requestLocalProposal} from './owned-qwen.mjs';
+import {approvedTwoFileScope, requestLocalProposal} from './owned-qwen.mjs';
 import {createOpenCodeStopWslAdapter, LOCAL_QWEN_PROFILE} from './opencode-stop-wsl.mjs';
+import {ownedModelRoute} from './owned-model-connection.mjs';
+import {checkOwnedProposal} from './owned-proposal-check.mjs';
+import {createFixtureBase} from './verified-patch.mjs';
+import {openClaimRegistry} from './durable-request-claims.mjs';
+import {reserveOwnedFixture} from './owned-fixture-claim.mjs';
 
 const enabled = process.platform === 'win32' && process.env.CYDEWORKS_OWNED_QWEN === '1';
 const scratch = process.env.TEMP;
 const port = Number(process.env.CYDEWORKS_MODEL_PORT);
-const endpoint = 'http://127.0.0.1:' + port;
 const modulePath = fileURLToPath(import.meta.url);
 const agent = new Agent({keepAlive:false, proxyEnv:{}});
 const runKey = process.env.CYDEWORKS_PROOF_RUN;
 const journal = name => join(scratch, runKey + '-' + name + '.jsonl');
+const baseDir = () => join(scratch,runKey+'-base');
+const registryPath = () => join(scratch,runKey+'-requests.sqlite');
 const readWorker = () => createOpenCodeStopWslAdapter({profile:LOCAL_QWEN_PROFILE,
   guestPath:join(scratch,'opencode-stop-guest.py'), holdTimeoutMs:35000, stopTimeoutMs:9000});
 function checkEnvironment() {
@@ -59,10 +64,11 @@ async function observedSlot(busy, ms) {
   } while (performance.now() < until);
   throw Error('Model slot did not reach ' + (busy ? 'busy' : 'idle'));
 }
-async function verifyRecovered(name) {
+async function verifyRecovered(name, expected) {
   const path = journal(name);
   const fingerprint = digest(readFileSync(path,'utf8'));
-  const state = reconcileClaim(path);
+  const state = reconcileClaim(path, expected);
+  assert.equal(state.bound,true);
   assert.equal(state.replayAllowed,false);
   assert.equal(state.state,'unresolved');
   const count = code => state.rows.filter(row => row.state === code).length;
@@ -71,6 +77,13 @@ async function verifyRecovered(name) {
   assert.equal(count('model-intent'),1);
   assert.equal(count('proposal'),0);
   const identity = state.rows.find(row => row.state === 'owned').identity;
+  const registry = openClaimRegistry(registryPath());
+  try {
+    const prior = registry.reserve({requestId:runKey+'-'+name,scope:state.rows[0].scope});
+    assert.equal(prior.outcome,'existing');
+    assert.equal(prior.dispatchAuthorized,false);
+    assert.equal(prior.claim.nonce,expected.nonce);
+  } finally { registry.close(); }
   assert.equal(identity.profile, LOCAL_QWEN_PROFILE);
   const host = readWorker();
   let absent = false;
@@ -87,26 +100,41 @@ async function verifyRecovered(name) {
 }
 async function runWorker(name) {
   const scope = approvedTwoFileScope();
-  const claim = claimRun(journal(name),{model:modelName,profile:LOCAL_QWEN_PROFILE, fileDigests:scope.fileDigests,
-    requestDigest:digest(scope.request),endpoint});
-  const nonce = randomUUID();
   const host = readWorker();
   const controller = new AbortController();
+  const route = ownedModelRoute({pid:Number(process.env.CYDEWORKS_MODEL_PID),port,
+    birthTicks:process.env.CYDEWORKS_MODEL_BIRTH, modelSha256:process.env.CYDEWORKS_MODEL_SHA,
+    serverSha256:process.env.CYDEWORKS_SERVER_SHA, workerSha256:process.env.CYDEWORKS_WORKER_SHA},{signal:controller.signal});
+  const reserved=reserveOwnedFixture({registryPath:registryPath(),journalPath:journal(name),requestId:runKey+'-'+name,
+    snapshot:scope,route,baseRevision:process.env.CYDEWORKS_FIXTURE_REVISION});
+  if(reserved.existing) return {existing:true,dispatchAuthorized:false};
+  const {journal:claim,nonce,verification:verifiedScope}=reserved;
   let identity;
   const messages = new AbortController();
   try {
-    claim.beginDispatch(nonce);
-    identity = await host.start({nonce,record:owned => { identity=owned; claim.append({state:'owned',identity:owned}); }});
-    const execution = requestLocalProposal({host,identity,endpoint,signal:controller.signal,claim});
+    identity = await host.start({nonce,record:owned => {
+      identity=owned;
+      reserved.recordWorker(owned);
+    }});
+    const execution = requestLocalProposal({host,identity,route,scope,signal:controller.signal,claim});
     const result = execution.then(value => ({value}),error => ({error}));
     if (name === 'fresh') {
       const {value,error} = await result;
       if (error) throw error;
       const stopped = await host.stopAndVerify(identity);
       assert.equal(stopped.cleanup,'verified');
-      claim.append({state:'complete', cleanup:'verified', inference:'settled'});
-      writeFileSync(join(scratch,'fresh-candidate.json'),JSON.stringify(value.candidate),{flag:'wx'});
-      return {files:value.fileDigests,usage:value.usage,dispatched:value.receipt.dispatched};
+      const {checked,patch} = await checkOwnedProposal({python:process.env.CYDEWORKS_VERIFIER_PYTHON,
+        scope:verifiedScope,claimId:claim.id,nonce,candidateFiles:value.candidate,original:scope.original,
+        baseRepoDir:baseDir(),scratchRoot:scratch,signal:controller.signal});
+      const usage=value.usage;
+      assert.equal(checked.verification.passedCases,12);
+      assert.equal(checked.verification.provenanceAuthenticated,true);
+      assert.deepEqual(checked.fileDigests,value.fileDigests);
+      reserved.publish(checked,controller.signal);
+      writeFileSync(join(scratch,runKey+'-checked.patch'),patch,{flag:'wx'});
+      writeFileSync(join(scratch,runKey+'-checked.json'),JSON.stringify(checked),{flag:'wx'});
+      return {files:value.fileDigests,usage,dispatched:value.receipt.dispatched,patchSha256:checked.patchSha256,
+        passedCases:checked.verification.passedCases,baseUnchanged:checked.baseUnchanged};
     }
     const observed = await Promise.race([observedSlot(true,45000),result.then(r=>{throw r.error ?? Error('Model completed before interruption');})]);
     let live = false;
@@ -121,7 +149,7 @@ async function runWorker(name) {
     assert.equal(current.id,observed.id);
     assert.ok(Number.isSafeInteger(current.task) && current.task >= 0);
     const command = once(process,'message',{signal:AbortSignal.any([messages.signal,AbortSignal.timeout(12000)])});
-    process.send({stage:'live',slot:current,at:Date.now()});
+    process.send({stage:'live',slot:current,at:Date.now(),checkpoint:claim.checkpoint()});
     const [action] = await command;
     assert.equal(action,'stop');
     // Signal the private namespace and close this attempt's upstream request.
@@ -132,20 +160,31 @@ async function runWorker(name) {
     assert.equal(stopped.evidence.liveStop?.pendingModelRequest,true);
     assert.deepEqual((await observedSlot(false,10000)).id,current.id);
     assert.ok((await result).error);
-    claim.append({state:'interrupted',cleanup:'verified',modelSlot:'idle',modelOutcome:'incomplete'});
+    claim.append({state:'interrupted',cleanup:'verified',modelSlot:'idle',modelOutcome:'unknown'});
     assert.equal((await host.stopAndVerify(identity)).cleanup,'verified');
     return {workerStopped:true,modelSlotIdle:true};
   } finally {
     messages.abort();
     controller.abort();
     if (identity && host.getSession(identity.nonce)) await host.stopAndVerify(identity);
-    claim.close();
+    reserved.close();
   }
 }
 function controller(mode,name) {
   const child = fork(modulePath,[mode,name],{execArgv:[],windowsHide:true,stdio:['ignore','ignore','inherit','ipc']});
   const exit = once(child,'exit');
   return {child,exit};
+}
+async function finishChild(child, exit) {
+  if (child.exitCode!==null || child.signalCode) return;
+  const wait = async ms => {
+    const timer = new AbortController();
+    try { return await Promise.race([exit.then(()=>true),delay(ms,false,{signal:timer.signal})]); }
+    finally { timer.abort(); }
+  };
+  if (await wait(1200)) return;
+  child.kill();
+  if (!await wait(3000)) throw Error('Child cleanup is unresolved.');
 }
 async function reply(child,exit,ms) {
   const cb = new AbortController();
@@ -163,16 +202,26 @@ if (['--worker','--recover'].includes(mode)) {
   const name = process.argv[3];
   assert.ok(['stop','restart','fresh'].includes(name));
   try {
-    const report = mode === '--recover' ? await verifyRecovered(name) : await runWorker(name);
+    let report;
+    if (mode === '--recover') {
+      const checkpoint = once(process,'message',{signal:AbortSignal.timeout(10000)});
+      process.send({stage:'awaiting-checkpoint'});
+      report = await verifyRecovered(name,(await checkpoint)[0]);
+    } else report = await runWorker(name);
     process.send({stage:'done',report},()=>process.disconnect());
   } catch (error) {
     process.exitCode=1;
     process.send({failure:error.message},()=>process.disconnect());
   }
 } else {
+  if(enabled) {
+    checkEnvironment();
+    process.env.CYDEWORKS_FIXTURE_REVISION=createFixtureBase(baseDir(),approvedTwoFileScope().original);
+    openClaimRegistry(registryPath(),{initialize:true}).close();
+  }
   for (const name of ['stop','restart','fresh']) {
     test('OpenCode with local Qwen on the Dell: '+name,{skip:!enabled ||
-      (name === 'fresh') !== (process.env.CYDEWORKS_FRESH_PROPOSAL === '1'), timeout:240000},async t=>{
+      (name === 'fresh' && process.env.CYDEWORKS_FRESH_PROPOSAL !== '1'), timeout:240000},async t=>{
       checkEnvironment();
       const initial = await observedSlot(false,12000);
       assert.equal(initial.busy,false);
@@ -190,21 +239,24 @@ if (['--worker','--recover'].includes(mode)) {
           const done = reply(child,exit,45000);
           child.send('stop');
           assert.equal((await done).report.workerStopped,true);
-          await exit;
-        } else { assert.equal(child.kill(),true); assert.equal((await exit)[1],'SIGTERM'); }
+          await finishChild(child,exit);
+        } else { assert.equal(child.kill(),true); await finishChild(child,exit); assert.equal(child.signalCode,'SIGTERM'); }
         const idle = await observedSlot(false,12000);
         assert.equal(idle.id,current.id);
         const observedIdleAfterMs = Math.round(performance.now()-start);
         const recovery = controller('--recover',name);
         try {
-          const found = await reply(recovery.child,recovery.exit,65000);
+          assert.equal((await reply(recovery.child,recovery.exit,10000)).stage,'awaiting-checkpoint');
+          const received = reply(recovery.child,recovery.exit,65000);
+          recovery.child.send(first.checkpoint);
+          const found = await received;
           assert.equal(found.report.replayAllowed,false);
           t.diagnostic(JSON.stringify({...found.report,slot:idle.id,modelTask:current.task,
             observedIdleAfterMs}));
-        } finally { await recovery.exit; }
+        } finally { await finishChild(recovery.child,recovery.exit); }
       } finally {
         if (child.exitCode===null && !child.signalCode && child.connected) child.kill();
-        await exit;
+        await finishChild(child,exit);
       }
     });
   }

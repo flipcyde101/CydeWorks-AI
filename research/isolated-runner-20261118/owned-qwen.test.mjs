@@ -1,5 +1,17 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {once} from 'node:events';
+import {Agent,createServer,request} from 'node:http';
+import {claimRun, reconcileClaim} from './runner-lifecycle.mjs';
+import {approvedTwoFileScope,modelName} from './owned-qwen.mjs';
+import {ownedModelRoute} from './owned-model-connection.mjs';
+import {reserveOwnedFixture} from './owned-fixture-claim.mjs';
+import {openClaimRegistry} from './durable-request-claims.mjs';
+import {createInferenceBroker} from '../../harness/inference-broker.mjs';
+import {callBroker} from './pilot.mjs';
 import * as ownership from './opencode-stop-wsl.mjs';
 
 test('the two-file local Qwen route requires a durable identity before opening a worker', async () => {
@@ -13,4 +25,107 @@ test('the two-file local Qwen route requires a durable identity before opening a
   assert.equal(adapter.actualOpenCodeEnabled, false);
   assert.equal(adapter.qualificationScope, 'local-qwen-two-file');
   assert.throws(() => adapter.sendModelMessage({}, {}), /matching active/i);
+});
+
+const fakeModel = port => ({pid:11, port, birthTicks:'638000000000000000',
+  modelSha256:'a'.repeat(64),serverSha256:'b'.repeat(64),workerSha256:'c'.repeat(64)});
+
+test('TCP peer identity is established before HTTP headers or prompt bytes are released',async t=>{
+  let bytes=0;
+  const server=createServer((req,res)=>{req.resume();res.end('ok');});
+  server.on('connection',s=>s.on('data',d=>{bytes+=d.length;}));
+  server.listen(0,'127.0.0.1');
+  await once(server,'listening');
+  t.after(()=>new Promise(resolve=>server.close(resolve)));
+  const port=server.address().port;
+  const response = async (route,targetPort=port) => {
+    const agent=new Agent({keepAlive:false,proxyEnv:{}});
+    agent.createConnection=route.connectUpstream;
+    try { await new Promise((resolve,reject)=>{
+      const req=request({agent,method:'POST',hostname:'127.0.0.1',port:targetPort},res=>{
+        res.resume();res.once('end',resolve);
+      });
+      req.once('error',reject);req.end('test prompt');
+    }); } finally {agent.destroy();}
+  };
+  let inspected=0;
+  const rejected=ownedModelRoute(fakeModel(port),{checkPeer:async()=>{inspected++;throw Error('stale PID');}});
+  await assert.rejects(response(rejected),/ownership/);
+  await assert.rejects(response(rejected,port===65535?port-1:port+1),/Endpoint/);
+  assert.equal(inspected,1); assert.equal(bytes,0);
+  const accepted=ownedModelRoute(fakeModel(port),{checkPeer:async facts=>{
+    assert.equal(bytes,0);assert.equal(facts.model.port,port);assert.ok(facts.localPort>0);
+  }});
+  await response(accepted);assert.ok(bytes>0);
+});
+
+test('concurrent broker submissions produce at most one actual upstream request',async t=>{
+  let attempts=0;
+  const provider=createServer((req,res)=>{
+    attempts++;req.resume();res.writeHead(200,{'Content-Type':'application/json'});
+    res.end(JSON.stringify({model:modelName,choices:[{finish_reason:'stop',message:{content:'ok'}}]}));
+  });
+  provider.listen(0,'127.0.0.1');await once(provider,'listening');
+  t.after(()=>new Promise(resolve=>provider.close(resolve)));
+  const broker=await createInferenceBroker('http://127.0.0.1:'+provider.address().port,{model:modelName,maxRequests:1});
+  t.after(()=>broker.close());
+  const send=()=>callBroker(broker,{model:modelName,messages:[{role:'user',content:'same request'}]},AbortSignal.timeout(3000));
+  const responses=await Promise.all([send(),send()]);
+  assert.deepEqual(responses.map(r=>r.status).sort(),[200,409]);
+  assert.equal(attempts,1);
+});
+
+for(const boundary of ['before worker release','after model intent','before result publication']) {
+  test('same stable request stays held following interruption '+boundary,t=>{
+    const dir=mkdtempSync(join(tmpdir(),'qwen-reserve-'));
+    t.after(()=>rmSync(dir,{recursive:true,force:true}));
+    const registryPath=join(dir,'claims.sqlite'),journalPath=join(dir,'one.jsonl');
+    openClaimRegistry(registryPath,{initialize:true}).close();
+    const snapshot=approvedTwoFileScope();
+    const input={registryPath,journalPath,requestId:'same-request',snapshot,baseRevision:'1'.repeat(40),
+      route:{identity:fakeModel(12345)}};
+    const active=reserveOwnedFixture(input);
+    const duplicate=reserveOwnedFixture(input);
+    assert.equal(duplicate.existing,true);assert.equal(duplicate.dispatchAuthorized,false);
+    if(boundary!=='before worker release') {
+      active.recordWorker({init:{pid:123,start:42},bootId:'same-boot',nonce:active.nonce});
+      active.journal.beginModelIntent(snapshot.promptDigest);
+    }
+    if(boundary==='before result publication') {
+      const stopped=AbortSignal.abort(Error('Stop wins'));
+      assert.throws(()=>active.publish({},stopped),/Stop wins/);
+      assert.throws(()=>active.publish({claimId:active.journal.id},new AbortController().signal),/does not belong/);
+    }
+    const seen=active.journal.checkpoint();
+    active.close();
+    const found=reserveOwnedFixture(input);
+    assert.equal(found.existing,true);assert.equal(found.recovery.redispatchAllowed,false);
+    assert.equal(found.claim.resultHash,null);
+    assert.equal(reconcileClaim(journalPath,seen).bound,true);
+    assert.throws(()=>reserveOwnedFixture({...input,route:{identity:fakeModel(23456)}}),error=>error.code==='SCOPE_MISMATCH');
+  });
+}
+
+test('one model intent belongs to the originally acknowledged claim prefix', t => {
+  const directory = mkdtempSync(join(tmpdir(), 'owned-qwen-claim-'));
+  t.after(() => rmSync(directory, {recursive:true, force:true}));
+  const path = join(directory, 'request-a');
+  const scope = approvedTwoFileScope();
+  assert.ok(Object.isFrozen(scope.original) && Object.isFrozen(scope.fileDigests));
+  const claim = claimRun(path, {requestId:'request-a', promptDigest:scope.promptDigest});
+  t.after(() => claim.close());
+  const nonce = '112bc751-aeef-4953-9697-fab8f34f5a62';
+  claim.beginDispatch(nonce);
+  claim.beginModelIntent(scope.promptDigest);
+  const acknowledged = claim.checkpoint();
+  assert.throws(() => claim.beginModelIntent(scope.promptDigest), /intent/);
+  assert.throws(() => claimRun(path, {}), {code:'EEXIST'});
+  claim.append({state:'interrupted', modelOutcome:'unknown'});
+  assert.equal(reconcileClaim(path, acknowledged).bound, true);
+  for (const edit of [{id:'other'}, {nonce:'other'}, {scopeHash:'0'.repeat(64)}, {sequence:0}, {digest:'0'.repeat(64)}])
+    assert.equal(reconcileClaim(path, {...acknowledged,...edit}).bound, false);
+  claim.close();
+  const original = readFileSync(path, 'utf8');
+  writeFileSync(path, original.replace('request-a', 'request-b'));
+  assert.equal(reconcileClaim(path, acknowledged).bound, false);
 });

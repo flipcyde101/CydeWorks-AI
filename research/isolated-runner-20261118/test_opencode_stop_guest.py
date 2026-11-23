@@ -209,6 +209,19 @@ def sample_identity(nonce=NONCE_A):
 
 
 class OpenCodeStopGuestUnitTests(unittest.TestCase):
+    def test_model_heartbeats_leave_capacity_for_late_protocol_messages(self):
+        budget = GUEST.ModelFrameBudget(180)
+        for _ in range(1100):
+            budget.accept(True)
+        for _ in range(GUEST.WORKLOAD_FRAMES_MAX):
+            budget.accept(False)
+        with self.assertRaisesRegex(RuntimeError, "budget"):
+            budget.accept(False)
+        with self.assertRaisesRegex(RuntimeError, "budget"):
+            flood = GUEST.ModelFrameBudget(1)
+            for _ in range(30):
+                flood.accept(True)
+
     def test_actual_opencode_profile_is_disabled_by_constant_gate(self):
         self.assertFalse(GUEST.ACTUAL_OPENCODE_DISPATCH_ENABLED)
         frames = []

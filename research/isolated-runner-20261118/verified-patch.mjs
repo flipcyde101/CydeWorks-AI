@@ -48,6 +48,8 @@ export {
   FIXED_CASES_DIGEST,
 } from './host-evidence-authenticator.mjs';
 export const APPROVED_FIXTURE_FILES = Object.freeze(['limits.py', 'measurement.py']);
+const authenticatedResults = new WeakSet();
+export const isVerifiedPatch = result => authenticatedResults.has(result);
 const MAX_FILE_BYTES = 8192;
 const MAX_PATCH_BYTES = 65536;
 const MAX_CASES = 64;
@@ -280,6 +282,15 @@ function initDisposableCopy(dir, baseFiles) {
     'commit', '--quiet', '--no-verify', '-m', 'Disposable base copy'], {cwd: dir});
 }
 
+// Only creates a new fixed-file fixture under the host's test directory.
+export function createFixtureBase(dir, original) {
+  const {fileBytes} = computeSortedFileDigests(original);
+  initDisposableCopy(dir, fileBytes);
+  const revision = runGit(['rev-parse', '--verify', 'HEAD^{commit}'], {cwd:dir}).trim();
+  inspectBaseRepo(dir, revision);
+  return revision;
+}
+
 function makeScratch(scratchRoot = tmpdir()) {
   return mkdtempSync(join(assertSafeHostDir(scratchRoot, 'scratchRoot'), 'verified-patch-'));
 }
@@ -406,7 +417,7 @@ export function verifyAndBindPatch(options) {
 
     acceptance.commit();
     committed = true;
-    return Object.freeze({
+    const result = Object.freeze({
       status: 'verified-patch',
       claimId: authenticated.claimId,
       scopeHash: authenticated.scopeHash,
@@ -433,6 +444,8 @@ export function verifyAndBindPatch(options) {
       baseUnchanged: true,
       reproducedFromDisposableBase: true,
     });
+    authenticatedResults.add(result);
+    return result;
   } finally {
     if (!committed) acceptance.abort();
   }

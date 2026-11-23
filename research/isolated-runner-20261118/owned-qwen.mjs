@@ -4,19 +4,25 @@ import {createInferenceBroker} from '../../harness/inference-broker.mjs';
 import {callBroker, validateProposal} from './pilot.mjs';
 
 export const modelName = 'qwen3-4b-local';
-export const fileNames = ['limits.py', 'measurement.py'];
+export const fileNames = Object.freeze(['limits.py', 'measurement.py']);
 const requestText = 'Revise both Python files. clamp(value) bounds an integer to the inclusive range 0 to 100. normalize(raw) converts with int(raw), returns 0 on TypeError or ValueError, and otherwise calls clamp. Keep the import and signatures. Use only basic Python functions, if, comparisons, min, max, int, return, try and except. Return only a JSON object with keys limits.py and measurement.py containing the full updated Python source strings. No markdown. /no_think';
 const sha = value => createHash('sha256').update(value).digest('hex');
 
 export function approvedTwoFileScope() {
-  const original = Object.fromEntries(fileNames.map(name => [name,
-    readFileSync(new URL('./fixtures/' + name, import.meta.url), 'utf8')]));
-  const fileDigests = Object.fromEntries(fileNames.map(name => [name, sha(original[name])]));
-  return {original, fileDigests, request:requestText, prompt:requestText + '\n' + JSON.stringify(original)};
+  const original = {};
+  const fileDigests = {};
+  const decoder = new TextDecoder('utf-8',{fatal:true,ignoreBOM:true});
+  for (const name of fileNames) {
+    const bytes = readFileSync(new URL('./fixtures/' + name, import.meta.url));
+    original[name] = decoder.decode(bytes);
+    fileDigests[name] = sha(bytes);
+  }
+  const prompt = requestText + '\n' + JSON.stringify(original);
+  return Object.freeze({original:Object.freeze(original), fileDigests:Object.freeze(fileDigests),
+    request:requestText, prompt, promptDigest:sha(prompt)});
 }
 
-export async function requestLocalProposal({host, identity, endpoint, signal, claim}) {
-  const scope = approvedTwoFileScope();
+export async function requestLocalProposal({host, identity, route, scope, signal, claim}) {
   const expect = async type => {
     const value = await host.readModelMessage(identity, 25000);
     if (value?.type !== type) throw Error('Unexpected message from the owned worker, expected ' + type + '.');
@@ -25,13 +31,14 @@ export async function requestLocalProposal({host, identity, endpoint, signal, cl
   await expect('ready');
   host.sendModelMessage(identity, {type:'scope', request:scope.request, fileDigests:scope.fileDigests});
   const request = await expect('model-request');
-  if (request.promptDigest !== sha(scope.prompt)) throw Error('OpenCode requested a different scope.');
+  if (request.promptDigest !== scope.promptDigest) throw Error('OpenCode requested a different scope.');
   signal.throwIfAborted();
-  const broker = await createInferenceBroker(endpoint, {signal, model:modelName});
+  const broker = await createInferenceBroker(route.endpoint, {signal, model:modelName,
+    connectUpstream:route.connectUpstream, maxRequests:1});
   try {
     // The journal records intent before any outbound bytes. The receiver,
     // model and user message are chosen from the approved host scope.
-    claim.append({state:'model-intent', promptDigest:request.promptDigest});
+    claim.beginModelIntent(request.promptDigest);
     const reply = await callBroker(broker, {model:modelName, stream:false,
       temperature:0, chat_template_kwargs:{enable_thinking:false},
       response_format:{type:'json_object'}, messages:[{role:'user', content:scope.prompt}]}, signal, 512);
@@ -53,10 +60,12 @@ export async function requestLocalProposal({host, identity, endpoint, signal, cl
     if (proposal.text !== text) throw Error('The OpenCode result differed from the local model response.');
     host.sendModelMessage(identity, {type:'apply',files:candidate});
     const written = await expect('written');
+    signal.throwIfAborted();
     if (!written.fileDigests || Object.keys(written.fileDigests).length !== fileNames.length ||
         fileNames.some(name => written.fileDigests[name] !== sha(candidate[name])))
       throw Error('The isolated workspace did not reproduce the approved candidate.');
     await broker.close();
+    signal.throwIfAborted();
     const receipt = broker.settlement();
     if (receipt.state !== 'settled' || receipt.completed !== 1 || receipt.dispatched !== 1)
       throw Error('The local model response did not settle exactly once.');

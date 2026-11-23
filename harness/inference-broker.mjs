@@ -303,7 +303,7 @@ function createSseTracker(expectedChoices,tryReserveObservation,releaseObservati
   };
 }
 
-export async function createInferenceBroker(destination,{signal,model}={}) {
+export async function createInferenceBroker(destination,{signal,model,connectUpstream,maxRequests=Infinity}={}) {
   let target;
   try {target=new URL(destination);} catch {throw Error('Invalid local model endpoint.');}
   if(target.protocol!=='http:'||target.hostname!=='127.0.0.1'||target.username||target.password||
@@ -315,6 +315,12 @@ export async function createInferenceBroker(destination,{signal,model}={}) {
   const token=randomBytes(32).toString('hex');
   const expected=Buffer.from(token);
   const agent=new Agent({keepAlive:false,proxyEnv:{}});
+  if(connectUpstream !== undefined) {
+    if(typeof connectUpstream !== 'function')throw Error('Invalid host connection factory.');
+    agent.createConnection=connectUpstream;
+  }
+  if(maxRequests!==Infinity && (!Number.isSafeInteger(maxRequests)||maxRequests<1))
+    throw Error('Invalid request limit.');
   let dispatched=0;
   let completedCount=0;
   let unknownCount=0;
@@ -378,6 +384,7 @@ export async function createInferenceBroker(destination,{signal,model}={}) {
         rejectedBeforeDispatch++;outgoing.writeHead(403);outgoing.end();return;
       }
       const expectedChoices=parseExpectedChoices(parsed);
+      if(dispatched>=maxRequests){rejectedBeforeDispatch++;outgoing.writeHead(409);outgoing.end();return;}
       dispatched++;
 
       if(activeEntries.size>=MAX_ACTIVE_ENTRIES) {
