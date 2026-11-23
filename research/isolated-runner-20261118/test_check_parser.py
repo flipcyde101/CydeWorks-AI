@@ -1,10 +1,13 @@
 """Unit tests for the isolated-runner defensive check-result parser boundary."""
 
 import importlib.util
+import io
+import json
 from pathlib import Path
 import sys
 import types
 import unittest
+from unittest import mock
 
 
 PILOT_DIR = Path(__file__).resolve().parent
@@ -45,6 +48,67 @@ def _padded_value_frame(value, total_bytes):
     if padding < 0:
         raise ValueError("total_bytes is smaller than the minimal frame")
     return prefix + (b" " * padding) + b"\n"
+
+
+class LifecycleFixtureBoundaryTests(unittest.TestCase):
+    def test_opencode_route_uses_local_fixture_and_denies_tools_updates_and_sharing(self):
+        model, environment = guest.opencode_configuration(32123)
+        self.assertEqual(model, "cydeworks-local/" + guest.MODEL)
+        config = json.loads(environment["OPENCODE_CONFIG_CONTENT"])
+        self.assertEqual(config["enabled_providers"], ["cydeworks-local"])
+        self.assertEqual(config["provider"]["cydeworks-local"]["options"]["baseURL"],
+                         "http://127.0.0.1:32123/v1")
+        self.assertEqual(config["permission"], {"*": "deny"})
+        self.assertIs(config["autoupdate"], False)
+        self.assertEqual(config["share"], "disabled")
+        self.assertEqual(environment["OPENCODE_DISABLE_AUTOUPDATE"], "true")
+
+    def relay(self, body, *, path="/v1/chat/completions", length=None, exited=False):
+        handler = object.__new__(guest.LifecycleProbeRelay)
+        handler.path = path
+        handler.headers = {"Content-Length": length if length is not None else str(len(body))}
+        handler.rfile = io.BytesIO(body)
+        handler.connection = mock.Mock()
+        handler.send_error = mock.Mock()
+        handler.server = types.SimpleNamespace(engine=mock.Mock(pid=3))
+        handler.server.engine.poll.return_value = 0 if exited else None
+        return handler
+
+    def test_bad_request_or_wrong_engine_never_reports_pending_work(self):
+        body = json.dumps({"model": guest.MODEL}).encode("ascii")
+        checks = (
+            (self.relay(body, path="/wrong"), "/opencode", 400),
+            (self.relay(body, length="x"), "/opencode", 400),
+            (self.relay(body, length="0000001"), "/opencode", 400),
+            (self.relay(body, length="0"), "/opencode", 413),
+            (self.relay(body, length="262145"), "/opencode", 413),
+            (self.relay(b"[]"), "/opencode", 400),
+            (self.relay(b'{"model":"wrong"}'), "/opencode", 400),
+            (self.relay(body, exited=True), "/opencode", 400),
+            (self.relay(body), "/different-engine", 400),
+        )
+        for handler, executable, status in checks:
+            with (mock.patch.object(guest.os, "readlink", return_value=executable),
+                  mock.patch.object(guest.select, "select") as inspect_socket,
+                  mock.patch.object(guest, "emit") as emit):
+                handler.do_POST()
+                handler.send_error.assert_called_once_with(status)
+                inspect_socket.assert_not_called()
+                emit.assert_not_called()
+
+    def test_proof_records_the_pending_socket_once_and_stops_reporting_at_close(self):
+        model_data = json.dumps({"model": guest.MODEL}).encode("ascii")
+        body = model_data.ljust(262144, b" ")
+        handler = self.relay(body)
+        with (mock.patch.object(guest.os, "readlink", return_value="/opencode"),
+              mock.patch.object(guest.select, "select", side_effect=[([], [], []), ([handler.connection], [], [])]),
+              mock.patch.object(guest.time, "monotonic", return_value=1),
+              mock.patch.object(guest.time, "monotonic_ns", return_value=1000000000),
+              mock.patch.object(guest, "emit") as emit):
+            handler.do_POST()
+            emit.assert_called_once_with({"payload": "opencode-lifecycle-proof", "enginePid": 3, "fixtureRequest": True,
+                                          "observedAtNs": "1000000000"})
+            handler.send_error.assert_not_called()
 
 
 class DefensiveParserBoundaryTests(unittest.TestCase):
