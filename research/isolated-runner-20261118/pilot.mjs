@@ -87,11 +87,12 @@ function checkFiles(directory) {
   return {cases: CASES.length, passed: CASES.length - failures.length, failures};
 }
 
-async function callBroker(broker, payload, signal) {
+export async function callBroker(broker, payload, signal, maxTokens = 768) {
   if (!payload || Array.isArray(payload) || payload.model !== MODEL || !Array.isArray(payload.messages)) {
     throw Error('The guest requested an unapproved inference operation.');
   }
-  const body = JSON.stringify({...payload, max_tokens: 768});
+  if (!Number.isSafeInteger(maxTokens) || maxTokens < 1 || maxTokens > 768) throw Error('Invalid inference token bound.');
+  const body = JSON.stringify({...payload, max_tokens: maxTokens});
   if (Buffer.byteLength(body) > 262144) throw Error('The inference request exceeded its limit.');
   const port = Number(new URL(broker.endpoint).port);
   const agent = new Agent({keepAlive: false, proxyEnv: {}});

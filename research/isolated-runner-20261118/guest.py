@@ -180,6 +180,127 @@ def opencode_configuration(port):
     return model, env
 
 
+OWNED_PROFILE = "opencode-qwen-two-file"
+
+
+class OwnedModelRelay(BaseHTTPRequestHandler):
+    """Forward precisely the approved user text from OpenCode's local request."""
+
+    def do_POST(self):
+        self.connection.settimeout(3)
+        length = self.headers.get("Content-Length", "")
+        if (self.path != "/v1/chat/completions" or not length.isdecimal()
+                or len(length) > 6 or not 0 < int(length) <= 262144):
+            self.send_error(400)
+            return
+        request = json.loads(self.rfile.read(int(length)))
+        engine = self.server.engine
+        prompt = self.server.prompt
+        if (request.get("model") != MODEL or request.get("stream") is not True
+                or engine.poll() is not None or os.readlink(f"/proc/{engine.pid}/exe") != "/opencode"):
+            raise ValueError("Unexpected engine request")
+        messages = request.get("messages")
+        if not isinstance(messages, list) or not messages or messages[-1].get("role") != "user":
+            raise ValueError("Missing engine user message")
+        content = messages[-1].get("content")
+        texts = [content] if isinstance(content, str) else [
+            item.get("text", "") for item in (content or []) if isinstance(item, dict) and item.get("type") == "text"]
+        if not any(isinstance(text, str) and prompt in text for text in texts):
+            raise ValueError("Engine request did not contain the approved prompt")
+        emit({"type": "model-request", "promptDigest": hashlib.sha256(prompt.encode()).hexdigest()})
+        deadline = time.monotonic() + 150
+        while time.monotonic() < deadline:
+            ready = select.select([self.connection, sys.stdin.buffer], [], [], 0.15)[0]
+            if self.connection in ready or engine.poll() is not None:
+                raise ValueError("Engine disconnected")
+            if sys.stdin.buffer in ready:
+                break
+            emit({"payload": OWNED_PROFILE, "modelRequest": True, "enginePid": engine.pid,
+                  "observedAtNs": str(time.monotonic_ns())})
+        else:
+            raise TimeoutError("Owned model response deadline")
+        reply = receive()
+        if (reply.get("type") != "completion" or not isinstance(reply.get("text"), str)
+                or reply.get("finish") != "stop" or len(reply["text"].encode()) > 2400):
+            raise ValueError("Incomplete model response")
+        # Adapt a completed local response to OpenCode's requested SSE shape.
+        # Optional usage fields originate at the pinned model server.
+        chunk = {"id": "cydeworks-local", "object": "chat.completion.chunk", "model": MODEL,
+                 "choices": [{"index": 0, "delta": {"role": "assistant", "content": reply["text"]},
+                              "finish_reason": None}]}
+        final = dict(chunk, choices=[{"index": 0, "delta": {}, "finish_reason": "stop"}])
+        if isinstance(reply.get("usage"), dict):
+            final["usage"] = reply["usage"]
+        body = ("data: " + json.dumps(chunk) + "\n\ndata: " + json.dumps(final) + "\n\ndata: [DONE]\n\n").encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/event-stream")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+        self.server.completed = True
+
+    def log_message(self, *_):
+        pass
+
+
+def owned_generate():
+    limit(35, 4 * 1024 * 1024)
+    emit({"type": "ready"})
+    scope = receive()
+    if scope.get("type") != "scope" or not isinstance(scope.get("request"), str):
+        raise ValueError("Expected model scope")
+    sources = {}
+    for name in FILES:
+        raw = (INPUT_ROOT / name).read_bytes()
+        if hashlib.sha256(raw).hexdigest() != scope["fileDigests"][name]:
+            raise ValueError("Model input changed")
+        sources[name] = raw.decode("utf-8")
+    prompt = scope["request"] + "\n" + json.dumps(sources, separators=(",", ":"), ensure_ascii=False)
+    with HTTPServer(("127.0.0.1", 0), OwnedModelRelay) as relay:
+        relay.prompt = prompt
+        relay.completed = False
+        relay.timeout = 25
+        model, env = opencode_configuration(relay.server_port)
+        with open("/tmp/opencode-output", "w+", encoding="utf-8") as events, subprocess.Popen(
+                ["/opencode", "run", "--pure", "--format", "json", "--model", model,
+                 "--title", "CydeWorks two-file change"], env=env, stdin=subprocess.PIPE,
+                stdout=events, stderr=subprocess.DEVNULL) as engine:
+            relay.engine = engine
+            try:
+                engine.stdin.write(prompt.encode())
+                engine.stdin.close()
+                relay.handle_request()
+                if not relay.completed or engine.wait(timeout=12) != 0:
+                    raise RuntimeError("Engine did not complete the local request")
+                events.seek(0)
+                parts = []
+                for line in events:
+                    if len(line) > 32768:
+                        raise ValueError("Engine event exceeded bounds")
+                    event = json.loads(line)
+                    if event.get("type") in ("error", "tool_use"):
+                        raise ValueError("Engine returned an error or tool call")
+                    if event.get("type") == "text":
+                        parts.append(event["part"]["text"])
+                text = "".join(parts)
+                if not text or len(text.encode()) > 2400:
+                    raise ValueError("Engine answer exceeded bounds")
+                emit({"type": "proposal", "text": text})
+                proposal = receive()
+                if proposal.get("type") != "apply" or set(proposal["files"]) != set(FILES):
+                    raise ValueError("Expected the two approved files")
+                digests = {}
+                for name in FILES:
+                    path = Path("/work", name)
+                    path.write_text(proposal["files"][name], encoding="utf-8")
+                    digests[name] = hashlib.sha256(path.read_bytes()).hexdigest()
+                emit({"type": "written", "fileDigests": digests})
+            finally:
+                if engine.poll() is None:
+                    engine.kill()
+                    engine.wait(timeout=2)
+
+
 class LifecycleProbeRelay(BaseHTTPRequestHandler):
     def do_POST(self):
         self.connection.settimeout(2)
@@ -378,6 +499,8 @@ if __name__ == "__main__":
             child.wait()
     elif action == "generate":
         generate()
+    elif action == OWNED_PROFILE:
+        owned_generate()
     elif action == "opencode-lifecycle-proof":
         lifecycle_probe()
     elif action == "check-limits":

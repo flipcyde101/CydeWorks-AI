@@ -14,8 +14,9 @@ export const SCHEMA = 'cydeworks.opencode-stop.v1';
 export const ACTUAL_OPENCODE_DISPATCH_ENABLED = false;
 export const QUALIFICATION_SCOPE = 'inert-fixture-only';
 export const LIFECYCLE_PROBE_PROFILE = 'opencode-lifecycle-proof';
+export const LOCAL_QWEN_PROFILE = 'opencode-qwen-two-file';
 
-const PROFILES = new Set(['inert-fixture', 'actual-opencode', LIFECYCLE_PROBE_PROFILE]);
+const PROFILES = new Set(['inert-fixture', 'actual-opencode', LIFECYCLE_PROBE_PROFILE, LOCAL_QWEN_PROFILE]);
 const NONCE_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const PID_NS_RE = /^pid:\[\d+\]$/;
 const BOOT_ID_RE = /^[0-9A-Za-z._-]{1,128}$/;
@@ -175,13 +176,13 @@ export function createOpenCodeStopWslAdapter({
 } = {}) {
   const activeSessions = new Map();
   const inFlightStops = new Map();
-  const qualificationScope = profile === LIFECYCLE_PROBE_PROFILE
-    ? 'opencode-lifecycle-fixture' : QUALIFICATION_SCOPE;
+  const qualificationScope = profile === LOCAL_QWEN_PROFILE ? 'local-qwen-two-file' :
+    profile === LIFECYCLE_PROBE_PROFILE ? 'opencode-lifecycle-fixture' : QUALIFICATION_SCOPE;
 
   function lifecycleSession(identity) {
     const nonce = identity?.nonce;
     const session = activeSessions.get(nonce);
-    if (profile !== LIFECYCLE_PROBE_PROFILE || !session?.identity || session.getStoppedFrame() ||
+    if (![LIFECYCLE_PROBE_PROFILE, LOCAL_QWEN_PROFILE].includes(profile) || !session?.identity || session.getStoppedFrame() ||
         !validateOwnedIdentity(identity, nonce) ||
         digestIdentity(identity) !== session.identity.identityDigest) {
       throw Error('A matching active lifecycle probe is required.');
@@ -205,7 +206,7 @@ export function createOpenCodeStopWslAdapter({
       if (profile === 'actual-opencode' && !ACTUAL_OPENCODE_DISPATCH_ENABLED) {
         throw Error('BLOCKED: actual OpenCode dispatch disabled pending qualification.');
       }
-      if (profile !== 'inert-fixture' && profile !== LIFECYCLE_PROBE_PROFILE) {
+      if (!['inert-fixture', LIFECYCLE_PROBE_PROFILE, LOCAL_QWEN_PROFILE].includes(profile)) {
         throw Error(`Unsupported profile: ${String(profile)}`);
       }
       if (activeSessions.has(nonce)) {
@@ -272,6 +273,11 @@ export function createOpenCodeStopWslAdapter({
           }
           if (frame.event === 'workload') {
             if (workloadFrames.length < 64) workloadFrames.push(frame.data);
+            else if (profile === LOCAL_QWEN_PROFILE) {
+              child.stdin.end();
+              notify(null, Error('Model relay queue exceeded its limit.'));
+              return;
+            }
           } else if (frame.event === 'stopped') {
             stoppedFrame = frame;
           }
@@ -341,6 +347,20 @@ export function createOpenCodeStopWslAdapter({
         closedPromise,
         getStoppedFrame: () => stoppedFrame,
         workloadFrames,
+        readModel: async timeoutMs => {
+          if (!workloadFrames.length) {
+            await nextFrame(f => f?.event === 'workload' || f?.event === 'stopped',
+              timeoutMs, 'Model relay deadline exceeded.');
+          }
+          const raw = workloadFrames.shift();
+          if (typeof raw !== 'string') throw Error('Model relay closed.');
+          return JSON.parse(raw);
+        },
+        sendModel: message => {
+          const frame = JSON.stringify({op: 'model-data', nonce, message}) + '\n';
+          if (Buffer.byteLength(frame) > 3500) throw Error('Model relay input exceeded its limit.');
+          child.stdin.write(frame);
+        },
         waitForWorkload: timeoutMs => {
           if (workloadFrames.length > 0) return Promise.resolve(workloadFrames[0]);
           return nextFrame(f => f?.event === 'workload', timeoutMs, 'Workload frame timeout.').then(f => f.data);
@@ -383,7 +403,8 @@ export function createOpenCodeStopWslAdapter({
           ...candidate,
           identityDigest: computedDigest,
           qualificationScope,
-          synthetic: true,
+          synthetic: profile !== LOCAL_QWEN_PROFILE,
+          ...(profile === LOCAL_QWEN_PROFILE ? {fixtureSource: true} : {}),
         };
 
         session.identity = freezeTree(structuredClone(heldIdentity));
@@ -448,6 +469,17 @@ export function createOpenCodeStopWslAdapter({
 
     async verifyLiveLifecycleProbe(identity) {
       return lifecycleSession(identity).verifyLive();
+    },
+
+    sendModelMessage(identity, message) {
+      if (profile !== LOCAL_QWEN_PROFILE) throw Error('A local Qwen session is required.');
+      lifecycleSession(identity).sendModel(message);
+    },
+
+    readModelMessage(identity, timeoutMs = 15000) {
+      if (profile !== LOCAL_QWEN_PROFILE || !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 180000)
+        throw Error('Invalid model relay session or deadline.');
+      return lifecycleSession(identity).readModel(timeoutMs);
     },
 
     async stopAndVerify(identity, nonce = identity?.nonce) {
@@ -548,7 +580,7 @@ export function createOpenCodeStopWslAdapter({
         }
 
         const inSession = sessionStopped?.evidence;
-        const liveStop = profile === LIFECYCLE_PROBE_PROFILE && sessionStopped?.nonce === nonce &&
+        const liveStop = [LIFECYCLE_PROBE_PROFILE, LOCAL_QWEN_PROFILE].includes(profile) && sessionStopped?.nonce === nonce &&
           inSession?.reason === 'stop' && inSession.liveProbe === true && inSession.bootChanged === false &&
           Array.isArray(inSession.signalled) && inSession.signalled.includes('init');
         return {
@@ -556,7 +588,9 @@ export function createOpenCodeStopWslAdapter({
           evidence: {
             ...(outOfBand.evidence ?? sessionStopped?.evidence ?? {}),
             confirmedAbsent: true,
-            ...(liveStop ? {liveStop: {pendingFixture: true, signalled: inSession.signalled, sameBoot: true}} : {}),
+            ...(liveStop ? {liveStop: {
+              ...(profile === LOCAL_QWEN_PROFILE ? {pendingModelRequest: true} : {pendingFixture: true}),
+              signalled: inSession.signalled, sameBoot: true}} : {}),
           },
             qualificationScope,
         };
@@ -593,7 +627,7 @@ export function createOpenCodeStopWslAdapter({
       if (!frame || frame.event !== 'confirmed') {
         return {absent: false, reason: frame?.reason ?? 'confirm-failed', frame: frame ?? null};
       }
-      if (profile === LIFECYCLE_PROBE_PROFILE && frame.bootChanged === true) {
+      if ([LIFECYCLE_PROBE_PROFILE, LOCAL_QWEN_PROFILE].includes(profile) && frame.bootChanged === true) {
         return {absent: false, reason: 'boot-changed', frame};
       }
       return {
