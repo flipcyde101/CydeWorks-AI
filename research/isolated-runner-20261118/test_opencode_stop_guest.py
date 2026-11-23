@@ -815,6 +815,32 @@ class OpenCodeStopGuestUnitTests(unittest.TestCase):
         self.assertEqual(argv[argv.index("--") + 1:],
                          [sandbox.PYTHON, "-I", "-B", "/stop-guest.py", "bootstrap-opencode"])
 
+    def test_lifecycle_probe_checks_fresh_fixture_heartbeat_and_live_member(self):
+        proc = FakeProc()
+        proc.add(420, "99002", "pid:[4026532500]", ppid=419, nspid=(420, 1))
+        proc.add(421, "99003", "pid:[4026532500]", ppid=420, nspid=(421, 2))
+        sup = GUEST.Supervisor(lambda _: None, proc=proc, sandbox=CommandSandbox())
+        sup.identity = sample_identity()
+        sup.profile = sup.identity["profile"] = GUEST.LIFECYCLE_PROBE_PROFILE
+        frame = b'{"payload":"opencode-lifecycle-proof","enginePid":2,"fixtureRequest":true}'
+        with mock.patch.object(GUEST.time, "monotonic", return_value=10):
+            sup.note_probe_workload(frame)
+            self.assertFalse(sup.probe_live())
+            sup.dispatched = True
+            self.assertTrue(sup.probe_live())
+            proc.table[421]["state"] = "Z"
+            self.assertFalse(sup.probe_live())
+            proc.table[421]["state"] = "S"
+            proc.boot = "different-boot"
+            self.assertFalse(sup.probe_live())
+            proc.boot = BOOT_ID
+        with mock.patch.object(GUEST.time, "monotonic", return_value=11):
+            self.assertFalse(sup.probe_live())
+            sup.note_probe_workload(frame)
+            self.assertTrue(sup.probe_live())
+            sup.note_probe_workload(b'{"payload":"unrelated"}')
+            self.assertFalse(sup.probe_live())
+
     def test_cancel_before_release_sends_eof_and_does_not_write_token(self):
         proc, ops = self._held_namespace()
         captured = {}

@@ -119,8 +119,11 @@ test('the OpenCode lifecycle probe releases only after the matching identity is 
         assert.equal(recorded?.identityDigest, frame.digest);
         writeFrame(child, {event: 'dispatched', nonce: frame.nonce});
         writeFrame(child, {event: 'workload', data: '{"payload":"opencode-lifecycle-proof","enginePid":2,"fixtureRequest":true}\n'});
+      } else if (frame.op === 'probe-live') {
+        writeFrame(child, {event: 'probe-live', nonce: frame.nonce, live: true});
       } else if (frame.op === 'stop') {
-        writeFrame(child, {event: 'stopped', nonce: frame.nonce, cleanup: 'verified', evidence: {}});
+        writeFrame(child, {event: 'stopped', nonce: frame.nonce, cleanup: 'verified',
+          evidence: {liveProbe: true, signalled: ['init'], bootChanged: false, reason: 'stop'}});
         child.stdout.end();
         queueMicrotask(() => child.emit('close', 0));
       }
@@ -137,8 +140,26 @@ test('the OpenCode lifecycle probe releases only after the matching identity is 
   const identity = await adapter.start({nonce: NONCE_1, record: observed => { recorded = observed; }});
   assert.equal(identity.qualificationScope, 'opencode-lifecycle-fixture');
   assert.deepEqual(await adapter.waitForLifecycleProbe(identity), {enginePid: 2, fixtureRequest: true});
-  assert.equal((await adapter.stopAndVerify(identity)).cleanup, 'verified');
+  assert.equal(await adapter.verifyLiveLifecycleProbe(identity), true);
+  const stopped = await adapter.stopAndVerify(identity);
+  assert.equal(stopped.cleanup, 'verified');
+  assert.deepEqual(stopped.evidence.liveStop, {pendingFixture: true, signalled: ['init'], sameBoot: true});
   await assert.rejects(adapter.waitForLifecycleProbe(identity), /active lifecycle probe/);
+});
+
+test('the lifecycle proof rejects absence caused by a changed WSL boot', async () => {
+  const profile = 'opencode-lifecycle-proof';
+  const {spawnGuest} = createFakeSpawn({
+    onOneshot(mode, _payload, child) {
+      assert.equal(mode, 'confirm');
+      child.stdout.end(JSON.stringify({event: 'confirmed', absent: true, bootChanged: true}) + '\n');
+      queueMicrotask(() => child.emit('close', 0));
+    },
+  });
+  const adapter = createOpenCodeStopWslAdapter({profile, spawnGuest});
+  const result = await adapter.confirmAbsent(makeIdentity(NONCE_1, {profile}));
+  assert.equal(result.absent, false);
+  assert.equal(result.reason, 'boot-changed');
 });
 
 test('durable identity is persisted before dispatch releases the held namespace', async () => {

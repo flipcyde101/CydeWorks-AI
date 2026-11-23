@@ -2,9 +2,8 @@
  * Disconnected Windows-to-WSL OpenCode process ownership and Stop adapter.
  *
  * Research only. This file is not imported by pilot.mjs or harness/.
- * Real OpenCode dispatch is disabled by constant gate; only the inert
- * multi-process namespace fixture profile can execute, and all evidence is
- * tagged with qualificationScope: 'inert-fixture-only'.
+ * The inert process fixture and the pinned OpenCode lifecycle fixture have
+ * separate qualification scopes. Task dispatch remains disabled.
  */
 
 import {spawn} from 'node:child_process';
@@ -179,6 +178,17 @@ export function createOpenCodeStopWslAdapter({
   const qualificationScope = profile === LIFECYCLE_PROBE_PROFILE
     ? 'opencode-lifecycle-fixture' : QUALIFICATION_SCOPE;
 
+  function lifecycleSession(identity) {
+    const nonce = identity?.nonce;
+    const session = activeSessions.get(nonce);
+    if (profile !== LIFECYCLE_PROBE_PROFILE || !session?.identity || session.getStoppedFrame() ||
+        !validateOwnedIdentity(identity, nonce) ||
+        digestIdentity(identity) !== session.identity.identityDigest) {
+      throw Error('A matching active lifecycle probe is required.');
+    }
+    return session;
+  }
+
   return {
     profile,
     qualificationScope,
@@ -335,6 +345,12 @@ export function createOpenCodeStopWslAdapter({
           if (workloadFrames.length > 0) return Promise.resolve(workloadFrames[0]);
           return nextFrame(f => f?.event === 'workload', timeoutMs, 'Workload frame timeout.').then(f => f.data);
         },
+        verifyLive: () => nextFrame(
+          f => f?.event === 'probe-live' && f.nonce === nonce,
+          stopTimeoutMs,
+          'Live probe deadline exceeded.',
+          () => sendFrame({op: 'probe-live', nonce}),
+        ).then(f => f.live === true),
       };
       activeSessions.set(nonce, session);
 
@@ -416,13 +432,7 @@ export function createOpenCodeStopWslAdapter({
     },
 
     async waitForLifecycleProbe(identity, timeoutMs = 15000) {
-      const nonce = identity?.nonce;
-      const session = activeSessions.get(nonce);
-      if (profile !== LIFECYCLE_PROBE_PROFILE || !session?.identity || session.getStoppedFrame() ||
-          !validateOwnedIdentity(identity, nonce) ||
-          digestIdentity(identity) !== session.identity.identityDigest) {
-        throw Error('A matching active lifecycle probe is required.');
-      }
+      const session = lifecycleSession(identity);
       if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 15000) {
         throw Error('Invalid lifecycle probe deadline.');
       }
@@ -433,6 +443,10 @@ export function createOpenCodeStopWslAdapter({
         throw Error('OpenCode lifecycle probe returned invalid readiness evidence.');
       }
       return {enginePid: proof.enginePid, fixtureRequest: true};
+    },
+
+    async verifyLiveLifecycleProbe(identity) {
+      return lifecycleSession(identity).verifyLive();
     },
 
     async stopAndVerify(identity, nonce = identity?.nonce) {
@@ -532,11 +546,16 @@ export function createOpenCodeStopWslAdapter({
           };
         }
 
+        const inSession = sessionStopped?.evidence;
+        const liveStop = profile === LIFECYCLE_PROBE_PROFILE && sessionStopped?.nonce === nonce &&
+          inSession?.reason === 'stop' && inSession.liveProbe === true && inSession.bootChanged === false &&
+          Array.isArray(inSession.signalled) && inSession.signalled.includes('init');
         return {
           cleanup: 'verified',
           evidence: {
             ...(outOfBand.evidence ?? sessionStopped?.evidence ?? {}),
             confirmedAbsent: true,
+            ...(liveStop ? {liveStop: {pendingFixture: true, signalled: inSession.signalled, sameBoot: true}} : {}),
           },
             qualificationScope,
         };
@@ -553,7 +572,10 @@ export function createOpenCodeStopWslAdapter({
       }
     },
 
-    async confirmAbsent(identity, nonce = identity?.nonce) {
+    async confirmAbsent(identity, nonce = identity?.nonce, timeoutMs = stopTimeoutMs) {
+      if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > stopTimeoutMs) {
+        return {absent: false, reason: 'invalid-confirm-deadline'};
+      }
       if (!validateOwnedIdentity(identity, nonce)) {
         return {absent: false, reason: 'stale-or-invalid-identity'};
       }
@@ -565,10 +587,13 @@ export function createOpenCodeStopWslAdapter({
         spawnGuest,
         'confirm',
         {identity, expectedNonce: nonce},
-        stopTimeoutMs,
+        timeoutMs,
       );
       if (!frame || frame.event !== 'confirmed') {
         return {absent: false, reason: frame?.reason ?? 'confirm-failed', frame: frame ?? null};
+      }
+      if (profile === LIFECYCLE_PROBE_PROFILE && frame.bootChanged === true) {
+        return {absent: false, reason: 'boot-changed', frame};
       }
       return {
         absent: frame.absent === true,

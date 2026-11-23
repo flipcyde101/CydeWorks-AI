@@ -61,7 +61,8 @@ PROFILES = ("inert-fixture", "actual-opencode", LIFECYCLE_PROBE_PROFILE)
 # independent review. Changing this constant is out of scope for this change.
 ACTUAL_OPENCODE_DISPATCH_ENABLED = False
 HOLD_SECONDS = 10.0
-LIFETIME_SECONDS = {"inert-fixture": 30.0, "actual-opencode": 110.0, LIFECYCLE_PROBE_PROFILE: 35.0}
+LIFETIME_SECONDS = {"inert-fixture": 30.0, "actual-opencode": 110.0, LIFECYCLE_PROBE_PROFILE: 40.0}
+PROBE_HEARTBEAT_SECONDS = 0.8
 EXIT_WAIT_SECONDS = 3.0
 SETTLE_SECONDS = 2.0
 OUTPUT_WRITE_SECONDS = 0.25
@@ -514,6 +515,7 @@ class Supervisor:
         self.release_fd = None
         self.dispatched = False
         self.used = False
+        self.probe_heartbeat = None
 
     def start(self, nonce, profile, bwrap=None):
         if self.used:
@@ -609,7 +611,37 @@ class Supervisor:
         self.dispatched = True
         self.emit({"event": "dispatched", "nonce": nonce})
 
+    def note_probe_workload(self, line):
+        self.probe_heartbeat = None
+        try:
+            frame = json.loads(line)
+            if (set(frame) == {"payload", "enginePid", "fixtureRequest"}
+                    and frame["payload"] == LIFECYCLE_PROBE_PROFILE and frame["fixtureRequest"] is True
+                    and type(frame["enginePid"]) is int and frame["enginePid"] > 1):
+                self.probe_heartbeat = (frame["enginePid"], time.monotonic())
+        except (ValueError, TypeError, KeyError):
+            pass
+
+    def probe_live(self):
+        if not self.dispatched or self.probe_heartbeat is None:
+            return False
+        inner_pid, observed_at = self.probe_heartbeat
+        identity = self.identity
+        try:
+            if time.monotonic() - observed_at > PROBE_HEARTBEAT_SECONDS or self.proc.boot_id() != identity["bootId"]:
+                return False
+            members, ambiguous = namespace_members(self.proc, identity["init"]["pidNs"],
+                                                   identity["uid"], identity["depth"])
+            return not ambiguous and any(
+                (self.proc.status(pid).get("NSpid") or [None])[-1] == str(inner_pid)
+                for pid in members
+            )
+        except (OSError, ValueError):
+            return False
+
     def stop(self, reason):
+        is_probe = getattr(self, "profile", None) == LIFECYCLE_PROBE_PROFILE
+        was_live = is_probe and reason == "stop" and self.probe_live()
         if self.release_fd is not None:
             os.close(self.release_fd)
             self.release_fd = None
@@ -641,6 +673,8 @@ class Supervisor:
                 self.ops.close(self.init_fd)
                 self.init_fd = None
         result["evidence"]["reason"] = reason
+        if is_probe:
+            result["evidence"]["liveProbe"] = was_live
         self.emit({"event": "stopped", "nonce": self.identity and self.identity["nonce"], **result})
         return result
 
@@ -907,6 +941,8 @@ def serve(stdin=None, emit=write_frame, **options):
                         break
                     if wline is False:
                         break
+                    if getattr(supervisor, "profile", None) == LIFECYCLE_PROBE_PROFILE:
+                        supervisor.note_probe_workload(wline)
                     publish({"event": "workload", "data": wline[:WORKLOAD_LINE_MAX].decode("utf-8", "replace")})
                     drained += 1
                 if workload_reader is not None and workload_reader.lines:
@@ -921,6 +957,9 @@ def serve(stdin=None, emit=write_frame, **options):
                 if frame["op"] == "dispatch":
                     supervisor.dispatch(frame.get("nonce"), frame.get("digest"))
                     started = time.monotonic()
+                elif (frame["op"] == "probe-live" and getattr(supervisor, "profile", None) == LIFECYCLE_PROBE_PROFILE
+                      and frame.get("nonce") == supervisor.identity["nonce"]):
+                    publish({"event": "probe-live", "nonce": frame["nonce"], "live": supervisor.probe_live()})
                 elif frame["op"] == "stop":
                     if frame.get("nonce") == supervisor.identity["nonce"]:
                         reason = "stop"

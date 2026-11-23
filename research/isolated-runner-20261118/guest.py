@@ -201,10 +201,12 @@ class LifecycleProbeRelay(BaseHTTPRequestHandler):
         if not isinstance(request, dict) or request.get("model") != MODEL or not actual_engine:
             self.send_error(400)
             return
-        emit({"payload": "opencode-lifecycle-proof", "enginePid": engine.pid, "fixtureRequest": True})
-        # Leave the real worker waiting on local synthetic inference until the controller stops it.
-        time.sleep(18)
-        self.send_error(503)
+        # The supervisor owns the earlier deadline. EOF also ends the fixture.
+        deadline = time.monotonic() + 50
+        while engine.poll() is None and time.monotonic() < deadline:
+            emit({"payload": "opencode-lifecycle-proof", "enginePid": engine.pid, "fixtureRequest": True})
+            if select.select([self.connection], [], [], 0.15)[0]:
+                return
 
     def log_message(self, *_):
         pass
@@ -213,7 +215,7 @@ class LifecycleProbeRelay(BaseHTTPRequestHandler):
 def lifecycle_probe():
     limit(20, 1024 * 1024)
     with HTTPServer(("127.0.0.1", 0), LifecycleProbeRelay) as relay:
-        relay.timeout = 14
+        relay.timeout = 20
         model, env = opencode_configuration(relay.server_port)
         argv = ["/opencode", "run", "--pure", "--format", "json", "--model", model,
                 "--title", "CydeWorks lifecycle fixture"]

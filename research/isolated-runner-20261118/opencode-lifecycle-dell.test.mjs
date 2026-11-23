@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import {fork} from 'node:child_process';
-import {randomUUID} from 'node:crypto';
+import {createHash, randomUUID} from 'node:crypto';
 import {once} from 'node:events';
-import {mkdtempSync, readFileSync} from 'node:fs';
+import {lstatSync, mkdtempSync, readFileSync, realpathSync} from 'node:fs';
 import {tmpdir} from 'node:os';
-import {join} from 'node:path';
+import {basename, dirname, join} from 'node:path';
 import test from 'node:test';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
@@ -12,146 +12,210 @@ import {createOpenCodeStopWslAdapter, LIFECYCLE_PROBE_PROFILE} from './opencode-
 import {claimRun, reconcileClaim} from './runner-lifecycle.mjs';
 
 const scope = {verification: 'actual-opencode-lifecycle', inference: 'namespace-fixture'};
-const trustedScratch = process.platform === 'win32' &&
-  process.env.CYDEWORKS_RUN_DELL_LIFECYCLE === '1' &&
-  /^D:\\Codex\\Projects\\_scratch\\cydeworks-opencode-proof-[0-9a-f]+$/i.test(tmpdir());
 const modulePath = fileURLToPath(import.meta.url);
+const scratch = tmpdir();
+const enabled = process.platform === 'win32' && process.env.CYDEWORKS_RUN_DELL_LIFECYCLE === '1';
+const stopTimeoutMs = 7000;
 
-function adapter() {
-  return createOpenCodeStopWslAdapter({profile: LIFECYCLE_PROBE_PROFILE, holdTimeoutMs: 10000, stopTimeoutMs: 7000});
+function assertPlainDirectories(dir) {
+  assert.equal(realpathSync.native(dir).toLowerCase(), dir.toLowerCase(), 'The proof directory is redirected.');
+  for (let current = dir; ; current = dirname(current)) {
+    assert.ok(lstatSync(current).isDirectory(), 'The proof path must use ordinary directories.');
+    if (dirname(current) === current) break;
+  }
 }
 
-async function observeAttempt(host, claim) {
+function assertScratch() {
+  assert.match(scratch, /^D:\\Codex\\Projects\\_scratch\\cydeworks-opencode-proof-[0-9a-f]+$/i);
+  assert.equal(dirname(modulePath).toLowerCase(), scratch.toLowerCase());
+  assertPlainDirectories(scratch);
+}
+
+function assertJournalPath(path, kind) {
+  const dir = dirname(path);
+  assert.equal(dirname(dir).toLowerCase(), scratch.toLowerCase());
+  assert.match(basename(dir), new RegExp('^' + kind + '-[a-zA-Z0-9]{6}$'));
+  assert.equal(path, join(dir, 'claim.jsonl'));
+  assertPlainDirectories(dir);
+}
+
+function journalHash(path) {
+  const stat = lstatSync(path);
+  assert.ok(stat.isFile() && stat.nlink === 1 && stat.size <= 8192, 'The proof journal must be a bounded regular file.');
+  assert.equal(realpathSync.native(path).toLowerCase(), path.toLowerCase());
+  return createHash('sha256').update(readFileSync(path)).digest('hex');
+}
+
+function adapter() {
+  return createOpenCodeStopWslAdapter({profile: LIFECYCLE_PROBE_PROFILE, holdTimeoutMs: 35000, stopTimeoutMs});
+}
+
+async function observeAttempt(host, claim, captureIdentity) {
   const nonce = randomUUID();
   claim.beginDispatch(nonce);
-  const identity = await host.start({nonce,
-    record: observed => claim.append({state: 'owned', identity: observed})});
+  const identity = await host.start({nonce, record: observed => {
+    captureIdentity(observed);
+    claim.append({state: 'owned', identity: observed});
+  }});
   const proof = await host.waitForLifecycleProbe(identity);
   claim.append({state: 'fixture-request', ...proof});
   return identity;
 }
 
-function recordedIdentity(path) {
-  return reconcileClaim(path).rows?.find(row => row.state === 'owned')?.identity;
-}
-
-async function restartReadback(path) {
+async function restartReadback(path, expectedHash) {
+  assert.match(expectedHash, /^[a-f0-9]{64}$/);
+  assert.equal(journalHash(path), expectedHash);
   const recovered = reconcileClaim(path);
+  assert.equal(journalHash(path), expectedHash);
   assert.equal(recovered.replayAllowed, false);
+  assert.equal(recovered.state, 'unresolved');
   const rows = recovered.rows ?? [];
-  const ownership = rows.find(row => row.state === 'owned')?.identity;
-  const result = {
-    attempt: rows[0]?.id,
-    dispatchCount: rows.filter(row => row.state === 'launching').length,
-    fixtureRequestCount: rows.filter(row => row.state === 'fixture-request').length,
-    replayAllowed: recovered.replayAllowed,
-    cleanup: 'unknown',
-  };
-  if (!ownership) return result;
+  assert.deepEqual(rows.map(row => row.state), ['claimed', 'launching', 'owned', 'fixture-request']);
+  assert.deepEqual(rows[0].scope, scope);
+  const ownership = rows[2].identity;
+  assert.equal(ownership?.nonce, rows[1].nonce);
+  assert.equal(ownership?.profile, LIFECYCLE_PROBE_PROFILE);
   const host = adapter();
-  const deadline = performance.now() + 10000;
+  const deadline = performance.now() + 18000;
   while (performance.now() < deadline) {
-    if ((await host.confirmAbsent(ownership)).absent) return {...result, cleanup: 'verified'};
-    await delay(200);
+    const remaining = Math.max(1, Math.floor(deadline - performance.now()));
+    const result = await host.confirmAbsent(ownership, ownership.nonce, Math.min(remaining, stopTimeoutMs));
+    assert.notEqual(result.reason, 'boot-changed');
+    if (result.absent) return {
+      attempt: rows[0].id, dispatchCount: 1, fixtureRequestCount: 1, replayAllowed: false,
+      cleanup: 'verified', sameBoot: true, journalHash: expectedHash,
+    };
+    if (performance.now() < deadline) await delay(Math.min(200, deadline - performance.now()));
   }
-  return result;
+  throw Error('The replacement controller could not confirm same-boot absence within its deadline.');
 }
 
-function launchController(mode, path) {
-  return fork(modulePath, [mode, path], {
+function launchController(mode, path, ...args) {
+  return fork(modulePath, [mode, path, ...args], {
     execArgv: [], windowsHide: true, stdio: ['ignore', 'inherit', 'inherit', 'ipc'],
   });
 }
 
 async function childReply(child, timeoutMs) {
-  const deadline = AbortSignal.timeout(timeoutMs);
-  const ended = once(child, 'exit', {signal: deadline}).then(([code]) => {
-    throw Error(`Probe controller exited before its result (${code}).`);
-  });
-  const [reply] = await Promise.race([once(child, 'message', {signal: deadline}), ended]);
-  if (reply.error) throw Error(reply.error);
-  return reply;
+  const done = new AbortController();
+  const signal = AbortSignal.any([AbortSignal.timeout(timeoutMs), done.signal]);
+  try {
+    const ended = once(child, 'exit', {signal}).then(([code]) => {
+      throw Error(`Probe controller exited before its result (${code}).`);
+    });
+    const [reply] = await Promise.race([once(child, 'message', {signal}), ended]);
+    if (reply.error) throw Error(reply.error);
+    return reply;
+  } finally {
+    done.abort();
+  }
+}
+
+async function closeController(child, exit) {
+  if (child.exitCode === null && child.signalCode === null) child.kill();
+  await exit;
 }
 
 if (process.argv[2] === '--start-proof' || process.argv[2] === '--read-proof') {
-  assert.ok(trustedScratch, 'Run the Dell proof from its dedicated D: scratch.');
+  assert.ok(enabled && typeof process.send === 'function');
+  assertScratch();
   const path = process.argv[3];
+  assertJournalPath(path, 'restart');
   try {
     if (process.argv[2] === '--start-proof') {
       const host = adapter();
       const claim = claimRun(path, scope);
+      let ownership;
       try {
-        const identity = await observeAttempt(host, claim);
-        assert.equal((await host.confirmAbsent(identity)).absent, false);
-        process.send({attempt: claim.id, ready: true});
-        await once(process, 'disconnect', {signal: AbortSignal.timeout(26000)});
+        const identity = await observeAttempt(host, claim, observed => { ownership = observed; });
+        const hash = journalHash(path);
+        assert.equal(await host.verifyLiveLifecycleProbe(identity), true);
+        process.send({attempt: claim.id, liveAt: Date.now(), journalHash: hash});
+        try {
+          await once(process, 'disconnect', {signal: AbortSignal.timeout(15000)});
+        } catch (error) {
+          if (error.name !== 'AbortError') throw error;
+        }
       } finally {
-        const ownership = recordedIdentity(path);
         if (ownership) await host.stopAndVerify(ownership);
         claim.close();
       }
     } else {
-      process.send(await restartReadback(path), () => process.disconnect());
+      process.send(await restartReadback(path, process.argv[4]), () => process.disconnect());
     }
   } catch (error) {
-    process.send?.({error: error.message}, () => process.disconnect());
+    if (process.connected) process.send({error: error.message}, () => process.disconnect());
+    else throw error;
   }
 } else {
-  test('Windows Stop drains the live OpenCode worker namespace and confirms absence', {skip: !trustedScratch, timeout: 50000}, async () => {
-    const path = join(mkdtempSync(join(tmpdir(), 'normal-stop-')), 'claim.jsonl');
+  test('Windows Stop drains the live OpenCode worker namespace and confirms absence', {skip: !enabled, timeout: 100000}, async () => {
+    assertScratch();
+    const path = join(mkdtempSync(join(scratch, 'normal-stop-')), 'claim.jsonl');
+    assertJournalPath(path, 'normal-stop');
     const claim = claimRun(path, scope);
     const host = adapter();
-    let identity;
+    let ownership;
+    let cleanupVerified = false;
     try {
-      identity = await observeAttempt(host, claim);
-      assert.equal((await host.confirmAbsent(identity)).absent, false);
+      const identity = await observeAttempt(host, claim, observed => { ownership = observed; });
       assert.equal((await host.stopAndVerify(identity, randomUUID())).cleanup, 'unknown');
-      assert.equal((await host.confirmAbsent(identity)).absent, false);
+      assert.equal(await host.verifyLiveLifecycleProbe(identity), true);
       const stopped = await host.stopAndVerify(identity);
       assert.equal(stopped.cleanup, 'verified', JSON.stringify(stopped));
       assert.equal(stopped.evidence.confirmedAbsent, true);
-      assert.equal((await host.stopAndVerify(identity)).cleanup, 'verified');
+      assert.equal(stopped.evidence.liveStop?.pendingFixture, true, 'Stop must find the fixture request still pending.');
+      assert.ok(stopped.evidence.liveStop.signalled.includes('init'));
+      assert.equal(stopped.evidence.liveStop.sameBoot, true);
+      cleanupVerified = true;
+      const repeated = await host.stopAndVerify(identity);
+      assert.equal(repeated.cleanup, 'verified');
+      assert.equal(repeated.evidence.liveStop, undefined);
       claim.append({state: 'complete', cleanup: 'verified', inference: 'settled'});
       assert.equal(reconcileClaim(path).state, 'complete');
       assert.throws(() => claimRun(path, scope), {code: 'EEXIST'});
       console.log(JSON.stringify({proof: 'windows-stop', engine: 'pinned-opencode', inference: 'namespace-fixture',
-        fixtureRequests: 1, cleanup: 'verified', independentlyAbsent: true, staleStopRejected: true, repeatedStop: 'verified'}));
+        fixtureRequests: 1, inSessionSignal: 'init', cleanup: 'verified', sameBoot: true,
+        independentlyAbsent: true, staleStopRejected: true, repeatedStop: 'verified'}));
     } finally {
       claim.close();
-      const ownership = identity ?? recordedIdentity(path);
-      if (ownership && reconcileClaim(path).state !== 'complete') await host.stopAndVerify(ownership);
+      if (ownership && !cleanupVerified) await host.stopAndVerify(ownership);
     }
   });
 
-  test('a fresh Windows controller verifies the stopped OpenCode worker without dispatch replay', {skip: !trustedScratch, timeout: 55000}, async () => {
-    const path = join(mkdtempSync(join(tmpdir(), 'restart-')), 'claim.jsonl');
+  test('a fresh Windows controller verifies the stopped OpenCode worker without dispatch replay', {skip: !enabled, timeout: 105000}, async () => {
+    assertScratch();
+    const path = join(mkdtempSync(join(scratch, 'restart-')), 'claim.jsonl');
+    assertJournalPath(path, 'restart');
     const first = launchController('--start-proof', path);
-    const exited = once(first, 'exit', {signal: AbortSignal.timeout(50000)});
+    const firstExit = once(first, 'exit', {signal: AbortSignal.timeout(85000)});
     let ready;
     try {
-      ready = await childReply(first, 23000);
-      assert.equal(ready.ready, true);
+      ready = await childReply(first, 65000);
+      const age = Date.now() - ready.liveAt;
+      assert.ok(Number.isSafeInteger(age) && age >= 0 && age <= 1000, 'Controller interruption must follow live evidence.');
+      assert.equal(first.exitCode, null);
+      assert.equal(first.signalCode, null);
+      assert.equal(first.kill('SIGTERM'), true);
+      assert.deepEqual(await firstExit, [null, 'SIGTERM']);
     } finally {
-      if (first.exitCode === null && first.signalCode === null) first.kill();
-      await exited;
+      await closeController(first, firstExit);
     }
-    const before = readFileSync(path);
-    const replacement = launchController('--read-proof', path);
+    assert.equal(journalHash(path), ready.journalHash);
+    const replacement = launchController('--read-proof', path, ready.journalHash);
+    const replacementExit = once(replacement, 'exit', {signal: AbortSignal.timeout(26000)});
     try {
-      const recovered = await childReply(replacement, 19000);
+      const recovered = await childReply(replacement, 23000);
       assert.deepEqual(recovered, {attempt: ready.attempt, dispatchCount: 1, fixtureRequestCount: 1,
-        replayAllowed: false, cleanup: 'verified'});
-      assert.deepEqual(readFileSync(path), before);
+        replayAllowed: false, cleanup: 'verified', sameBoot: true, journalHash: ready.journalHash});
+      assert.deepEqual(await replacementExit, [0, null]);
+      assert.equal(journalHash(path), ready.journalHash);
       assert.throws(() => claimRun(path, scope), {code: 'EEXIST'});
       console.log(JSON.stringify({proof: 'windows-restart', engine: 'pinned-opencode', inference: 'namespace-fixture',
         dispatches: recovered.dispatchCount, fixtureRequests: recovered.fixtureRequestCount,
-        cleanup: recovered.cleanup, replayAllowed: recovered.replayAllowed, ownershipJournalUnchanged: true}));
+        controllerInterrupted: true, cleanup: recovered.cleanup, sameBoot: recovered.sameBoot,
+        replayAllowed: recovered.replayAllowed, ownershipJournalUnchanged: true}));
     } finally {
-      if (replacement.exitCode === null && replacement.signalCode === null) {
-        const replacementExited = once(replacement, 'exit', {signal: AbortSignal.timeout(9000)});
-        replacement.kill();
-        await replacementExited;
-      }
+      await closeController(replacement, replacementExit);
     }
   });
 }
