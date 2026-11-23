@@ -57,6 +57,14 @@ for(const fault of ['artifact write','after artifact flush','after journal flush
     }
     assert.deepEqual(after.result,{checked,patch});
     const durable=JSON.parse(readFileSync(journalPath+'.result','utf8'));
+    const journalBytes=readFileSync(journalPath,'utf8');
+    const changedJournal=journalBytes.replace('"state":"result-prepared"','"state":"unresolved"');
+    assert.notEqual(changedJournal,journalBytes);
+    writeFileSync(journalPath,changedJournal);
+    assert.equal(replay().outcome,'held');
+    writeFileSync(journalPath,journalBytes);
+    writeFileSync(journalPath+'.result',JSON.stringify({...durable,checked:{...durable.checked,treeSha256:'0'.repeat(64)}}));
+    assert.equal(replay().outcome,'held');
     writeFileSync(journalPath+'.result',JSON.stringify({...durable,patch:patch+' '}));
     assert.equal(replay().outcome,'held');
     assert.equal(replay().recovery.resolution,'unresolved');

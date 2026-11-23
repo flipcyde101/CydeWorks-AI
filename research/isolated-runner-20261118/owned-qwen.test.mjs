@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {mkdtempSync, readFileSync, rmSync, writeFileSync} from 'node:fs';
+import fs from 'node:fs';
+import {syncBuiltinESMExports} from 'node:module';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {once} from 'node:events';
@@ -199,6 +201,39 @@ test('a corrupt model checkpoint holds recovery even if the earlier worker check
   assert.equal(replay.checkpointBound,false);
   assert.equal(replay.dispatchAuthorized,false);
   assert.equal(replay.outcome,'held');
+});
+
+test('durable checkpoints request a disk flush and unresolved replay cannot read result contents',t=>{
+  const dir=mkdtempSync(join(tmpdir(),'qwen-storage-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const journalPath=join(dir,'events'),registryPath=join(dir,'claims.sqlite');
+  const input={registryPath,journalPath,requestId:'disk-check',snapshot:approvedTwoFileScope(),
+    baseRevision:'1'.repeat(40),route:{identity:fakeModel(12345)}};
+  openClaimRegistry(registryPath,{initialize:true}).close();
+  for(const invalid of ['', 'A'.repeat(64), 10, null])
+    assert.throws(()=>reserveOwnedFixture({...input,route:{identity:{...input.route.identity,modelSha256:invalid}}}),/Pinned fixture binaries/);
+  const writes=[],reads=[],write=fs.writeFileSync,read=fs.readFileSync;
+  const writeMock=t.mock.method(fs,'writeFileSync',function(path,bytes,opts){
+    if(typeof path==='string' && path.startsWith(journalPath+'.')) writes.push([path,opts?.flush]);
+    return write.call(this,path,bytes,opts);
+  });
+  const readMock=t.mock.method(fs,'readFileSync',function(path,...args){
+    if(path===journalPath+'.result') reads.push(path);
+    return read.call(this,path,...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    const active=reserveOwnedFixture(input);
+    try {
+      active.recordWorker({nonce:active.nonce,bootId:'boot',init:{pid:123,start:42}});
+      active.journal.beginModelIntent(input.snapshot.promptDigest);
+    } finally { active.close(); }
+    assert.deepEqual(writes,[[journalPath+'.owned',true],[journalPath+'.model-intent',true]]);
+    assert.equal(reserveOwnedFixture(input).outcome,'held');
+    assert.deepEqual(reads,[]);
+  } finally {
+    writeMock.mock.restore();readMock.mock.restore();syncBuiltinESMExports();
+  }
 });
 
 test('a preview claim with a process-bound scope stays held when the model service restarts',t=>{
