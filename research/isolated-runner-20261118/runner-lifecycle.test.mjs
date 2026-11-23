@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {mkdtempSync, rmSync, writeFileSync} from 'node:fs';
 import {join} from 'node:path';
+import {tmpdir} from 'node:os';
 import {execFileSync} from 'node:child_process';
 import {claimRun, reconcileClaim, runOwned} from './runner-lifecycle.mjs';
 import {createSyntheticWslAdapter} from './lifecycle-wsl.mjs';
@@ -14,7 +15,7 @@ if (process.argv[2] === 'controller') {
 }
 
 test('durable claims reject replay and truncated journals', () => {
-  const dir = mkdtempSync(new URL('./lifecycle-test-', import.meta.url));
+  const dir = mkdtempSync(join(tmpdir(), 'lifecycle-test-'));
   try {
     const path = join(dir, 'claim'); const claim = claimRun(path, {synthetic:true});
     assert.throws(() => claimRun(path, {}), {code:'EEXIST'});
@@ -24,7 +25,7 @@ test('durable claims reject replay and truncated journals', () => {
 });
 
 test('Windows Stop cancels owned WSL parent and child; repeated and stale Stop', {skip:process.platform !== 'win32'}, async () => {
-  const dir = mkdtempSync(new URL('./lifecycle-test-', import.meta.url));
+  const dir = mkdtempSync(join(tmpdir(), 'lifecycle-test-'));
   const claim = claimRun(join(dir,'claim'),{synthetic:true});
   const adapter = createSyntheticWslAdapter();
   let worker;
@@ -48,7 +49,7 @@ test('Windows Stop cancels owned WSL parent and child; repeated and stale Stop',
 });
 
 test('Windows controller restart reconciles persisted identity without replay', {skip:process.platform !== 'win32'}, async () => {
-  const dir = mkdtempSync(new URL('./lifecycle-test-', import.meta.url));
+  const dir = mkdtempSync(join(tmpdir(), 'lifecycle-test-'));
   const path = join(dir,'claim');
   try {
     execFileSync(process.execPath,[new URL(import.meta.url).pathname.replace(/^\/(\w:)/,'$1'),'controller',path],
@@ -64,7 +65,7 @@ test('Windows controller restart reconciles persisted identity without replay', 
 });
 
 test('unresolved cleanup and unknown inference cannot complete a claim', async () => {
-  const dir = mkdtempSync(new URL('./lifecycle-test-', import.meta.url));
+  const dir = mkdtempSync(join(tmpdir(), 'lifecycle-test-'));
   try {
     for (const [name,stop] of [
       ['unknown',async()=>({cleanup:'unknown',inference:'settled'})],
@@ -83,7 +84,7 @@ test('unresolved cleanup and unknown inference cannot complete a claim', async (
 });
 
 for (const hangs of [true, false]) test(`execute settlement independent of cleanup: hangs=${hangs}`, async () => {
-  const dir = mkdtempSync(new URL('./lifecycle-test-', import.meta.url));
+  const dir = mkdtempSync(join(tmpdir(), 'lifecycle-test-'));
   const path = join(dir, 'claim'); const claim = claimRun(path, {});
   try {
     const adapter = {start: async ({nonce, record}) => {
@@ -100,7 +101,7 @@ for (const hangs of [true, false]) test(`execute settlement independent of clean
 });
 
 test('verified process cleanup cannot stand in for broker evidence', async () => {
-  const dir = mkdtempSync(new URL('./lifecycle-test-', import.meta.url));
+  const dir = mkdtempSync(join(tmpdir(), 'lifecycle-test-'));
   try {
     for (const confirmed of [false, true]) {
       const path = join(dir, String(confirmed));
@@ -127,7 +128,7 @@ test('verified process cleanup cannot stand in for broker evidence', async () =>
 });
 
 test('startup deadline aborts owned startup and retains uncertainty', async () => {
-  const dir = mkdtempSync(new URL('./lifecycle-test-', import.meta.url));
+  const dir = mkdtempSync(join(tmpdir(), 'lifecycle-test-'));
   const path = join(dir,'claim'); const claim = claimRun(path,{});
   let signal, cleanupTarget;
   try {

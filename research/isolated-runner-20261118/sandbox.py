@@ -67,7 +67,7 @@ def command(mode, source=None, extra=()):
             if not path.is_file() or path.is_symlink() or path.stat().st_size > 8192:
                 raise RuntimeError("The pilot input is not a bounded regular file.")
             args += ["--ro-bind", str(path), "/input/" + name]
-    if mode in ("generate", "version"):
+    if mode in ("generate", "version", "opencode-lifecycle-proof"):
         args += ["--ro-bind", pinned("runner-opencode"), "/opencode",
                  "--ro-bind", "/usr/bin/git", "/usr/bin/git",
                  "--ro-bind", "/usr/bin/dash", "/usr/bin/sh",

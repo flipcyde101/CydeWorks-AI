@@ -799,6 +799,22 @@ class OpenCodeStopGuestUnitTests(unittest.TestCase):
             for fd in captured.get("reads", ()):
                 os.close(fd)
 
+    def test_opencode_probe_uses_fixed_release_bootstrap(self):
+        class ProbeSandbox(CommandSandbox):
+            def command(self, mode, source=None):
+                self.assert_mode = mode
+                return [
+                    "/fake-bwrap", "--unshare-all", "--die-with-parent",
+                    "--ro-bind", "/pinned/opencode", "/opencode",
+                    "--", self.PYTHON, "-I", "-B", "/guest.py", mode,
+                ]
+        sandbox = ProbeSandbox()
+        argv = GUEST.build_command("opencode-lifecycle-proof", sandbox, "/fake-bwrap", 6)
+        self.assertEqual(sandbox.assert_mode, "opencode-lifecycle-proof")
+        self.assertIn("/opencode", argv)
+        self.assertEqual(argv[argv.index("--") + 1:],
+                         [sandbox.PYTHON, "-I", "-B", "/stop-guest.py", "bootstrap-opencode"])
+
     def test_cancel_before_release_sends_eof_and_does_not_write_token(self):
         proc, ops = self._held_namespace()
         captured = {}

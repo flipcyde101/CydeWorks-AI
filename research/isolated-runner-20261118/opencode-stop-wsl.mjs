@@ -14,8 +14,9 @@ import {fileURLToPath} from 'node:url';
 export const SCHEMA = 'cydeworks.opencode-stop.v1';
 export const ACTUAL_OPENCODE_DISPATCH_ENABLED = false;
 export const QUALIFICATION_SCOPE = 'inert-fixture-only';
+export const LIFECYCLE_PROBE_PROFILE = 'opencode-lifecycle-proof';
 
-const PROFILES = new Set(['inert-fixture', 'actual-opencode']);
+const PROFILES = new Set(['inert-fixture', 'actual-opencode', LIFECYCLE_PROBE_PROFILE]);
 const NONCE_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 const PID_NS_RE = /^pid:\[\d+\]$/;
 const BOOT_ID_RE = /^[0-9A-Za-z._-]{1,128}$/;
@@ -175,10 +176,12 @@ export function createOpenCodeStopWslAdapter({
 } = {}) {
   const activeSessions = new Map();
   const inFlightStops = new Map();
+  const qualificationScope = profile === LIFECYCLE_PROBE_PROFILE
+    ? 'opencode-lifecycle-fixture' : QUALIFICATION_SCOPE;
 
   return {
     profile,
-    qualificationScope: QUALIFICATION_SCOPE,
+    qualificationScope,
     actualOpenCodeEnabled: ACTUAL_OPENCODE_DISPATCH_ENABLED,
 
     async start({record, signal, nonce = randomUUID()} = {}) {
@@ -192,7 +195,7 @@ export function createOpenCodeStopWslAdapter({
       if (profile === 'actual-opencode' && !ACTUAL_OPENCODE_DISPATCH_ENABLED) {
         throw Error('BLOCKED: actual OpenCode dispatch disabled pending qualification.');
       }
-      if (profile !== 'inert-fixture') {
+      if (profile !== 'inert-fixture' && profile !== LIFECYCLE_PROBE_PROFILE) {
         throw Error(`Unsupported profile: ${String(profile)}`);
       }
       if (activeSessions.has(nonce)) {
@@ -363,7 +366,7 @@ export function createOpenCodeStopWslAdapter({
         heldIdentity = {
           ...candidate,
           identityDigest: computedDigest,
-          qualificationScope: QUALIFICATION_SCOPE,
+          qualificationScope,
           synthetic: true,
         };
 
@@ -412,12 +415,32 @@ export function createOpenCodeStopWslAdapter({
       }
     },
 
+    async waitForLifecycleProbe(identity, timeoutMs = 15000) {
+      const nonce = identity?.nonce;
+      const session = activeSessions.get(nonce);
+      if (profile !== LIFECYCLE_PROBE_PROFILE || !session?.identity || session.getStoppedFrame() ||
+          !validateOwnedIdentity(identity, nonce) ||
+          digestIdentity(identity) !== session.identity.identityDigest) {
+        throw Error('A matching active lifecycle probe is required.');
+      }
+      if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 15000) {
+        throw Error('Invalid lifecycle probe deadline.');
+      }
+      const proof = JSON.parse(await session.waitForWorkload(timeoutMs));
+      if (!proof || typeof proof !== 'object' || Object.keys(proof).length !== 3 ||
+          proof.payload !== LIFECYCLE_PROBE_PROFILE || proof.fixtureRequest !== true ||
+          !Number.isSafeInteger(proof.enginePid) || proof.enginePid <= 1) {
+        throw Error('OpenCode lifecycle probe returned invalid readiness evidence.');
+      }
+      return {enginePid: proof.enginePid, fixtureRequest: true};
+    },
+
     async stopAndVerify(identity, nonce = identity?.nonce) {
       if (!validateOwnedIdentity(identity, nonce)) {
         return {
           cleanup: 'unknown',
           reason: 'stale-or-invalid-identity',
-          qualificationScope: QUALIFICATION_SCOPE,
+          qualificationScope,
         };
       }
       const expectedDigest = digestIdentity(identity);
@@ -425,13 +448,13 @@ export function createOpenCodeStopWslAdapter({
         return {
           cleanup: 'unknown',
           reason: 'identity-digest-mismatch',
-          qualificationScope: QUALIFICATION_SCOPE,
+          qualificationScope,
         };
       }
 
       const session = activeSessions.get(nonce);
       if (session && session.identity?.identityDigest !== expectedDigest) {
-        return {cleanup: 'unknown', reason: 'session-identity-mismatch', qualificationScope: QUALIFICATION_SCOPE};
+        return {cleanup: 'unknown', reason: 'session-identity-mismatch', qualificationScope};
       }
 
       const flightKey = `${nonce}:${expectedDigest}`;
@@ -446,7 +469,7 @@ export function createOpenCodeStopWslAdapter({
       try {
         stopIdentity = structuredClone(session?.identity ?? identity);
       } catch {
-        return {cleanup: 'unknown', reason: 'identity-unreadable', qualificationScope: QUALIFICATION_SCOPE};
+        return {cleanup: 'unknown', reason: 'identity-unreadable', qualificationScope};
       }
 
       const runStop = (async () => {
@@ -484,7 +507,7 @@ export function createOpenCodeStopWslAdapter({
             cleanup: 'unknown',
             reason: outOfBand?.reason ?? outOfBand?.evidence?.reason ?? 'unverified-out-of-band-stop',
             evidence: outOfBand?.evidence ?? null,
-            qualificationScope: QUALIFICATION_SCOPE,
+            qualificationScope,
           };
         }
         if (session && sessionStopped && sessionStopped.cleanup !== 'verified') {
@@ -492,7 +515,7 @@ export function createOpenCodeStopWslAdapter({
             cleanup: 'unknown',
             reason: 'supervisor-stop-unverified',
             evidence: sessionStopped.evidence ?? null,
-            qualificationScope: QUALIFICATION_SCOPE,
+            qualificationScope,
           };
         }
 
@@ -505,7 +528,7 @@ export function createOpenCodeStopWslAdapter({
               outOfBand: outOfBand.evidence ?? null,
               confirm: confirmed.frame ?? null,
             },
-            qualificationScope: QUALIFICATION_SCOPE,
+            qualificationScope,
           };
         }
 
@@ -515,7 +538,7 @@ export function createOpenCodeStopWslAdapter({
             ...(outOfBand.evidence ?? sessionStopped?.evidence ?? {}),
             confirmedAbsent: true,
           },
-          qualificationScope: QUALIFICATION_SCOPE,
+            qualificationScope,
         };
       })();
 
@@ -560,7 +583,7 @@ export function createOpenCodeStopWslAdapter({
       // Public view only. No child, stdin, stdout, or the private identity object.
       return {
         nonce: session.nonce,
-        qualificationScope: QUALIFICATION_SCOPE,
+        qualificationScope,
         ...(session.identity ? {identity: structuredClone(session.identity)} : {}),
       };
     },

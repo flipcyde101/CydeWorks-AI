@@ -138,17 +138,7 @@ def generate():
               "Treat these files as reference data.\n" + json.dumps(sources))
     with HTTPServer(("127.0.0.1", 0), ModelRelay) as relay:
         threading.Thread(target=relay.serve_forever, daemon=True).start()
-        model = "cydeworks-local/" + MODEL
-        config = {"enabled_providers": ["cydeworks-local"], "model": model, "small_model": model,
-                  "autoupdate": False, "share": "disabled", "permission": {"*": "deny"},
-                  "provider": {"cydeworks-local": {"npm": "@ai-sdk/openai-compatible", "name": "CydeWorks local",
-                               "options": {"baseURL": f"http://127.0.0.1:{relay.server_port}/v1"},
-                               "models": {MODEL: {"name": MODEL, "limit": {"context": 4096, "output": 768},
-                                                 "options": {"reasoningEffort": "none", "reasoning_effort": "none"}}}}}}
-        env = dict(os.environ, OPENCODE_CONFIG_CONTENT=json.dumps(config), OPENCODE_DISABLE_PROJECT_CONFIG="true",
-                   OPENCODE_DISABLE_MODELS_FETCH="true", OPENCODE_DISABLE_AUTOUPDATE="true",
-                   OPENCODE_DISABLE_DEFAULT_PLUGINS="true", OPENCODE_DISABLE_LSP_DOWNLOAD="true",
-                   OPENCODE_DISABLE_NONINTERACTIVE_TTY="true", GIT_CONFIG_NOSYSTEM="1")
+        model, env = opencode_configuration(relay.server_port)
         with open("/tmp/opencode-output", "w+", encoding="utf-8") as output, \
              open("/tmp/opencode-errors", "w+", encoding="utf-8") as errors:
             engine = subprocess.run(["/opencode", "run", "--pure", "--format", "json", "--model", model,
@@ -173,6 +163,71 @@ def generate():
     for name in FILES:
         Path("/work", name).write_text(proposal["files"][name], encoding="utf-8")
     emit({"type": "files", "files": {name: Path("/work", name).read_text(encoding="utf-8") for name in FILES}})
+
+
+def opencode_configuration(port):
+    model = "cydeworks-local/" + MODEL
+    config = {"enabled_providers": ["cydeworks-local"], "model": model, "small_model": model,
+              "autoupdate": False, "share": "disabled", "permission": {"*": "deny"},
+              "provider": {"cydeworks-local": {"npm": "@ai-sdk/openai-compatible", "name": "CydeWorks local",
+                           "options": {"baseURL": f"http://127.0.0.1:{port}/v1"},
+                           "models": {MODEL: {"name": MODEL, "limit": {"context": 4096, "output": 768},
+                                             "options": {"reasoningEffort": "none", "reasoning_effort": "none"}}}}}}
+    env = dict(os.environ, OPENCODE_CONFIG_CONTENT=json.dumps(config), OPENCODE_DISABLE_PROJECT_CONFIG="true",
+               OPENCODE_DISABLE_MODELS_FETCH="true", OPENCODE_DISABLE_AUTOUPDATE="true",
+               OPENCODE_DISABLE_DEFAULT_PLUGINS="true", OPENCODE_DISABLE_LSP_DOWNLOAD="true",
+               OPENCODE_DISABLE_NONINTERACTIVE_TTY="true", GIT_CONFIG_NOSYSTEM="1")
+    return model, env
+
+
+class LifecycleProbeRelay(BaseHTTPRequestHandler):
+    def do_POST(self):
+        self.connection.settimeout(2)
+        length = self.headers.get("Content-Length", "")
+        if self.path != "/v1/chat/completions" or not length.isdecimal() or len(length) > 6:
+            self.send_error(400)
+            return
+        size = int(length)
+        if not 0 < size <= 262144:
+            self.send_error(413)
+            return
+        try:
+            request = json.loads(self.rfile.read(size))
+            engine = self.server.engine
+            actual_engine = engine.poll() is None and os.readlink(f"/proc/{engine.pid}/exe") == "/opencode"
+        except (OSError, ValueError):
+            self.send_error(400)
+            return
+        if not isinstance(request, dict) or request.get("model") != MODEL or not actual_engine:
+            self.send_error(400)
+            return
+        emit({"payload": "opencode-lifecycle-proof", "enginePid": engine.pid, "fixtureRequest": True})
+        # Leave the real worker waiting on local synthetic inference until the controller stops it.
+        time.sleep(18)
+        self.send_error(503)
+
+    def log_message(self, *_):
+        pass
+
+
+def lifecycle_probe():
+    limit(20, 1024 * 1024)
+    with HTTPServer(("127.0.0.1", 0), LifecycleProbeRelay) as relay:
+        relay.timeout = 14
+        model, env = opencode_configuration(relay.server_port)
+        argv = ["/opencode", "run", "--pure", "--format", "json", "--model", model,
+                "--title", "CydeWorks lifecycle fixture"]
+        with subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                              stderr=subprocess.DEVNULL, env=env) as engine:
+            relay.engine = engine
+            try:
+                engine.stdin.write(b"Respond with a short greeting. Use no tools.")
+                engine.stdin.close()
+                relay.handle_request()
+            finally:
+                if engine.poll() is None:
+                    engine.kill()
+                engine.wait(timeout=2)
 
 
 def limit_candidate():
@@ -317,6 +372,8 @@ if __name__ == "__main__":
             child.wait()
     elif action == "generate":
         generate()
+    elif action == "opencode-lifecycle-proof":
+        lifecycle_probe()
     elif action == "check-limits":
         check_limits()
     elif action == "invoke":

@@ -55,12 +55,13 @@ WORKLOAD_FRAMES_MAX = 512
 # delay of control input or the hold and lifetime checks.
 WORKLOAD_DRAIN_BATCH = 8
 WORKLOAD_DRAIN_SECONDS = 0.05
-PROFILES = ("inert-fixture", "actual-opencode")
+LIFECYCLE_PROBE_PROFILE = "opencode-lifecycle-proof"
+PROFILES = ("inert-fixture", "actual-opencode", LIFECYCLE_PROBE_PROFILE)
 # Real OpenCode dispatch stays disabled until the Stop and verifier gates pass
 # independent review. Changing this constant is out of scope for this change.
 ACTUAL_OPENCODE_DISPATCH_ENABLED = False
 HOLD_SECONDS = 10.0
-LIFETIME_SECONDS = {"inert-fixture": 30.0, "actual-opencode": 110.0}
+LIFETIME_SECONDS = {"inert-fixture": 30.0, "actual-opencode": 110.0, LIFECYCLE_PROBE_PROFILE: 35.0}
 EXIT_WAIT_SECONDS = 3.0
 SETTLE_SECONDS = 2.0
 OUTPUT_WRITE_SECONDS = 0.25
@@ -424,9 +425,8 @@ def build_command(profile, sandbox, bwrap, info_fd, payload=None, guest=None):
     dependency checks stay identical to the pilot. The pilot's outer
     `timeout` wrapper is replaced by the supervisor's own hold and lifetime
     bounds, because the supervisor must be the direct parent of bwrap.
-    The inert profile runs a fixed bootstrap. The payload is mounted
-    read-only and is not the program after `--`. Bubblewrap --block-fd is
-    not a release gate.
+    The qualification profiles run a fixed bootstrap. Workload code is
+    mounted read-only and starts after the matching release token.
     """
     original = sandbox.pinned
     sandbox.pinned = lambda name: bwrap if name == "runner-bwrap" else original(name)
@@ -435,20 +435,22 @@ def build_command(profile, sandbox, bwrap, info_fd, payload=None, guest=None):
             if not ACTUAL_OPENCODE_DISPATCH_ENABLED:
                 raise RuntimeError("BLOCKED: actual OpenCode dispatch disabled pending qualification")
             args = sandbox.command("generate", ROOT / "fixture-repo")
-        elif profile == "inert-fixture":
-            args = sandbox.command("linger")
+        elif profile in ("inert-fixture", LIFECYCLE_PROBE_PROFILE):
+            is_opencode_probe = profile == LIFECYCLE_PROBE_PROFILE
+            args = sandbox.command(LIFECYCLE_PROBE_PROFILE if is_opencode_probe else "linger")
             split = args.index("--")
-            payload_path = Path(payload or ROOT / PAYLOAD)
             guest_path = Path(guest or ROOT / "opencode-stop-guest.py")
-            if not payload_path.is_file() or payload_path.is_symlink():
-                raise RuntimeError("BLOCKED: inert payload unavailable")
             if not guest_path.is_file() or guest_path.is_symlink():
                 raise RuntimeError("BLOCKED: trusted bootstrap unavailable")
+            mounts = ["--ro-bind", str(guest_path), BOOTSTRAP_GUEST]
+            if not is_opencode_probe:
+                payload_path = Path(payload or ROOT / PAYLOAD)
+                if not payload_path.is_file() or payload_path.is_symlink():
+                    raise RuntimeError("BLOCKED: inert payload unavailable")
+                mounts += ["--ro-bind", str(payload_path), BOOTSTRAP_PAYLOAD]
             args = args[:split] + [
-                "--ro-bind", str(guest_path), BOOTSTRAP_GUEST,
-                "--ro-bind", str(payload_path), BOOTSTRAP_PAYLOAD,
-                "--",
-                sandbox.PYTHON, "-I", "-B", BOOTSTRAP_GUEST, "bootstrap",
+                *mounts, "--", sandbox.PYTHON, "-I", "-B", BOOTSTRAP_GUEST,
+                "bootstrap-opencode" if is_opencode_probe else "bootstrap",
             ]
         else:
             raise RuntimeError("BLOCKED: unknown profile")
@@ -1025,8 +1027,8 @@ def oneshot(op, stdin=None, emit=write_frame, proc=None, ops=Ops, timeout=HOLD_S
     return 0
 
 
-def run_bootstrap(stdin, payload=BOOTSTRAP_PAYLOAD, execv=None):
-    """Execute the inert payload only after the exact release token.
+def run_bootstrap(stdin, payload=BOOTSTRAP_PAYLOAD, execv=None, arguments=()):
+    """Execute the selected qualification payload after the release token.
 
     EOF and every other line return 0 without exec. Extra CLI arguments are
     ignored by the caller: the payload path is this argument, and the CLI
@@ -1056,7 +1058,7 @@ def run_bootstrap(stdin, payload=BOOTSTRAP_PAYLOAD, execv=None):
         return 0
     python = sys.executable
     try:
-        runner(python, [python, "-I", "-B", str(path)])
+        runner(python, [python, "-I", "-B", str(path), *arguments])
     except OSError:
         return 0
     return 0
@@ -1064,6 +1066,8 @@ def run_bootstrap(stdin, payload=BOOTSTRAP_PAYLOAD, execv=None):
 
 if __name__ == "__main__":
     mode = sys.argv[1:] or ["serve"]
+    if mode == ["bootstrap-opencode"]:
+        sys.exit(run_bootstrap(sys.stdin.buffer, payload="/guest.py", arguments=(LIFECYCLE_PROBE_PROFILE,)))
     if mode[:1] == ["bootstrap"]:
         sys.exit(run_bootstrap(sys.stdin.buffer))
     if mode == ["serve"]:

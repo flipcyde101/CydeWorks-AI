@@ -105,6 +105,42 @@ test('real OpenCode profile is disabled and tagged inert-fixture-only', async ()
   );
 });
 
+test('the OpenCode lifecycle probe releases only after the matching identity is recorded', async () => {
+  const profile = 'opencode-lifecycle-proof';
+  let recorded;
+  const writeFrame = (child, frame) => child.stdout.write(JSON.stringify(frame) + '\n');
+  const {spawnGuest} = createFakeSpawn({
+    onServeFrame(frame, child) {
+      if (frame.op === 'start') {
+        assert.equal(frame.profile, profile);
+        const {digest, ...identity} = makeIdentity(frame.nonce, {profile});
+        writeFrame(child, {event: 'held', nonce: frame.nonce, identity, digest});
+      } else if (frame.op === 'dispatch') {
+        assert.equal(recorded?.identityDigest, frame.digest);
+        writeFrame(child, {event: 'dispatched', nonce: frame.nonce});
+        writeFrame(child, {event: 'workload', data: '{"payload":"opencode-lifecycle-proof","enginePid":2,"fixtureRequest":true}\n'});
+      } else if (frame.op === 'stop') {
+        writeFrame(child, {event: 'stopped', nonce: frame.nonce, cleanup: 'verified', evidence: {}});
+        child.stdout.end();
+        queueMicrotask(() => child.emit('close', 0));
+      }
+    },
+    onOneshot(mode, _payload, child) {
+      writeFrame(child, mode === 'stop'
+        ? {event: 'stopped', cleanup: 'verified', evidence: {}}
+        : {event: 'confirmed', absent: true});
+      child.stdout.end();
+      queueMicrotask(() => child.emit('close', 0));
+    },
+  });
+  const adapter = createOpenCodeStopWslAdapter({profile, spawnGuest});
+  const identity = await adapter.start({nonce: NONCE_1, record: observed => { recorded = observed; }});
+  assert.equal(identity.qualificationScope, 'opencode-lifecycle-fixture');
+  assert.deepEqual(await adapter.waitForLifecycleProbe(identity), {enginePid: 2, fixtureRequest: true});
+  assert.equal((await adapter.stopAndVerify(identity)).cleanup, 'verified');
+  await assert.rejects(adapter.waitForLifecycleProbe(identity), /active lifecycle probe/);
+});
+
 test('durable identity is persisted before dispatch releases the held namespace', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'opencode-stop-test-'));
   const claimPath = join(dir, 'claim.jsonl');
