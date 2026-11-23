@@ -4,6 +4,8 @@ This checkpoint captures the November 18, 2026 local handoff. Verify the current
 
 The [upstream code register](../research/upstream-reuse/README.md) records the newer reuse decisions for each source, pinned implementation files, notices, tested integrations and provider interfaces.
 
+The [November 23 Dell qualification](../research/isolated-runner-20261118/DELL-QUALIFICATION-20261123.md) contains the real OpenCode and Qwen Stop, restart and two-file patch results, the T3 browser decision and the subsequent repairs.
+
 ## Verified scope
 
 - The existing Dell preview supports a scoped source brief or single-file proposal workflow. Receipt repair was exercised against four saved receipts and five attempts, and the workspace suite passed 288 tests.

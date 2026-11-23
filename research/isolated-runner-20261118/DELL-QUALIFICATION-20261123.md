@@ -1,0 +1,43 @@
+# Dell OpenCode and local Qwen qualification
+
+November 23, 2026. The candidate runs OpenCode 1.18.34 against Qwen3-4B Q4_K_M, served by a dedicated offline llama.cpp process. The task is a scoped change to `limits.py` and `measurement.py`. The original Git tree remains available for comparison. The active owner preview uses its existing route.
+
+## What actually ran
+
+| Evidence | Result |
+| --- | --- |
+| [Initial Windows lifecycle run](../../work/qualification-evidence-20261123/combined-lifecycle-8c4f75ce21dd.tap) | Two live interventions. A busy Qwen slot and real OpenCode worker were observed before Stop and before controller loss. A replacement controller checked worker absence and refused to replay the same attempt. |
+| [Three-case run](../../work/qualification-evidence-20261123/combined-lifecycle-e6a11944be71.tap) | Stop, controller loss with recovery, and a fresh model-written change passed. Twelve protected cases passed and both raw file digests matched the files produced by applying the patch to the original revision. This run preceded the final refactor. |
+| [Exact-build stress run](../../work/qualification-evidence-20261123/combined-lifecycle-f019cae7e2b4.tap) | All three attempts failed. Stop reached the relay deadline, restart received a model HTTP 502, and the fresh attempt reached its worker identity deadline. Other validation was active on this Dell. The evidence does not establish a single cause. |
+| [Serial preflight](../../work/qualification-evidence-20261123/native-headroom.txt) | The pinned file checks and WSL isolation checks passed. Qwen was held before launch because available RAM was below the 4 GiB precondition. |
+| [Repaired build on the Dell](../../work/qualification-evidence-20261123/combined-lifecycle-61c0a932fe87.tap) | At `60adeae`, two of three live cases passed in 107 seconds. Hard restart passed after the controller and its owning host were terminated. The replacement read the durable checkpoint, verified worker absence, and refused replay. The fresh change passed. The Stop case returned model HTTP 502 after the journal recorded its model intent and before Stop could be exercised. |
+| [Windows replacement listener](../../work/qualification-evidence-20261123/peer-replacement.txt) | After the original model exited, a new listener occupied its former port. The Windows peer check connected once. The replacement received zero HTTP bytes. |
+| [Core regression suite](../../work/qualification-evidence-20261123/core-final-summary.txt) | 436 passed. |
+| [Offline Node qualification](../../work/qualification-evidence-20261123/isolated-node-final.tap) | 60 passed, two platform-specific checks skipped. |
+| [Protected Python suite](../../work/qualification-evidence-20261123/protected-python-summary.txt) | 56 passed, four platform-specific checks skipped. |
+| [Host and Linux boundary checks](../../work/qualification-evidence-20261123/qa-scoped-baseline.txt) | Seventeen Node tests and two Linux heartbeat allowance checks passed. |
+| [Killdiff rerun](../../work/qualification-evidence-20261123/killdiff-scoped.txt) | The tests caught all 15 selected mutations. Zero survived and zero timed out. Changing the one-request comparison to permit a second dispatch was among the mutations caught. The [first run](../../work/qualification-evidence-20261123/killdiff.txt) reported 15 survivors. The rerun resolved paths from each mutated checkout and included the new boundary tests. |
+
+The [checked result](../../work/qualification-evidence-20261123/e6a11944be71-checked.json) and [actual patch](../../work/qualification-evidence-20261123/e6a11944be71-checked.patch) identify the base revision `308f880ac51531f0dcd17216657623f0cfbd79bd` and patch SHA-256 `b5257a4347701925faa8bc3c61231cbc7a28293ea1dbc57b1ac5cd0364fce760`. The candidate clamps values to the range 0 through 100 and returns zero for an invalid measurement. Interrupted attempts retain an unknown model outcome. An idle model slot confirms that capacity became available again.
+
+## Implementation and review
+
+The [original T3 review](../../work/qualification-evidence-20261123/t3-review-b05915a.json) covered `b05915a`. Implementation revision `3e63ee9` pins the connected model socket and its Windows process, snapshots the original two files, and makes one durable model request per attempt. Recovery checks the original session identity, revision, nonce and journal prefix. The protected interpreter authenticates the two file digests and case report. Git reproduces the exact checked patch in a disposable tree. The [source register](../upstream-reuse/README.md) records the engines and the adapted OpenClaw session guard.
+
+The test-only revision `7997ee2` adds coverage for invalid broker limits, changed session identities and revisions, and the last heartbeat and protocol frame. The native evidence files linked here live in the Dell checkout's private evidence directory.
+
+## T3 decision and follow-up
+
+The [independent T3 re-review](../../work/qualification-evidence-20261123/t3-rereview-3e63ee9.json) held G5 for the Dell build. The reviewer matched the saved patch digest independently. G1 still needed an exact-build Stop and a shared case deadline. G2 needed recovery after loss of the parent controller and a stable request identity across model process restarts. G3 recognized the protected interpreter for this fixed task and called for exact-adapter failure evidence. G4 identified a window in which SQLite could mark a task complete before its patch was durable. G5 identified an ordinary loopback connection available to callers of the fixture bridge.
+
+The local follow-up stores the exact checked patch and report before recording completion, validates both on replay and returns a held attempt if either is unreadable. Worker and model-intent checkpoints have durable copies. Stable request identity uses the pinned binaries and model, while the individual process identity stays in the execution journal. The browser-facing product has no route to this qualification runner.
+
+The revised Windows test interrupts the worker's controller and its owning host before starting a separate recovery process. The replacement reads its checkpoint from disk. The test has a single case deadline with time reserved for cleanup. The Stop case includes stale, concurrent and repeated requests after it observes live inference.
+
+At `60adeae294ed9992c3816c46ebe39e167cae2c27`, the [local runner regression suite](../../work/qualification-evidence-20261123/local-after-rereview.tap) passed 70 tests on the Dell. Two [additional checks](../../work/qualification-evidence-20261123/checkpoint-and-legacy.tap) passed for corrupted checkpoints and claims recorded by the earlier preview. The [fresh attested patch](../../work/qualification-evidence-20261123/61c0a932fe87-checked.patch) reproduced the earlier SHA-256 on the same approved input. The [checked result](../../work/qualification-evidence-20261123/61c0a932fe87-checked.json) records 12 passes and identifies both files. A replacement model process was exercised synthetically for replay, and same-port replacement was exercised on Windows for transport ownership.
+
+**Browser release is on hold.** The current commit still needs a successful live Stop and a T3 gate decision covering that exact commit. The 502 has occurred in two qualification runs. The existing trace identifies a model intent and a returned 502. Its origin could be the peer lookup, transport or model server. Record which boundary failed before another model attempt. A fresh browser two-file change remains pending.
+
+For the 502 investigation, reuse the existing [broker settlement record](../../harness/inference-broker.mjs) and the [Windows socket ownership check](owned-model-connection.mjs). The broker can return 502 for a blocked redirect, a transport failure or a status passed through from upstream. Capture the settlement category, stage of peer verification and HTTP status for this single attempt. Its prompt and local process details can stay out of the diagnostic.
+
+The [first mutation pass on the recovery repair](../../work/qualification-evidence-20261123/killdiff-after-rereview.txt) caught 11 of 15. The four survivors involved the requested disk flush, validation of pinned digests, an unnecessary read before completion, and integrity of the prepared result. At test revision `bfe1fcb`, the [focused regressions](../../work/qualification-evidence-20261123/mutation-regression-baseline.txt) passed and the [final mutation run](../../work/qualification-evidence-20261123/killdiff-final.txt) caught 15 of 15, with zero survivors and zero timeouts. The flush assertion checks the Node filesystem call. Physical power-loss recovery remains untested.

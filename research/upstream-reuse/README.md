@@ -39,6 +39,8 @@ PaperX opened three archived reference images in its inspector. The saved packag
 
 The gunmetal shell and flag branding belong to CydeWorks. The macOS reference concerns layout and interaction. The project uses its own artwork. Node, SQLite, Git and Electron remain runtime or tool dependencies and keep their own version and distribution records.
 
+In the Dell checkout, open the [PaperX reference board](../../work/qualification-evidence-20261123/CydeWorks-source-UI.flagpkg) to inspect the three source screens side by side. The [inspection record](../../work/qualification-evidence-20261123/inspection.json) lists the originals, dimensions, reopen count and external request count. These two links use the checkout's private evidence directory.
+
 ## Looking up and adopting a component
 
 Each source record holds the upstream repository, immutable commit, original path, SHA-256, byte count and permalink. Snapshots have a `.source` suffix so they remain inert in this repo. The exact upstream license and any collected notices sit beside the source. Retain the matching notices and upstream copyright in distributions. Record the files, modifications, tested dependency versions and local callers when moving source into an executable path. Preserve individual per-file terms and review dependency licenses when promoting additional files. Runtime observations, pinned source and package versions are recorded independently.
