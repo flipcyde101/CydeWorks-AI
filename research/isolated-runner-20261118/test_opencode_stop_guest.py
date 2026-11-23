@@ -209,6 +209,15 @@ def sample_identity(nonce=NONCE_A):
 
 
 class OpenCodeStopGuestUnitTests(unittest.TestCase):
+    def test_full_heartbeat_allowance_and_final_protocol_frame_are_usable(self):
+        budget = GUEST.ModelFrameBudget(2)
+        for _ in range(36):
+            budget.accept(True)
+        for _ in range(GUEST.WORKLOAD_FRAMES_MAX):
+            budget.accept(False)
+        with self.assertRaisesRegex(RuntimeError, "budget"):
+            budget.accept(True)
+
     def test_model_heartbeats_leave_capacity_for_late_protocol_messages(self):
         budget = GUEST.ModelFrameBudget(180)
         for _ in range(1100):

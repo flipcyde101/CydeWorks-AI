@@ -10,6 +10,7 @@ import {approvedTwoFileScope,modelName} from './owned-qwen.mjs';
 import {ownedModelRoute} from './owned-model-connection.mjs';
 import {reserveOwnedFixture} from './owned-fixture-claim.mjs';
 import {openClaimRegistry} from './durable-request-claims.mjs';
+import {assertExpectedExistingSession} from './expected-session.mjs';
 import {createInferenceBroker} from '../../harness/inference-broker.mjs';
 import {callBroker} from './pilot.mjs';
 import * as ownership from './opencode-stop-wsl.mjs';
@@ -29,6 +30,36 @@ test('the two-file local Qwen route requires a durable identity before opening a
 
 const fakeModel = port => ({pid:11, port, birthTicks:'638000000000000000',
   modelSha256:'a'.repeat(64),serverSha256:'b'.repeat(64),workerSha256:'c'.repeat(64)});
+
+test('the broker rejects an invalid connection factory or request limit before accepting work', async () => {
+  const destination = 'http://127.0.0.1:45123';
+  for (const [options, error] of [
+    [{connectUpstream: 'wrong'}, /connection factory/],
+    [{maxRequests: 0}, /request limit/],
+    [{maxRequests: 1.5}, /request limit/],
+    [{maxRequests: Number.NaN}, /request limit/],
+  ]) {
+    let opened;
+    try {
+      await assert.rejects(async () => {
+        opened = await createInferenceBroker(destination, {model: modelName, ...options});
+      }, error);
+    } finally {
+      await opened?.close();
+    }
+  }
+});
+
+test('upstream session identity and optional lifecycle revision are independent recovery constraints', () => {
+  const check = (constraint, entry) => assertExpectedExistingSession({constraint, entry, message:'Session changed'});
+  const original = {sessionId:'a', lifecycleRevision:3};
+  check(undefined, undefined);
+  check({sessionId:'a'}, original);
+  check(original, original);
+  check({sessionId:'a', lifecycleRevision:null}, {sessionId:'a'});
+  for (const changed of [{sessionId:'b', lifecycleRevision:3}, {sessionId:'a', lifecycleRevision:4}, undefined])
+    assert.throws(() => check(original, changed), /Session changed/);
+});
 
 test('TCP peer identity is established before HTTP headers or prompt bytes are released',async t=>{
   let bytes=0;
