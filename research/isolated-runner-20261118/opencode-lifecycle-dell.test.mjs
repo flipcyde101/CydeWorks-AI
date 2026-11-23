@@ -15,7 +15,16 @@ const scope = {verification: 'actual-opencode-lifecycle', inference: 'namespace-
 const modulePath = fileURLToPath(import.meta.url);
 const scratch = tmpdir();
 const enabled = process.platform === 'win32' && process.env.CYDEWORKS_RUN_DELL_LIFECYCLE === '1';
+const holdTimeoutMs = 35000;
+const readinessTimeoutMs = 15000;
 const stopTimeoutMs = 7000;
+const initialControllerExitMs = 76000;
+const replacementControllerExitMs = 26000;
+const phaseMarginMs = 5000;
+// Reserve time for startup, liveness, Stop, independent confirmation and
+// cleanup of an owned worker if a check fails.
+const stopCaseTimeoutMs = 2 * holdTimeoutMs + readinessTimeoutMs + 9 * stopTimeoutMs + phaseMarginMs;
+const restartCaseTimeoutMs = initialControllerExitMs + replacementControllerExitMs + phaseMarginMs;
 
 function assertPlainDirectories(dir) {
   assert.equal(realpathSync.native(dir).toLowerCase(), dir.toLowerCase(), 'The proof directory is redirected.');
@@ -47,7 +56,7 @@ function journalHash(path) {
 }
 
 function adapter() {
-  return createOpenCodeStopWslAdapter({profile: LIFECYCLE_PROBE_PROFILE, holdTimeoutMs: 35000, stopTimeoutMs});
+  return createOpenCodeStopWslAdapter({profile: LIFECYCLE_PROBE_PROFILE, holdTimeoutMs, stopTimeoutMs});
 }
 
 async function observeAttempt(host, claim, captureIdentity) {
@@ -57,7 +66,7 @@ async function observeAttempt(host, claim, captureIdentity) {
     captureIdentity(observed);
     claim.append({state: 'owned', identity: observed});
   }});
-  const proof = await host.waitForLifecycleProbe(identity);
+  const proof = await host.waitForLifecycleProbe(identity, readinessTimeoutMs);
   claim.append({state: 'fixture-request', ...proof});
   return identity;
 }
@@ -148,7 +157,7 @@ if (process.argv[2] === '--start-proof' || process.argv[2] === '--read-proof') {
     else throw error;
   }
 } else {
-  test('Windows Stop drains the live OpenCode worker namespace and confirms absence', {skip: !enabled, timeout: 100000}, async () => {
+  test('Windows Stop drains the live OpenCode worker namespace and confirms absence', {skip: !enabled, timeout: stopCaseTimeoutMs}, async () => {
     assertScratch();
     const path = join(mkdtempSync(join(scratch, 'normal-stop-')), 'claim.jsonl');
     assertJournalPath(path, 'normal-stop');
@@ -182,12 +191,12 @@ if (process.argv[2] === '--start-proof' || process.argv[2] === '--read-proof') {
     }
   });
 
-  test('a fresh Windows controller verifies the stopped OpenCode worker without dispatch replay', {skip: !enabled, timeout: 105000}, async () => {
+  test('a fresh Windows controller verifies the stopped OpenCode worker without dispatch replay', {skip: !enabled, timeout: restartCaseTimeoutMs}, async () => {
     assertScratch();
     const path = join(mkdtempSync(join(scratch, 'restart-')), 'claim.jsonl');
     assertJournalPath(path, 'restart');
     const first = launchController('--start-proof', path);
-    const firstExit = once(first, 'exit', {signal: AbortSignal.timeout(85000)});
+    const firstExit = once(first, 'exit', {signal: AbortSignal.timeout(initialControllerExitMs)});
     let ready;
     try {
       ready = await childReply(first, 65000);
@@ -202,7 +211,7 @@ if (process.argv[2] === '--start-proof' || process.argv[2] === '--read-proof') {
     }
     assert.equal(journalHash(path), ready.journalHash);
     const replacement = launchController('--read-proof', path, ready.journalHash);
-    const replacementExit = once(replacement, 'exit', {signal: AbortSignal.timeout(26000)});
+    const replacementExit = once(replacement, 'exit', {signal: AbortSignal.timeout(replacementControllerExitMs)});
     try {
       const recovered = await childReply(replacement, 23000);
       assert.deepEqual(recovered, {attempt: ready.attempt, dispatchCount: 1, fixtureRequestCount: 1,

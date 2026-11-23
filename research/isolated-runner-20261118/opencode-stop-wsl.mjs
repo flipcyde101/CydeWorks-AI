@@ -437,8 +437,9 @@ export function createOpenCodeStopWslAdapter({
         throw Error('Invalid lifecycle probe deadline.');
       }
       const proof = JSON.parse(await session.waitForWorkload(timeoutMs));
-      if (!proof || typeof proof !== 'object' || Object.keys(proof).length !== 3 ||
+      if (!proof || typeof proof !== 'object' || Object.keys(proof).length !== 4 ||
           proof.payload !== LIFECYCLE_PROBE_PROFILE || proof.fixtureRequest !== true ||
+          typeof proof.observedAtNs !== 'string' || !/^\d{1,20}$/.test(proof.observedAtNs) ||
           !Number.isSafeInteger(proof.enginePid) || proof.enginePid <= 1) {
         throw Error('OpenCode lifecycle probe returned invalid readiness evidence.');
       }

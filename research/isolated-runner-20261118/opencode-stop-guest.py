@@ -62,7 +62,7 @@ PROFILES = ("inert-fixture", "actual-opencode", LIFECYCLE_PROBE_PROFILE)
 ACTUAL_OPENCODE_DISPATCH_ENABLED = False
 HOLD_SECONDS = 10.0
 LIFETIME_SECONDS = {"inert-fixture": 30.0, "actual-opencode": 110.0, LIFECYCLE_PROBE_PROFILE: 40.0}
-PROBE_HEARTBEAT_SECONDS = 0.8
+PROBE_HEARTBEAT_NS = 800_000_000
 EXIT_WAIT_SECONDS = 3.0
 SETTLE_SECONDS = 2.0
 OUTPUT_WRITE_SECONDS = 0.25
@@ -615,10 +615,12 @@ class Supervisor:
         self.probe_heartbeat = None
         try:
             frame = json.loads(line)
-            if (set(frame) == {"payload", "enginePid", "fixtureRequest"}
+            if (set(frame) == {"payload", "enginePid", "fixtureRequest", "observedAtNs"}
                     and frame["payload"] == LIFECYCLE_PROBE_PROFILE and frame["fixtureRequest"] is True
+                    and isinstance(frame["observedAtNs"], str)
+                    and re.fullmatch(r"[0-9]{1,20}", frame["observedAtNs"])
                     and type(frame["enginePid"]) is int and frame["enginePid"] > 1):
-                self.probe_heartbeat = (frame["enginePid"], time.monotonic())
+                self.probe_heartbeat = (frame["enginePid"], int(frame["observedAtNs"]))
         except (ValueError, TypeError, KeyError):
             pass
 
@@ -628,14 +630,16 @@ class Supervisor:
         inner_pid, observed_at = self.probe_heartbeat
         identity = self.identity
         try:
-            if time.monotonic() - observed_at > PROBE_HEARTBEAT_SECONDS or self.proc.boot_id() != identity["bootId"]:
+            if self.proc.boot_id() != identity["bootId"]:
                 return False
             members, ambiguous = namespace_members(self.proc, identity["init"]["pidNs"],
                                                    identity["uid"], identity["depth"])
-            return not ambiguous and any(
+            matching_pid = not ambiguous and any(
                 (self.proc.status(pid).get("NSpid") or [None])[-1] == str(inner_pid)
                 for pid in members
             )
+            age = time.monotonic_ns() - observed_at
+            return matching_pid and 0 <= age <= PROBE_HEARTBEAT_NS
         except (OSError, ValueError):
             return False
 

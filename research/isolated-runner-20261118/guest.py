@@ -203,10 +203,14 @@ class LifecycleProbeRelay(BaseHTTPRequestHandler):
             return
         # The supervisor owns the earlier deadline. EOF also ends the fixture.
         deadline = time.monotonic() + 50
-        while engine.poll() is None and time.monotonic() < deadline:
-            emit({"payload": "opencode-lifecycle-proof", "enginePid": engine.pid, "fixtureRequest": True})
+        while time.monotonic() < deadline:
             if select.select([self.connection], [], [], 0.15)[0]:
                 return
+            observed_at = time.monotonic_ns()
+            if engine.poll() is not None:
+                return
+            emit({"payload": "opencode-lifecycle-proof", "enginePid": engine.pid, "fixtureRequest": True,
+                  "observedAtNs": str(observed_at)})
 
     def log_message(self, *_):
         pass

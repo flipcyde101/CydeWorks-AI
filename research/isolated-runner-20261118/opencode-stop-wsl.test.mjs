@@ -118,7 +118,7 @@ test('the OpenCode lifecycle probe releases only after the matching identity is 
       } else if (frame.op === 'dispatch') {
         assert.equal(recorded?.identityDigest, frame.digest);
         writeFrame(child, {event: 'dispatched', nonce: frame.nonce});
-        writeFrame(child, {event: 'workload', data: '{"payload":"opencode-lifecycle-proof","enginePid":2,"fixtureRequest":true}\n'});
+        writeFrame(child, {event: 'workload', data: '{"payload":"opencode-lifecycle-proof","enginePid":2,"fixtureRequest":true,"observedAtNs":"10000"}\n'});
       } else if (frame.op === 'probe-live') {
         writeFrame(child, {event: 'probe-live', nonce: frame.nonce, live: true});
       } else if (frame.op === 'stop') {

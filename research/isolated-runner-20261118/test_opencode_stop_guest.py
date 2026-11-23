@@ -822,9 +822,11 @@ class OpenCodeStopGuestUnitTests(unittest.TestCase):
         sup = GUEST.Supervisor(lambda _: None, proc=proc, sandbox=CommandSandbox())
         sup.identity = sample_identity()
         sup.profile = sup.identity["profile"] = GUEST.LIFECYCLE_PROBE_PROFILE
-        frame = b'{"payload":"opencode-lifecycle-proof","enginePid":2,"fixtureRequest":true}'
-        with mock.patch.object(GUEST.time, "monotonic", return_value=10):
-            sup.note_probe_workload(frame)
+        frame = {"payload": "opencode-lifecycle-proof", "enginePid": 2, "fixtureRequest": True}
+        current_ns = 10_000_000_000
+        frame["observedAtNs"] = str(current_ns)
+        with mock.patch.object(GUEST.time, "monotonic_ns", return_value=current_ns):
+            sup.note_probe_workload(json.dumps(frame))
             self.assertFalse(sup.probe_live())
             sup.dispatched = True
             self.assertTrue(sup.probe_live())
@@ -834,9 +836,15 @@ class OpenCodeStopGuestUnitTests(unittest.TestCase):
             proc.boot = "different-boot"
             self.assertFalse(sup.probe_live())
             proc.boot = BOOT_ID
-        with mock.patch.object(GUEST.time, "monotonic", return_value=11):
+        with mock.patch.object(GUEST.time, "monotonic_ns", return_value=current_ns + 1_000_000_000):
             self.assertFalse(sup.probe_live())
-            sup.note_probe_workload(frame)
+            sup.note_probe_workload(json.dumps(frame))
+            self.assertFalse(sup.probe_live(), "Queued frames cannot gain freshness at receipt.")
+            frame["observedAtNs"] = str(current_ns + 1_000_000_001)
+            sup.note_probe_workload(json.dumps(frame))
+            self.assertFalse(sup.probe_live())
+            frame["observedAtNs"] = str(current_ns + 950_000_000)
+            sup.note_probe_workload(json.dumps(frame))
             self.assertTrue(sup.probe_live())
             sup.note_probe_workload(b'{"payload":"unrelated"}')
             self.assertFalse(sup.probe_live())
