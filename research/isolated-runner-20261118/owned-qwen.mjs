@@ -2,6 +2,7 @@ import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {createInferenceBroker} from '../../harness/inference-broker.mjs';
 import {callBroker, validateProposal} from './pilot.mjs';
+import {isLauncherModelRoute} from './owned-model-connection.mjs';
 
 export const modelName = 'qwen3-4b-local';
 export const fileNames = Object.freeze(['limits.py', 'measurement.py']);
@@ -23,6 +24,7 @@ export function approvedTwoFileScope() {
 }
 
 export async function requestLocalProposal({host, identity, route, scope, signal, claim}) {
+  if (!isLauncherModelRoute(route)) throw Error('A launcher-issued model connection is required.');
   const expect = async type => {
     const value = await host.readModelMessage(identity, 25000);
     if (value?.type !== type) throw Error('Unexpected message from the owned worker, expected ' + type + '.');

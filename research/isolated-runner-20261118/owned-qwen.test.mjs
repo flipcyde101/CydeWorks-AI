@@ -6,9 +6,10 @@ import {join} from 'node:path';
 import {once} from 'node:events';
 import {Agent,createServer,request} from 'node:http';
 import {claimRun, reconcileClaim} from './runner-lifecycle.mjs';
-import {approvedTwoFileScope,modelName} from './owned-qwen.mjs';
+import {approvedTwoFileScope,modelName,requestLocalProposal} from './owned-qwen.mjs';
 import {ownedModelRoute} from './owned-model-connection.mjs';
-import {reserveOwnedFixture} from './owned-fixture-claim.mjs';
+import {readFixtureCheckpoint,reserveOwnedFixture} from './owned-fixture-claim.mjs';
+import {buildScope,FIXED_CASES} from './verified-patch.mjs';
 import {openClaimRegistry} from './durable-request-claims.mjs';
 import {assertExpectedExistingSession} from './expected-session.mjs';
 import {createInferenceBroker} from '../../harness/inference-broker.mjs';
@@ -106,6 +107,40 @@ test('concurrent broker submissions produce at most one actual upstream request'
   assert.equal(attempts,1);
 });
 
+test('a missing, copied or test-only route cannot reach the worker or send prompt bytes',async()=>{
+  const made = ownedModelRoute(fakeModel(45123));
+  assert.equal(typeof made.connectUpstream,'function');
+  const host = {readModelMessage(){throw Error('Touched worker');}};
+  for (const route of [undefined,{endpoint:made.endpoint},{...made},
+    ownedModelRoute(fakeModel(45123),{checkPeer:async()=>{}})]) {
+    await assert.rejects(requestLocalProposal({route,host}), /launcher-issued/);
+  }
+});
+
+test('Windows withholds HTTP bytes from a real loopback listener owned by the wrong process',
+  {skip:process.platform!=='win32',timeout:16000},async t=>{
+    let bytes=0,connections=0;
+    const server=createServer();
+    server.on('connection',socket=>{
+      connections++;
+      socket.on('data',buffer=>{bytes+=buffer.length;});
+    });
+    server.listen(0,'127.0.0.1');await once(server,'listening');
+    t.after(()=>new Promise(resolve=>server.close(resolve)));
+    const port=server.address().port;
+    const route=ownedModelRoute({...fakeModel(port),pid:process.pid});
+    const agent=new Agent({keepAlive:false,proxyEnv:{}});
+    agent.createConnection=route.connectUpstream;
+    t.after(()=>agent.destroy());
+    await assert.rejects(new Promise((resolve,reject)=>{
+      const req=request({agent,hostname:'127.0.0.1',port,method:'POST'},resolve);
+      req.once('error',reject);
+      req.end('Synthetic private fixture prompt.');
+    }),/Connected socket ownership could not be verified/);
+    assert.equal(connections,1);
+    assert.equal(bytes,0);
+  });
+
 for(const boundary of ['before worker release','after model intent','before result publication']) {
   test('same stable request stays held following interruption '+boundary,t=>{
     const dir=mkdtempSync(join(tmpdir(),'qwen-reserve-'));
@@ -133,9 +168,58 @@ for(const boundary of ['before worker release','after model intent','before resu
     assert.equal(found.existing,true);assert.equal(found.recovery.redispatchAllowed,false);
     assert.equal(found.claim.resultHash,null);
     assert.equal(reconcileClaim(journalPath,seen).bound,true);
-    assert.throws(()=>reserveOwnedFixture({...input,route:{identity:fakeModel(23456)}}),error=>error.code==='SCOPE_MISMATCH');
+    const afterRestart=reserveOwnedFixture({...input,route:{identity:{...fakeModel(23456),pid:12,birthTicks:'638000000000000001'}}});
+    assert.equal(afterRestart.existing,true);
+    assert.equal(afterRestart.dispatchAuthorized,false);
+    assert.equal(afterRestart.result,null);
+    assert.equal(afterRestart.checkpointBound,boundary!=='before worker release');
+    assert.throws(()=>reserveOwnedFixture({...input,route:{identity:{...fakeModel(23456),modelSha256:'f'.repeat(64)}}}),error=>error.code==='SCOPE_MISMATCH');
   });
 }
+
+test('a corrupt model checkpoint holds recovery even if the earlier worker checkpoint is valid',t=>{
+  const dir=mkdtempSync(join(tmpdir(),'qwen-anchor-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const journalPath=join(dir,'events'),registryPath=join(dir,'claims.sqlite');
+  openClaimRegistry(registryPath,{initialize:true}).close();
+  const snapshot=approvedTwoFileScope(),input={registryPath,journalPath,requestId:'one',snapshot,
+    baseRevision:'1'.repeat(40),route:{identity:fakeModel(12345)}};
+  const active=reserveOwnedFixture(input);
+  active.recordWorker({nonce:active.nonce,bootId:'boot',init:{pid:123,start:42}});
+  const worker=readFixtureCheckpoint(journalPath,active.nonce);
+  active.journal.beginModelIntent(snapshot.promptDigest);
+  const intent=readFixtureCheckpoint(journalPath,active.nonce);
+  active.close();
+  assert.ok(intent.sequence>worker.sequence);
+  assert.equal(readFixtureCheckpoint(journalPath,'other'),null);
+  writeFileSync(journalPath+'.model-intent',JSON.stringify(worker));
+  assert.equal(readFixtureCheckpoint(journalPath,active.nonce),null);
+  writeFileSync(journalPath+'.model-intent','invalid');
+  const replay=reserveOwnedFixture(input);
+  assert.equal(replay.checkpointBound,false);
+  assert.equal(replay.dispatchAuthorized,false);
+  assert.equal(replay.outcome,'held');
+});
+
+test('a preview claim with a process-bound scope stays held when the model service restarts',t=>{
+  const dir=mkdtempSync(join(tmpdir(),'qwen-legacy-'));
+  t.after(()=>rmSync(dir,{recursive:true,force:true}));
+  const journalPath=join(dir,'events'),registryPath=join(dir,'claims.sqlite');
+  const snapshot=approvedTwoFileScope(),baseRevision='1'.repeat(40),requestId='legacy-claim';
+  const scope={requestId,model:modelName,profile:ownership.LOCAL_QWEN_PROFILE,fileDigests:snapshot.fileDigests,
+    promptDigest:snapshot.promptDigest,route:fakeModel(12345),
+    verification:buildScope({baseRevision,baseFileDigests:snapshot.fileDigests,cases:FIXED_CASES})};
+  const registry=openClaimRegistry(registryPath,{initialize:true});
+  const original=registry.reserve({requestId,scope});
+  const journal=claimRun(journalPath,scope);
+  const issued=registry.recordDispatchIntent({requestId,scope,ownerToken:original.ownerToken});
+  journal.beginDispatch(issued.nonce);journal.close();registry.close();
+  const recovered=reserveOwnedFixture({registryPath,journalPath,requestId,snapshot,baseRevision,route:{identity:fakeModel(23456)}});
+  assert.equal(recovered.existing,true);
+  assert.equal(recovered.dispatchAuthorized,false);
+  assert.equal(recovered.outcome,'held');
+  assert.equal(recovered.claim.nonce,issued.nonce);
+});
 
 test('one model intent belongs to the originally acknowledged claim prefix', t => {
   const directory = mkdtempSync(join(tmpdir(), 'owned-qwen-claim-'));

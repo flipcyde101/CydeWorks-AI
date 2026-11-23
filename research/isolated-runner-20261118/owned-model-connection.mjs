@@ -4,6 +4,8 @@ import {join} from 'node:path';
 import {promisify} from 'node:util';
 
 const runFile = promisify(execFile);
+const launcherRoutes = new WeakSet();
+export const isLauncherModelRoute = route => launcherRoutes.has(route);
 const ownerQuery = [
   "$ErrorActionPreference='Stop'",
   "$row=@(Get-NetTCPConnection -State Established -LocalAddress 127.0.0.1 -RemoteAddress 127.0.0.1 -LocalPort ([int]$env:CW_SERVER_PORT) -RemotePort ([int]$env:CW_CLIENT_PORT))",
@@ -61,5 +63,7 @@ export function ownedModelRoute(model, {checkPeer=checkWindowsPeer, signal}={}) 
       } catch { settle(Error('Connected socket ownership could not be verified.')); }
     });
   }
-  return Object.freeze({endpoint:'http://127.0.0.1:'+pinned.port, identity:pinned, connectUpstream});
+  const route=Object.freeze({endpoint:'http://127.0.0.1:'+pinned.port, identity:pinned, connectUpstream});
+  if (checkPeer === checkWindowsPeer) launcherRoutes.add(route);
+  return route;
 }
