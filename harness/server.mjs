@@ -275,6 +275,14 @@ const server=http.createServer(async (req,res) => {
     if(path==='/api/staging/two-file' || path.startsWith('/api/staging/two-file/')) {
       if(!twoFile) fail(404,'This workspace has no staged coding task.');
       if(path==='/api/staging/two-file' && req.method==='GET') return send(200,twoFile.status());
+      if(path==='/api/staging/two-file/download') {
+        if(req.method!=='POST') fail(405,'Use POST to download the checked patch.');
+        const data=await authenticatedBody();
+        const patch=twoFile.download(data);
+        requireSession();
+        res.writeHead(200,{'Content-Type':'application/octet-stream','Content-Disposition':'attachment; filename="measurement-limits.patch"'});
+        return res.end(patch);
+      }
       const action=path==='/api/staging/two-file/start'?'start':path==='/api/staging/two-file/stop'?'stop':null;
       if(!action) fail(404,'Unknown two-file action.');
       if(req.method!=='POST') fail(405,'Use POST for this action.');

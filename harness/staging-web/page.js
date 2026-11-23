@@ -4,7 +4,7 @@ const phases={ready:['Ready for approval',0],starting:['Starting isolated OpenCo
   stopped:['Stopped',0],held:['Held for recovery',0]};
 let current=null,epoch=0,sequence=0,busy=false,polling=false;
 function conceal(){
-  epoch++;current=null;el('task').hidden=true;el('lock').hidden=false;el('consent').checked=false;
+  epoch++;current=null;el('task').hidden=true;el('lock').hidden=false;el('lock-now').hidden=true;el('consent').checked=false;
   for(const id of ['scope','route','phase','activity','timing','checks','patch'])el(id).textContent='';
   el('result').hidden=true;el('stop').hidden=true;el('run').disabled=true;
 }
@@ -17,7 +17,7 @@ async function api(path,body){
 }
 function show(data){
   if(current?.approval!==data.approval)el('consent').checked=false;
-  current=data;el('lock').hidden=true;el('task').hidden=false;el('route').textContent=data.route;
+  current=data;el('lock').hidden=true;el('lock-now').hidden=false;el('task').hidden=false;el('route').textContent=data.route;
   el('scope').textContent=[data.request,'Base '+data.baseRevision,'Model SHA-256 '+data.modelSha256,
     ...data.files.map(f=>f.name+'  '+f.sha256+'\n'+f.source)].join('\n\n');
   const [name,count]=phases[data.phase];
@@ -54,12 +54,29 @@ el('key').onchange=async event=>{
   catch(e){el('message').textContent=e.message;}
 };
 el('consent').onchange=()=>{el('run').disabled=busy||!el('consent').checked;};
+el('lock-now').onclick=async()=>{
+  try{await api('/api/session/lock',{});conceal();el('message').textContent='Workspace locked.';}
+  catch(e){el('message').textContent=e.message;}
+};
 el('run').onclick=()=>act('start');el('stop').onclick=()=>act('stop');
-el('save').onclick=()=>{
-  if(current?.phase!=='completed')return;
-  const url=URL.createObjectURL(new Blob([current.patch],{type:'text/x-diff;charset=utf-8'}));
-  const anchor=document.createElement('a');anchor.href=url;anchor.download='measurement-limits.patch';anchor.click();
-  setTimeout(()=>URL.revokeObjectURL(url),1000);
+el('save').onclick=async()=>{
+  if(current?.phase!=='completed' || el('save').disabled)return;
+  const {requestId,patchSha256}=current,stamp=epoch;
+  el('save').disabled=true;
+  try {
+    const response=await fetch('/api/staging/two-file/download',{method:'POST',cache:'no-store',
+      headers:{'Content-Type':'application/json'},body:JSON.stringify({requestId,patchSha256})});
+    if(response.status===401){conceal();throw Error('Unlock this workspace to download the patch.');}
+    if(!response.ok)throw Error('The server could not verify the checked patch.');
+    const bytes=await response.arrayBuffer();
+    const calculated=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',bytes)),b=>b.toString(16).padStart(2,'0')).join('');
+    if(calculated!==patchSha256)throw Error('The downloaded file differs from the checked patch.');
+    if(stamp!==epoch || current?.requestId!==requestId)return;
+    const url=URL.createObjectURL(new Blob([bytes],{type:'text/x-diff;charset=utf-8'}));
+    const anchor=document.createElement('a');anchor.href=url;anchor.download='measurement-limits.patch';anchor.click();
+    setTimeout(()=>URL.revokeObjectURL(url),1000);
+  } catch(e){el('message').textContent=e.message;}
+  finally{el('save').disabled=false;}
 };
 await refresh();setInterval(()=>{if(!document.hidden && current)void refresh();},1400);
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)void refresh();});

@@ -14,9 +14,9 @@ const src=fileURLToPath(new URL('../../harness/server.mjs',import.meta.url));
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
 
 async function startPreview(key, runKey=process.env.CYDEWORKS_PROOF_RUN) {
-  const child=spawn(process.execPath,[src],{windowsHide:true,stdio:['ignore','pipe','pipe'],
+  const child=spawn(process.execPath,[src],{windowsHide:true,stdio:['ignore','pipe','pipe','ipc'],
     env:{...process.env,BFE_UI:'experience',BFE_PORT:'0',BFE_STAGING_RUNNER:'qualified-qwen-two-file',
-      BFE_TEST_MEMORY:'1',BFE_TEST_KEY:key,CYDEWORKS_PROOF_RUN:runKey}});
+      BFE_TEST_MEMORY:'1',BFE_TEST_KEY:key,BFE_DESKTOP_BOOTSTRAP:'1',CYDEWORKS_PROOF_RUN:runKey}});
   const exited=once(child,'exit');
   let buffer='';
   const ready=Promise.withResolvers();
@@ -92,6 +92,37 @@ test('a fresh approved browser task produces and replays the checked two-file pa
       assert.equal(sha(completed.patch),completed.patchSha256);
       assert.deepEqual(scope.files.map(f=>f.name),['limits.py','measurement.py']);
       for(const f of scope.files)assert.equal(sha(await readFile(join(prefix+'-base',f.name))),f.sha256);
+      const other=await browser.newPage();
+      await other.goto(preview.origin+'/two-file');
+      await other.locator('#lock-now').waitFor({state:'visible'});
+      let deniedSaves=0;
+      const countDeniedSave=()=>{deniedSaves++;};
+      page.on('download',countDeniedSave);
+      const release=Promise.withResolvers(),pending=new Set();
+      const holdRead=async route=>{
+        const wait=release.promise.then(()=>route.continue());
+        pending.add(wait);try{await wait;}finally{pending.delete(wait);}
+      };
+      await page.route('**/api/staging/two-file',holdRead);
+      try {
+        await other.getByRole('button',{name:'Lock workspace'}).click();
+        await other.locator('#key').waitFor({state:'visible'});
+        assert.equal(await page.locator('#result').isVisible(),true);
+        const denied=page.waitForResponse(r=>r.url()===url()+'/download');
+        await page.getByRole('button',{name:'Download patch'}).click();
+        assert.equal((await denied).status(),401);
+        await page.locator('#key').waitFor({state:'visible'});
+        assert.equal(await page.locator('#result').isVisible(),false);
+        assert.equal(await page.locator('#patch').textContent(),'');assert.equal(deniedSaves,0);
+      } finally {
+        release.resolve();await Promise.allSettled([...pending]);
+        await page.unroute('**/api/staging/two-file',holdRead);await other.close();page.off('download',countDeniedSave);
+      }
+      await page.reload();await page.locator('#key').waitFor({state:'visible'});
+      await page.locator('#key').setInputFiles({name:'staging.key',mimeType:'text/plain',buffer:Buffer.from(key)});
+      await page.locator('#result').waitFor({state:'visible'});
+      assert.equal((await post('download',{requestId:scope.requestId,patchSha256:'0'.repeat(64)})).status(),409);
+      t.diagnostic('Cross-tab lock returned 401 on a fresh download. Zero files saved and stale result cleared; explicitly unlocked again.');
       const downloadPromise=page.waitForEvent('download');await page.locator('#save').click();
       const downloaded=await downloadPromise;
       assert.equal(downloaded.suggestedFilename(),'measurement-limits.patch');

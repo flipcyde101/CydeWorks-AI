@@ -121,5 +121,13 @@ export function createTwoFileStaging(env=process.env) {
     void execute(job,reservation).catch(()=>{last={phase:'held',reason:'Recovery required.'};});
     return status();
   }
-  return {status,act,close:()=>active?.control.abort()};
+  function download(body) {
+    if(!body || typeof body!=='object' || Array.isArray(body) ||
+        Object.keys(body).sort().join(',')!=='patchSha256,requestId') reject(400,'Request the checked patch for this task.');
+    if(body.requestId!==requestId) reject(409,'Reload the current task before downloading.');
+    const result=status();
+    if(result.phase!=='completed' || result.patchSha256!==body.patchSha256) reject(409,'The checked patch is unavailable or has changed.');
+    return result.patch;
+  }
+  return {status,act,download,close:()=>active?.control.abort()};
 }
