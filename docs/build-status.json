@@ -1,8 +1,8 @@
 {
   "version": 1,
   "startedAt": "2026-11-25T01:56:33.000Z",
-  "updatedAt": "2026-11-25T03:34:53.865Z",
-  "current": "Linux Cloud Build finished. The dashboard suite passed 3 of 3, and the harness passed 462 of 466 with four approval audit failures.",
+  "updatedAt": "2026-11-25T04:06:51.515Z",
+  "current": "Linux approval checks now pass. Cloud Build passed all 466 harness tests and all 3 dashboard tests in 51.8 seconds.",
   "activity": [
     {
       "at": "2026-11-25T01:56:33.000Z",
@@ -50,6 +50,11 @@
     {
       "at": "2026-11-25T03:33:31.539Z",
       "text": "Build f41b7a2a-88a7-4d7d-a7cb-ad84ecbbd0b0 finished in 63.1 seconds. Google Cloud verified all 231 source files. The dashboard tests exited 0. The harness exited 1 on four project-root approval assertions."
+    },
+    {
+      "at": "2026-11-25T04:03:55.753971Z",
+      "text": "Cloud Build 3d834ab4-040c-4c31-a785-eeb328a9e712 verified all 231 source files on commit 91ecb15. The four previously failing approval checks passed, both portable suites exited 0, and both rechecked the same files after testing.",
+      "completedChecks": 1
     }
   ],
   "packages": [
@@ -69,7 +74,7 @@
           "title": "Delivery dashboard",
           "state": "verified",
           "next": "Use the dashboard as the branch status record. Route its portable regression suite to GITHUB Work Test Lab.",
-          "evidence": "The dashboard opened in Codex at http://127.0.0.1:15420/. Its three portable regression tests passed in Linux Cloud Build f41b7a2a under Node 24.22.3."
+          "evidence": "The three portable dashboard tests passed in Linux Cloud Build 3d834ab4-040c-4c31-a785-eeb328a9e712 under Node 24.22.3."
         },
         {
           "id": "build-identity",
@@ -108,9 +113,9 @@
         {
           "id": "project-scope",
           "title": "Project registration and approval",
-          "state": "failed",
-          "next": "Resolve the Linux project-root replacement checks and rerun the portable suite in a reviewed Test Lab build.",
-          "evidence": "Cloud Build f41b7a2a on commit 7bff7aa reported four failures in approval-audit.test.mjs. Two cases did not throw the required conflict and two returned action-scope errors in place of the expected project-root conflict."
+          "state": "verified",
+          "next": "Owner revalidation is required for older project registrations. Request fresh approval for older directory-bound grants.",
+          "evidence": "Project and approved directory identities now include the reported creation timestamp. All 16 focused Linux approval tests and all 15 applicable Windows cases passed. Cloud Build 3d834ab4-040c-4c31-a785-eeb328a9e712 passed all four prior Linux failures and the entire harness suite on commit 91ecb15."
         },
         {
           "id": "browser-trust",
@@ -360,8 +365,8 @@
           "id": "release",
           "title": "Release evidence and handoff",
           "state": "waiting",
-          "next": "Diagnose the Linux project-root identity assertions before another reviewed lab run. Qualify the Dell worker and real model on the physical machine.",
-          "evidence": "Linux Cloud Build f41b7a2a-88a7-4d7d-a7cb-ad84ecbbd0b0, commit 7bff7aa, Node 24.22.3. Source verification passed. Harness 462 passed and four failed. Dashboard 3 passed. Both suites verified the original 231 files after testing."
+          "next": "Qualify the real Dell worker and local model for release, then complete the Windows signing and rollback checks.",
+          "evidence": "Linux Cloud Build 3d834ab4-040c-4c31-a785-eeb328a9e712, commit 91ecb15, Node 24.22.3. Harness 466 of 466 and dashboard 3 of 3 passed. Both suites verified the 231 source files after testing. The five-minute build finished in 51.8 seconds."
         }
       ]
     }
