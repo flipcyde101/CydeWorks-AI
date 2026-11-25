@@ -1,8 +1,8 @@
 {
   "version": 1,
   "startedAt": "2026-11-25T01:56:33.000Z",
-  "updatedAt": "2026-11-25T02:59:46.250Z",
-  "current": "The local preview and dashboard are verified. A Linux lab test request is ready. The live Windows worker test awaits enough Dell memory.",
+  "updatedAt": "2026-11-25T03:07:42.458Z",
+  "current": "The dashboard and local preview are verified. The Linux lab package is ready for approval. The live Windows worker check remains held.",
   "activity": [
     {
       "at": "2026-11-25T01:56:33.000Z",
@@ -34,6 +34,10 @@
     {
       "at": "2026-11-25T02:59:46.250Z",
       "text": "The workspace suite passed 465 with one skip. The focused mutation run caught 14 of 15 changes with zero timeouts. The Google Cloud lab request is prepared from the reviewed local source."
+    },
+    {
+      "at": "2026-11-25T03:07:42.458Z",
+      "text": "GITHUB Work confirmed the Linux lab lane. Handoff Sync verified the 231-file source package. Its local readback passed 465 workspace tests and three dashboard tests. Policy lint flagged wall-clock calls."
     }
   ],
   "packages": [
@@ -132,7 +136,7 @@
           "id": "runner-dell",
           "title": "New Dell Work qualification",
           "state": "blocked",
-          "next": "A Dell check measured 2.83 GiB free. The pinned runner requires at least 4 GiB. The Linux lab can test portable workspace behavior."
+          "next": "The latest measured Dell headroom was 3.85 GiB. The pinned worker and model need at least 4 GiB. The Linux lab can qualify the portable suite."
         }
       ]
     },
@@ -343,8 +347,8 @@
           "id": "release",
           "title": "Release evidence and handoff",
           "state": "waiting",
-          "next": "Qualify the live Dell workflow and finish the release gates. A Node 24 Linux lab request awaits source and build authorization.",
-          "evidence": "The exact Linux test proposal is recorded locally. GitHub Work was asked for current lab details."
+          "next": "Authorize one bounded Linux lab build and its source transfer. Complete the live Dell test and release checks separately.",
+          "evidence": "The proposed private package and its 231 file hashes are verified locally. GITHUB Work confirmed the lab and existing identity path. The default lint scan flags wall-clock calls in timers and heartbeat handling."
         }
       ]
     }
