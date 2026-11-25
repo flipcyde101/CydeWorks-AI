@@ -14,6 +14,21 @@ function stableId(label, requestId) {
 
 export const qualifiedTaskId = requestId => stableId('qualified-work-task', requestId);
 
+export function projectCheckedPatchReview(checked) {
+  const proof = checked.verification;
+  const protectedChecks = proof?.provenanceAuthenticated === true && proof.passed === true &&
+    Number.isSafeInteger(proof.totalCases) && proof.totalCases > 0 && proof.passedCases === proof.totalCases
+    ? {passed: proof.passedCases, total: proof.totalCases}
+    : null;
+  return {
+    affectedFiles: Array.isArray(checked.patchedFiles) ? [...checked.patchedFiles] : [],
+    reproduction: checked.reproducedFromDisposableBase === true && checked.baseUnchanged === true
+      ? 'verified'
+      : 'unavailable',
+    protectedChecks,
+  };
+}
+
 export function projectQualifiedWork(stage) {
   const ready = stage.phase === 'ready';
   const completed = stage.phase === 'completed';

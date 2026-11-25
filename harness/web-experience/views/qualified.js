@@ -4,16 +4,42 @@ import {button, chip, disclosure, kv, panel} from '../ui/primitives.js';
 const phase = {
   ready:'Ready for approval', starting:'Starting isolated OpenCode', inference:'Waiting for local Qwen',
   checking:'Checking cleanup and the patch', stopping:'Stopping', stopped:'Worker stopped',
-  held:'Recovery required', completed:'Protected checks passed',
+  held:'Recovery required', completed:'Checked patch available',
 };
 const live = new Set(['starting','inference','checking','stopping']);
 const stagesDone = {ready:0,starting:0,inference:1,checking:2,completed:3};
+
+function checkedPatchDetails(run, status) {
+  const {affectedFiles = [], reproduction, protectedChecks} = run.patchReview ?? {};
+  const decision = status === 'accepted' ? chip('Accepted','ok') :
+    status === 'rejected' ? chip('Rejected') :
+    run.reviewUnavailable ? chip('Unavailable','warn') : chip('Awaiting review','decision');
+  return [
+    kv([
+      ['Affected files', affectedFiles.length
+        ? h('span',{class:'row'},affectedFiles.map(name => h('code',null,name)))
+        : 'Unavailable'],
+      ['Base revision', h('code',null,run.baseRevision)],
+      ['Patch SHA-256', h('code',null,run.patchSha256)],
+    ]),
+    h('h3',null,'Checks and decision'),
+    kv([
+      ['Host patch reproduction', reproduction === 'verified'
+        ? chip('Verified on a disposable copy','ok') : chip('Unavailable','warn')],
+      ['Protected fixture checks', protectedChecks
+        ? chip(protectedChecks.passed+' of '+protectedChecks.total+' passed','ok') : chip('Unavailable','warn')],
+      ['Repository checks', chip('Not run')],
+      ['Your decision', decision],
+    ]),
+  ];
+}
 
 export function renderQualifiedTask(container, {state,actions}) {
   const task = state.task, run = task.qualified;
   const busy = state.busy || state.connection !== 'connected';
   const send = (action, body) => actions.qualifiedAction(task.id, action, {requestId:run.requestId,...body});
-  swap(container, stableKey(['qualified',task.version,run.phase,run.approval,run.patchSha256,busy]), () => {
+  swap(container, stableKey(['qualified',task.version,task.status,run.phase,run.approval,run.patchSha256,
+    run.patchReview,run.reviewUnavailable,busy]), () => {
     const binding = {patchSha256:run.patchSha256};
     const headers = run.files.map(file => file.name);
     const confirmed = h('input',{type:'checkbox',disabled:busy});
@@ -46,14 +72,14 @@ export function renderQualifiedTask(container, {state,actions}) {
         live.has(run.phase) ? button(run.phase==='stopping'?'Stop requested':'Stop this attempt',{
           kind:'danger',disabled:busy || run.phase==='stopping',onClick:()=>send('stop',{generation:run.generation})}) : null),
       run.phase==='completed' ? panel('Review the checked patch',
-        h('p',null,run.passedCases+' protected cases passed. The original files stayed unchanged.'),
-        h('p',null,'Patch SHA-256 ',h('code',null,run.patchSha256)),
+        checkedPatchDetails(run,task.status),
         h('pre',{tabindex:'0','aria-label':'Checked multi-file patch'},run.patch),
-        task.status==='review'?h('div',{class:'row'},
-          button('Accept patch',{kind:'primary',disabled:reviewHeld,onClick:()=>review('accepted')}),
-          button('Reject patch',{disabled:reviewHeld,onClick:()=>review('rejected')})):
-          h('div',{class:'row'},chip(task.status==='accepted'?'Accepted':'Rejected',task.status==='accepted'?'ok':'neutral'),
-            task.status==='accepted'?button('Download checked patch',{disabled:busy,onClick:actions.downloadQualified}):null)) : null,
+        task.status==='review'?h('div',{class:'stack'},
+          h('p',{class:'muted'},'Acceptance records your decision and enables a patch download.'),
+          h('div',{class:'row'},
+            button('Accept patch',{kind:'primary',disabled:reviewHeld,onClick:()=>review('accepted')}),
+            button('Reject patch',{disabled:reviewHeld,onClick:()=>review('rejected')}))):
+          task.status==='accepted'?button('Download checked patch',{disabled:busy,onClick:actions.downloadQualified}):null) : null,
       task.attempts.length ? h('a',{class:'btn btn-quiet',href:'#/usage'},'Find the run receipt in Usage') : null);
   });
   const timing = container.querySelector('#qualified-timing');

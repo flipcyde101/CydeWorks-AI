@@ -3,7 +3,7 @@ import {createHash} from 'node:crypto';
 import {cp, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import test from 'node:test';
-import {projectQualifiedWork, qualifiedTaskId} from './qualified-work.mjs';
+import {projectCheckedPatchReview, projectQualifiedWork, qualifiedTaskId} from './qualified-work.mjs';
 import {terminalWorkspace} from './test-support/terminal-workspace.mjs';
 import {validateReceiptExport} from './receipt-contract.mjs';
 import {createHttpAdapter} from './web-experience/adapters/http.js';
@@ -68,6 +68,46 @@ test('qualified Work keeps task and attempt IDs stable across repeated projectio
   assert.notEqual(other.attempts[0].id, first.attempts[0].id);
 });
 
+test('checked patch review projects the affected files and the two host verdicts', () => {
+  const checked = {
+    files: ['limits.py', 'measurement.py', 'approved-but-unchanged.py'],
+    patchedFiles: ['limits.py', 'measurement.py'],
+    reproducedFromDisposableBase: true,
+    baseUnchanged: true,
+    verification: {provenanceAuthenticated: true, passed: true, passedCases: 12, totalCases: 12, invocationNonce: 'fixture'},
+  };
+
+  assert.deepEqual(projectCheckedPatchReview(checked), {
+    affectedFiles: ['limits.py', 'measurement.py'],
+    reproduction: 'verified',
+    protectedChecks: {passed: 12, total: 12},
+  });
+  assert.deepEqual(projectCheckedPatchReview({...checked, baseUnchanged: false}), {
+    affectedFiles: ['limits.py', 'measurement.py'],
+    reproduction: 'unavailable',
+    protectedChecks: {passed: 12, total: 12},
+  });
+  assert.equal(projectCheckedPatchReview({...checked, reproducedFromDisposableBase: false}).reproduction, 'unavailable');
+});
+
+test('checked patch review does not report unsupported protected results', () => {
+  const verification = {provenanceAuthenticated: true, passed: true, passedCases: 12, totalCases: 12};
+  for (const variant of [
+    {...verification, provenanceAuthenticated: false},
+    {...verification, passed: false},
+    {...verification, passedCases: 11},
+    {...verification, passedCases: 12.5, totalCases: 12.5},
+    {...verification, passedCases: 0, totalCases: 0},
+    undefined,
+  ]) {
+    assert.deepEqual(projectCheckedPatchReview({verification: variant}), {
+      affectedFiles: [],
+      reproduction: 'unavailable',
+      protectedChecks: null,
+    });
+  }
+});
+
 test('ordinary Work projects a fixed task and receipt from the staging result', {timeout:15000}, async t => {
   const prior = process.env.BFE_STAGING_RUNNER;
   process.env.BFE_STAGING_RUNNER = 'qualified-qwen-two-file';
@@ -77,14 +117,26 @@ test('ordinary Work projects a fixed task and receipt from the staging result', 
       await cp(new URL('./staging-web/',import.meta.url),join(folder,'staging-web'),{recursive:true});
       await writeFile(join(folder,'two-file-staging.mjs'),String.raw`
 import {createHash} from 'node:crypto';
+import {projectCheckedPatchReview} from './qualified-work.mjs';
 export function createTwoFileStaging(){
-  const taskId='f4914066-27b5-489e-83a0-daf90e69b331', requestId='browser-synthetic', patch='sample checked patch';
+  const taskId='f4914066-27b5-489e-83a0-daf90e69b331', requestId='browser-synthetic';
+  const patch=[
+    'diff --git a/limits.py b/limits.py', '--- a/limits.py', '+++ b/limits.py', '@@ -1 +1 @@',
+    '-limit = 4', '+limit = 8',
+    'diff --git a/measurement.py b/measurement.py', '--- a/measurement.py', '+++ b/measurement.py', '@@ -1 +1 @@',
+    '-scale = 2', '+scale = 3',
+  ].join('\n')+'\n';
   const patchSha256=createHash('sha256').update(patch).digest('hex');
+  const patchReview=projectCheckedPatchReview({
+    patchedFiles:['limits.py','measurement.py'],reproducedFromDisposableBase:true,baseUnchanged:true,
+    verification:{provenanceAuthenticated:true,passed:true,passedCases:12,totalCases:12},
+  });
   let phase='ready',decision=null,starts=0;
   function status() { return {taskId,requestId,approval:'scope', phase, decision, generation:'current', starts,
     baseRevision:'1'.repeat(40), modelSha256:'2'.repeat(64),
     request:'Normalize measurements.', route:'Synthetic stage', files:[{name:'limits.py',sha256:'e'.repeat(64),source:'fixture'},{name:'measurement.py',sha256:'f'.repeat(64),source:'fixture'}],
     patch:phase==='completed'?patch:undefined,patchSha256,passedCases:12,baseUnchanged:true,
+    patchReview:phase==='completed'?patchReview:undefined,
     startedAt:phase==='ready'?null:1700000000000,
     terminal:phase==='completed'?{cleanup:'verified',modelOutcome:'settled',finishedAt:1700000003000}:null}; }
   return {taskId,status,isActive:()=>false,
@@ -109,6 +161,7 @@ export function createTwoFileStaging(){
   assert.equal((await request(path,undefined,{authenticated:false})).status,401);
   const pending=await (await request(path)).json();
   assert.equal(pending.status,'draft');
+  assert.equal(pending.qualified.patchReview, undefined);
   assert.equal(pending.qualified.files.length,2);
   assert.equal(pending.attempts.length,0);
   const startBody={requestId:pending.qualified.requestId,approval:pending.qualified.approval,approved:true};
@@ -118,6 +171,13 @@ export function createTwoFileStaging(){
   assert.equal(reviewing.status,'review');
   assert.equal(reviewing.attempts.length,1);
   assert.equal(reviewing.qualified.baseUnchanged,true);
+  assert.deepEqual(reviewing.qualified.patchReview, {
+    affectedFiles: ['limits.py','measurement.py'],
+    reproduction: 'verified',
+    protectedChecks: {passed: 12, total: 12},
+  });
+  assert.match(reviewing.qualified.patch,/diff --git a\/limits\.py b\/limits\.py/);
+  assert.match(reviewing.qualified.patch,/diff --git a\/measurement\.py b\/measurement\.py/);
   assert.equal((await request(path+'/run',{})).status,409);
   const review={requestId:reviewing.qualified.requestId,patchSha256:reviewing.qualified.patchSha256,decision:'accepted'};
   const download={requestId:review.requestId,patchSha256:review.patchSha256};
@@ -132,13 +192,13 @@ export function createTwoFileStaging(){
   assert.equal(record.run.attempts.length,1);
   assert.equal(record.run.attempts[0].cost,null);
   assert.equal(record.evidence.attempts[0].checks.passed,12);
-  assert.doesNotMatch(JSON.stringify(record),/sample checked patch|fixture|Normalize measurements/i);
+  assert.doesNotMatch(JSON.stringify(record),/limit = 8|scale = 3|fixture|Normalize measurements/i);
   const accepted=await (await request(path)).json();
   const key=new URLSearchParams({version:String(accepted.version),attemptId:accepted.attempts[0].id,artifactHash:accepted.qualified.patchSha256,format:'patch'});
   const file=await request(path+'/artifact?'+key);
   assert.equal(file.status,200);
   const returned=await file.text();
-  assert.equal(returned,'sample checked patch');
+  assert.equal(returned,reviewing.qualified.patch);
   assert.equal(createHash('sha256').update(returned).digest('hex'),accepted.qualified.patchSha256);
   assert.equal(file.headers.get('x-artifact-sha256'),accepted.qualified.patchSha256);
   assert.equal((await request('/api/session/lock',{})).status,200);

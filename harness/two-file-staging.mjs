@@ -6,7 +6,7 @@ import {ownedModelRoute} from '../research/isolated-runner-20261118/owned-model-
 import {createOpenCodeStopWslAdapter,LOCAL_QWEN_PROFILE} from '../research/isolated-runner-20261118/opencode-stop-wsl.mjs';
 import {checkOwnedProposal} from '../research/isolated-runner-20261118/owned-proposal-check.mjs';
 import {createFixtureBase} from '../research/isolated-runner-20261118/verified-patch.mjs';
-import {qualifiedTaskId} from './qualified-work.mjs';
+import {projectCheckedPatchReview,qualifiedTaskId} from './qualified-work.mjs';
 import {openClaimRegistry} from '../research/isolated-runner-20261118/durable-request-claims.mjs';
 import {inspectOwnedFixture,reserveOwnedFixture} from '../research/isolated-runner-20261118/owned-fixture-claim.mjs';
 
@@ -83,6 +83,7 @@ export function createTwoFileStaging(env=process.env) {
       return {...details,phase:'completed',generation:null,patch,patchSha256:checked.patchSha256,
         ...(review?.unavailable?{reviewUnavailable:true,reason:'The saved review needs recovery.'}:{}),
         passedCases:checked.verification.passedCases,baseUnchanged:checked.baseUnchanged,
+        patchReview:projectCheckedPatchReview(checked),
         startedAt:existing.startedAt,terminal:existing.terminal,decision:review?.decision??null,reviewedAt:review?.reviewedAt??null};
     }
     if(existing) {
