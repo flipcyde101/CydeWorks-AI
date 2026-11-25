@@ -193,7 +193,7 @@ test('a fresh approved Work task produces and replays the checked two-file patch
       await page.getByText('Waiting for local Qwen',{exact:true}).waitFor({timeout:75000});
       const busySlot=await observeSlot(true,16000);
       await page.getByRole('button',{name:'Stop this attempt'}).click();
-      await page.getByText(/^(Worker stopped|Recovery required|Protected checks passed)$/).waitFor({timeout:35000});
+      await page.getByText(/^(Worker stopped|Recovery required|Checked patch available)$/).waitFor({timeout:35000});
       assert.equal((await status()).phase,'stopped');
       assert.equal(await observeSlot(false,10000),busySlot);
       const stoppedRows=(await readFile(join(root,stopId+'-browser.jsonl'),'utf8')).trim().split('\n').map(line=>JSON.parse(line));
