@@ -1,0 +1,54 @@
+import {createHash} from 'node:crypto';
+
+const hash = text => createHash('sha256').update(text).digest('hex');
+const date = value => Number.isSafeInteger(value) && value >= 0 && value <= 8640000000000000 ? new Date(value).toISOString() : null;
+const dispositions = {
+  ready: 'draft', starting: 'running', inference: 'running', checking: 'running', stopping: 'running',
+  stopped: 'cancelled', held: 'interrupted', completed: 'review',
+};
+
+function stableId(label, requestId) {
+  const hex = hash(label + ':' + requestId);
+  return hex.slice(0,8) + '-' + hex.slice(8,12) + '-4' + hex.slice(13,16) + '-a' + hex.slice(17,20) + '-' + hex.slice(20,32);
+}
+
+export const qualifiedTaskId = requestId => stableId('qualified-work-task', requestId);
+
+export function projectQualifiedWork(stage) {
+  const ready = stage.phase === 'ready';
+  const completed = stage.phase === 'completed';
+  const status = completed && ['accepted','rejected'].includes(stage.decision) ? stage.decision : dispositions[stage.phase];
+  if (!status) throw Error('Qualified runner state is unavailable.');
+
+  const source = JSON.stringify({base:stage.baseRevision,files:stage.files});
+  const task = {
+    id:stage.taskId,title:'Repair measurement limits',kind:'change',workflow:'qualified-two-file',status,
+    source,sourceHash:hash(source),request:stage.request,filename:'measurement-limits.patch',
+    expected:'The host checks the two-file proposal against the protected fixture cases.',
+    qualified:stage,attempts:[],events:[],live:null,
+  };
+  const event = (name, at) => task.events.push({seq:task.events.length+1,event:name,at});
+  const started = date(stage.startedAt), ended = date(stage.terminal?.finishedAt);
+  event('task.created',started);
+  if (!ready) {
+    const model = 'qwen3-4b-local', provider = 'opencode', backend = 'llamacpp';
+    const attempt = {
+      id:stableId('qualified-work-attempt',stage.requestId),model,provider,backend,status,started,ended,
+      approvedModelFingerprint:stage.modelSha256,identityKind:'pinned-file-hash',quantization:'Q4_K_M',
+      scopeHash:hash(JSON.stringify([task.sourceHash,task.request,task.expected,task.kind,model,provider,backend,stage.modelSha256])),
+      usage:null,execution:{phase:completed?'settled':stage.phase==='starting'?'claimed':'dispatching'},
+      checks:completed?Array.from({length:stage.passedCases},(_,index)=>({name:'Protected case '+(index+1),pass:true})):[],
+    };
+    if (started && ended && stage.terminal.finishedAt >= stage.startedAt) attempt.elapsedMs = stage.terminal.finishedAt-stage.startedAt;
+    if (stage.phase==='held' || stage.phase==='stopped')
+      attempt.recovery = {state:'unresolved',evidence:'no-terminal-evidence'};
+    task.attempts = [attempt];
+    event('attempt.approved_and_started',started);
+    if (completed) {
+      event('attempt.review',ended);
+      if (status!=='review') event('review.'+status,date(stage.reviewedAt));
+    } else if (status!=='running') event('attempt.'+status,ended);
+  }
+  task.version = task.events.length;
+  return task;
+}

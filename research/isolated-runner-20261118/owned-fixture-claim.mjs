@@ -31,10 +31,11 @@ function stableRoute({modelSha256,serverSha256,workerSha256}) {
 
 function replayResult(journalPath, reservation, verification) {
   const checkpoint=readFixtureCheckpoint(journalPath,reservation.claim.nonce);
-  let result=null;
-  if(checkpoint && reservation.claim.state==='completed') {
+  const state=checkpoint?reconcileClaim(journalPath,checkpoint):null;
+  const startedAt=state?.rows?.find(row=>row.state==='timing')?.startedAt;
+  let result=null,terminal=null;
+  if(state?.bound && reservation.claim.state==='completed') {
     try {
-      const state=reconcileClaim(journalPath,checkpoint);
       const prepared=state.rows.at(-1);
       const saved=JSON.parse(readFileSync(journalPath+'.result','utf8'));
       const {checked,patch}=saved;
@@ -42,14 +43,30 @@ function replayResult(journalPath, reservation, verification) {
           checked.claimId===checkpoint.id && checked.scopeHash===verification.scopeHash &&
           checked.verification.invocationNonce===checkpoint.nonce &&
           validatePatchAllowlist(patch)===reservation.claim.resultHash &&
-          checked.patchSha256===reservation.claim.resultHash) result=saved;
+          checked.patchSha256===reservation.claim.resultHash) {
+        result=saved;
+        terminal={cleanup:'verified',modelOutcome:'settled',finishedAt:prepared.finishedAt??null};
+      }
     } catch { /* Unreadable artifacts keep the result held. */ }
+  }
+  if(state?.bound && reservation.claim.state==='worker-recorded') {
+    try {
+      const stop=JSON.parse(readFileSync(journalPath+'.stopped','utf8'));
+      const proof=reconcileClaim(journalPath,stop);
+      const last=proof.rows?.at(-1);
+      if(proof.bound && stop.id===checkpoint.id && stop.nonce===checkpoint.nonce &&
+          stop.sequence===last.sequence && last.state==='interrupted' && last.operatorStop===true &&
+          last.cleanup==='verified' && last.modelOutcome==='unknown' &&
+          Number.isSafeInteger(last.finishedAt) && last.finishedAt>=startedAt)
+        terminal={cleanup:'verified',modelOutcome:'unknown',finishedAt:last.finishedAt};
+    } catch { /* Missing or incomplete Stop evidence remains held. */ }
   }
   const recovery=reservation.claim.state==='completed' && !result
     ? {resolution:'unresolved',redispatchAllowed:false,automaticAction:'none',hold:'artifact-unavailable'}
     : reservation.recovery;
   return {existing:true,dispatchAuthorized:false,claim:reservation.claim,recovery,
-    outcome:result?'completed':'held',checkpointBound:Boolean(checkpoint),result};
+    outcome:result?'completed':terminal?'stopped':'held',checkpointBound:Boolean(checkpoint),result,terminal,
+    startedAt:Number.isSafeInteger(startedAt)?startedAt:null};
 }
 
 function fixtureScope({requestId,snapshot,route,baseRevision}) {
@@ -93,11 +110,13 @@ export function reserveOwnedFixture({registryPath,journalPath,requestId,snapshot
     journal=claimRun(journalPath,scope);
     const {nonce}=registry.recordDispatchIntent(owner);
     journal.beginDispatch(nonce);
+    const startedAt=Date.now();
+    journal.append({state:'timing',startedAt});
     const anchoredJournal={...journal,beginModelIntent(promptDigest) {
       journal.beginModelIntent(promptDigest);
       storeOnce(journalPath+'.model-intent',journal.checkpoint());
     }};
-    return {existing:false,journal:anchoredJournal,nonce,verification,
+    return {existing:false,journal:anchoredJournal,nonce,verification,startedAt,
       recordWorker(identity) {
         const {pid,start}=identity.init;
         if(identity.nonce!==nonce || !/^[0-9]+$/.test(String(start))) throw Error('Worker birth identity did not match.');
@@ -105,6 +124,11 @@ export function reserveOwnedFixture({registryPath,journalPath,requestId,snapshot
         const {pid:modelPid,port,birthTicks}=route.identity;
         journal.append({state:'owned',identity,modelInstance:{pid:modelPid,port,birthTicks}});
         storeOnce(journalPath+'.owned',journal.checkpoint());
+      },
+      recordInterruption({operatorStop,cleanup}) {
+        if(typeof operatorStop!=='boolean' || !['verified','unknown'].includes(cleanup))throw Error('Invalid interruption evidence.');
+        journal.append({state:'interrupted',operatorStop,cleanup,modelOutcome:'unknown',finishedAt:Date.now()});
+        if(operatorStop && cleanup==='verified')storeOnce(journalPath+'.stopped',journal.checkpoint());
       },
       publish(checked,signal,patch) {
         signal.throwIfAborted();
@@ -116,7 +140,7 @@ export function reserveOwnedFixture({registryPath,journalPath,requestId,snapshot
         const result={checked,patch};
         storeOnce(journalPath+'.result',result);
         signal.throwIfAborted();
-        journal.append({state:'result-prepared',artifactDigest:digest(result),patchSha256:checked.patchSha256});
+        journal.append({state:'result-prepared',artifactDigest:digest(result),patchSha256:checked.patchSha256,finishedAt:Date.now()});
         signal.throwIfAborted();
         // The database commit is the point at which readers may retrieve the prepared artifact.
         return registry.recordHostCompletion({...owner,hostEvidence:{authority:'host',cleanup:'verified',inference:'settled',resultHash:checked.patchSha256}});

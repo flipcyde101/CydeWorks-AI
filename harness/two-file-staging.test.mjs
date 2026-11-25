@@ -36,8 +36,9 @@ test('enabled staging rechecks the current session on download and keeps every m
     preview=await terminalWorkspace(t,{startImmediately:false,configure:async folder=>{
       await cp(new URL('./staging-web/',import.meta.url),join(folder,'staging-web'),{recursive:true});
       await writeFile(join(folder,'two-file-staging.mjs'),`
-        export function createTwoFileStaging(){return {
-          status:()=>({phase:'completed'}),act:action=>({action}),download:()=>'checked synthetic patch',close(){}
+        export function createTwoFileStaging(){let decision=null;return {
+          status:()=>({phase:'completed',decision}),act:action=>({action}),
+          review:body=>({decision:decision=body.decision}),download:()=>'checked synthetic patch',close(){}
         }}`);
     }});
   } finally {if(previous===undefined)delete process.env.BFE_STAGING_RUNNER;else process.env.BFE_STAGING_RUNNER=previous;}
@@ -51,9 +52,13 @@ test('enabled staging rechecks the current session on download and keeps every m
   assert.equal((await request(path+'/other',{})).status,404);
   assert.equal((await request(path+'/start')).status,405);
   assert.equal((await request(path+'/stop',{}, {originHeader:'http://example.invalid'})).status,403);
-  assert.deepEqual(await (await request(path)).json(),{phase:'completed'});
+  assert.deepEqual(await (await request(path)).json(),{phase:'completed',decision:null});
   assert.deepEqual(await (await request(path+'/start',{})).json(),{action:'start'});
   assert.deepEqual(await (await request(path+'/stop',{})).json(),{action:'stop'});
+  assert.equal((await request(download,{})).status,409);
+  await request(path+'/review',{decision:'rejected'});
+  assert.equal((await request(download,{})).status,409);
+  await request(path+'/review',{decision:'accepted'});
   const allowed=await request(download,{});
   assert.equal(allowed.status,200);assert.equal(allowed.headers.get('content-type'),'application/octet-stream');
   assert.match(allowed.headers.get('content-disposition'),/measurement-limits\.patch/);
@@ -72,7 +77,7 @@ test('the staging page fetches initial state and conceals every protected field 
   const result={requestId:'browser-123',approval:'reviewed',phase:'completed',baseRevision:'base',modelSha256:'model',
     route:'synthetic',request:'scope',files:[],passedCases:12,patch:'synthetic reviewed bytes',patchSha256:'digest'};
   await runInNewContext('(async()=>{'+page+'\n})()',{
-    document:{getElementById:element,addEventListener(){}},setInterval(){},
+    document:{getElementById:element,addEventListener(){}},setInterval(){},AbortSignal,
     fetch:async (path,options)=>{
       calls.push([path,options.method??'GET']);
       return {status:200,ok:true,json:async()=>path.endsWith('/lock')?{locked:true}:result};
@@ -81,6 +86,7 @@ test('the staging page fetches initial state and conceals every protected field 
   assert.deepEqual(calls,[['/api/staging/two-file','GET']]);
   assert.equal(element('task').hidden,false);assert.equal(element('result').hidden,false);
   assert.equal(element('lock-now').hidden,false);assert.equal(element('patch').textContent,result.patch);
+  assert.equal(element('accept').hidden,false);assert.equal(element('save').hidden,true);
   element('consent').checked=true;
   await element('lock-now').onclick();
   assert.deepEqual(calls.at(-1),['/api/session/lock','POST']);
@@ -88,4 +94,32 @@ test('the staging page fetches initial state and conceals every protected field 
   for(const id of ['task','result','stop','lock-now'])assert.equal(element(id).hidden,true,id);
   for(const id of ['scope','route','phase','activity','timing','checks','patch'])assert.equal(element(id).textContent,'',id);
   assert.equal(element('consent').checked,false);assert.equal(element('run').disabled,true);
+});
+
+test('staging conceals immediately even if Lock confirmation gets lost', async () => {
+  const source = await readFile(new URL('./staging-web/page.js', import.meta.url), 'utf8');
+  const nodes = new Map();
+  const element = id => {
+    if (!nodes.has(id)) nodes.set(id, {hidden: false, checked: false, disabled: false, textContent: ''});
+    return nodes.get(id);
+  };
+  let lost;
+  const response = new Promise((_, reject) => { lost = reject; });
+  const result = {requestId: 'one', approval: 'scope', phase: 'completed', baseRevision: 'base',
+    modelSha256: 'model', route: 'synthetic', request: 'scope', files: [], passedCases: 12,
+    patch: 'private sample', patchSha256: 'digest'};
+  await runInNewContext('(async()=>{' + source + '\n})()', {
+    document: {getElementById: element, addEventListener() {}}, setInterval() {}, AbortSignal,
+    fetch(path) {
+      if (path === '/api/session/lock') return response;
+      return Promise.resolve({status: 200, ok: true, json: async () => result});
+    },
+  });
+  const closing = element('lock-now').onclick();
+  const concealedBeforeReply = element('task').hidden;
+  lost(Error('Synthetic disconnect'));
+  await closing;
+  assert.equal(concealedBeforeReply, true);
+  assert.equal(element('patch').textContent, '');
+  assert.match(element('message').textContent, /could not confirm/);
 });

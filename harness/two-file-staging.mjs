@@ -6,6 +6,7 @@ import {ownedModelRoute} from '../research/isolated-runner-20261118/owned-model-
 import {createOpenCodeStopWslAdapter,LOCAL_QWEN_PROFILE} from '../research/isolated-runner-20261118/opencode-stop-wsl.mjs';
 import {checkOwnedProposal} from '../research/isolated-runner-20261118/owned-proposal-check.mjs';
 import {createFixtureBase} from '../research/isolated-runner-20261118/verified-patch.mjs';
+import {qualifiedTaskId} from './qualified-work.mjs';
 import {openClaimRegistry} from '../research/isolated-runner-20261118/durable-request-claims.mjs';
 import {inspectOwnedFixture,reserveOwnedFixture} from '../research/isolated-runner-20261118/owned-fixture-claim.mjs';
 
@@ -14,6 +15,13 @@ const pins=Object.freeze({
   serverSha256:'740af7a7897cc7848cc9d8ee58e91889c10341f364c437f9b62bf4e254b4e7ac',
   workerSha256:'9ca0b9953d49997601655e54f846a3efa464f237e47c6f1b04716d0f2e64c4c2',
 });
+const runnerSourcePaths=Object.freeze([
+  'durable-request-claims.mjs','expected-session.mjs','host-evidence-authenticator.mjs',
+  'opencode-stop-guest.py','opencode-stop-wsl.mjs','owned-fixture-claim.mjs',
+  'owned-model-connection.mjs','owned-proposal-check.mjs','owned-qwen.mjs','pilot.mjs',
+  'protected-fixture-verifier.py','runner-lifecycle.mjs','verified-patch.mjs','fixtures/limits.py','fixtures/measurement.py',
+].map(name=>'../research/isolated-runner-20261118/'+name));
+
 const reject=(status,message)=>{throw Object.assign(Error(message),{status});};
 const digest=text=>createHash('sha256').update(text).digest('hex');
 
@@ -54,21 +62,35 @@ export function createTwoFileStaging(env=process.env) {
     writeFileSync(revisionFile,baseRevision,{flag:'wx',flush:true});
   }
   const requestId='browser-'+runKey;
+  const taskId=qualifiedTaskId(requestId),decisionFile=prefix+'.review.json';
   const input={registryPath,journalPath,requestId,snapshot,route,baseRevision};
   const approval=digest(JSON.stringify([requestId,snapshot.promptDigest,baseRevision,identity,LOCAL_QWEN_PROFILE]));
-  const details={requestId,approval,baseRevision,request:snapshot.request,
+  const details={taskId,requestId,approval,baseRevision,request:snapshot.request,
     files:Object.entries(snapshot.original).map(([name,source])=>({name,source,sha256:snapshot.fileDigests[name]})),
     route:'OpenCode 1.18.34 / local Qwen3-4B Q4_K_M',modelSha256:pins.modelSha256};
-  let active=null,last=null;
+  let active=null;
+  function changePhase(job,phase) {
+    job.phase=phase;
+    job.phaseChangedAt=Date.now();
+  }
   function status() {
-    if(active) return {...details,phase:active.phase,generation:active.generation,startedAt:active.startedAt};
+    if(active) return {...details,phase:active.phase,generation:active.generation,startedAt:active.startedAt,
+      phaseChangedAt:active.phaseChangedAt,observedAt:Date.now()};
     const existing=inspectOwnedFixture(input);
     if(existing?.outcome==='completed') {
       const {checked,patch}=existing.result;
+      const review=readReview(checked.patchSha256);
       return {...details,phase:'completed',generation:null,patch,patchSha256:checked.patchSha256,
-        passedCases:checked.verification.passedCases,baseUnchanged:checked.baseUnchanged};
+        ...(review?.unavailable?{reviewUnavailable:true,reason:'The saved review needs recovery.'}:{}),
+        passedCases:checked.verification.passedCases,baseUnchanged:checked.baseUnchanged,
+        startedAt:existing.startedAt,terminal:existing.terminal,decision:review?.decision??null,reviewedAt:review?.reviewedAt??null};
     }
-    if(existing) return {...details,phase:last?.phase??'held',generation:null,reason:last?.reason??'Recover the existing attempt before any new work.'};
+    if(existing) {
+      const stopped=existing.outcome==='stopped';
+      return {...details,phase:stopped?'stopped':'held',generation:null,startedAt:existing.startedAt,
+        terminal:existing.terminal,reason:stopped?'Worker cleanup verified. The interrupted model outcome is unknown.':
+          'Recover the existing attempt before any new work.'};
+    }
     return {...details,phase:'ready',generation:null};
   }
   async function execute(job,reservation) {
@@ -82,11 +104,11 @@ export function createTwoFileStaging(env=process.env) {
       }});
       signal.throwIfAborted();
       const claim={...reservation.journal,beginModelIntent(value){
-        reservation.journal.beginModelIntent(value);job.phase='inference';
+        reservation.journal.beginModelIntent(value);changePhase(job,'inference');
       }};
       const proposal=await requestLocalProposal({host,identity:worker,route:ownedModelRoute(identity,{signal}),scope:snapshot,signal,claim});
       signal.throwIfAborted();
-      job.phase='checking';
+      changePhase(job,'checking');
       cleanup=await host.stopAndVerify(worker);
       if(cleanup.cleanup!=='verified' || proposal.receipt.state!=='settled' || proposal.receipt.dispatched!==1)
         throw Error('Worker cleanup or inference settlement is incomplete.');
@@ -98,10 +120,9 @@ export function createTwoFileStaging(env=process.env) {
       if(worker && !cleanup) {
         try{cleanup=await host.stopAndVerify(worker);}catch{}
       }
-      const stopped=job.control.signal.aborted && cleanup?.cleanup==='verified';
-      last={phase:stopped?'stopped':'held',reason:stopped?'Worker cleanup verified. The interrupted model outcome is unknown.':
-        'The checked result is unavailable. This attempt is held and cannot run again.'};
-      try{reservation.journal.append({state:'interrupted',cleanup:cleanup?.cleanup==='verified'?'verified':'unknown',modelOutcome:'unknown'});}catch{}
+      try {
+        reservation.recordInterruption({operatorStop:job.operatorStop,cleanup:cleanup?.cleanup==='verified'?'verified':'unknown'});
+      } catch { /* Without durable evidence the attempt stays held. */ }
     } finally {
       job.control.abort();
       try{reservation.close();}finally{active=null;}
@@ -110,24 +131,59 @@ export function createTwoFileStaging(env=process.env) {
   function act(action,body) {
     validateTwoFileAction(action,body,{requestId,approval,generation:active?.generation});
     if(action==='stop') {
-      active.phase='stopping';active.control.abort();
+      if (!active.control.signal.aborted) {
+        active.operatorStop=true;
+        changePhase(active,'stopping');
+        active.control.abort();
+      }
       return status();
     }
     if(active) return status();
     const reservation=reserveOwnedFixture(input);
     if(reservation.existing) return status();
-    const job={control:new AbortController(),generation:reservation.nonce,phase:'starting',startedAt:Date.now()};
-    active=job;last=null;
-    void execute(job,reservation).catch(()=>{last={phase:'held',reason:'Recovery required.'};});
+    const job={control:new AbortController(),generation:reservation.nonce,phase:'starting',startedAt:reservation.startedAt,
+      phaseChangedAt:reservation.startedAt,operatorStop:false};
+    active=job;
+    void execute(job,reservation).catch(()=>{});
     return status();
   }
+  function readReview(patchSha256) {
+    try {
+      const recorded=JSON.parse(readFileSync(decisionFile,'utf8'));
+      if(recorded?.requestId!==requestId || recorded.patchSha256!==patchSha256 ||
+          !['accepted','rejected'].includes(recorded.decision) || !Number.isSafeInteger(recorded.reviewedAt))
+        return {unavailable:true};
+      return recorded;
+    } catch(error) {
+      if(error.code==='ENOENT')return null;
+      return {unavailable:true};
+    }
+  }
+
+  function review(body) {
+    if(!body || Array.isArray(body) || typeof body!=='object' ||
+        Object.keys(body).sort().join(',')!=='decision,patchSha256,requestId' ||
+        !['accepted','rejected'].includes(body.decision))reject(400,'Review this checked patch before deciding.');
+    const result=status();
+    if(result.phase!=='completed' || body.requestId!==requestId || body.patchSha256!==result.patchSha256)
+      reject(409,'The checked proposal changed. Review the current result.');
+    if(result.reviewUnavailable)reject(409,'Recover the saved review before making a new decision.');
+    if(result.decision && result.decision!==body.decision)reject(409,'The checked proposal already has a decision.');
+    if(!result.decision) {
+      const record={requestId,patchSha256:result.patchSha256,decision:body.decision,reviewedAt:Date.now()};
+      writeFileSync(decisionFile,JSON.stringify(record),{flag:'wx',mode:0o600,flush:true});
+    }
+    return status();
+  }
+
   function download(body) {
     if(!body || typeof body!=='object' || Array.isArray(body) ||
         Object.keys(body).sort().join(',')!=='patchSha256,requestId') reject(400,'Request the checked patch for this task.');
     if(body.requestId!==requestId) reject(409,'Reload the current task before downloading.');
     const result=status();
-    if(result.phase!=='completed' || result.patchSha256!==body.patchSha256) reject(409,'The checked patch is unavailable or has changed.');
+    if(result.phase!=='completed' || result.patchSha256!==body.patchSha256 || result.decision!=='accepted')
+      reject(409,'Accept this checked patch before downloading.');
     return result.patch;
   }
-  return {status,act,download,close:()=>active?.control.abort()};
+  return {taskId,status,act,review,download,runtimeSourcePaths:runnerSourcePaths,isActive:()=>!!active,close:()=>active?.control.abort()};
 }

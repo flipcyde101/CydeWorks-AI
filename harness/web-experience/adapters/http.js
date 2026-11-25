@@ -20,7 +20,7 @@ const DIGEST = /^[a-f0-9]{64}$/;
 const ADAPTER_LABEL = {opencode: 'OpenCode', ollama: 'Direct', fixture: 'None'};
 const BACKEND_LABEL = {llamacpp: 'llama.cpp', ollama: 'Ollama', fixture: 'Workspace fixture'};
 const NOT_RECORDED = 'Not recorded by the workspace';
-export const RECEIPT_READ_LIMIT = 100;
+export const RECEIPT_READ_LIMIT = 20;
 
 const statusError = (status, message) => Object.assign(new Error(message), {status});
 const unknownOutcome = (message, cause) => Object.assign(new Error(message), {cause});
@@ -183,8 +183,8 @@ export function createHttpAdapter({base = '', fetchImpl = globalThis.fetch?.bind
     if (!readable || data === null || typeof data !== 'object') throw unknownOutcome('The workspace response could not be read. The outcome is unknown.');
     return data;
   }
-  const get = path => call('GET', path);
-  const post = (path, body) => call('POST', path, body);
+  const get = path => call('GET', path, undefined, {signal:AbortSignal.timeout(8000)});
+  const post = (path, body) => call('POST', path, body, {signal:AbortSignal.timeout(12000)});
   // Resolves only with a value that passes check(value) === null.
   const checked = (promise, check) => promise.then(value => {
     const problem = check(value);
@@ -200,7 +200,7 @@ export function createHttpAdapter({base = '', fetchImpl = globalThis.fetch?.bind
   async function listRows() {
     const [list, attention] = await Promise.all([get('/api/tasks'), get('/api/attention')]);
     const needs = new Map((attention.tasks ?? []).map(item => [item.id, item]));
-    return (list.tasks ?? []).map(task => ({id: task.id, title: task.title, kind: task.kind, status: task.status,
+    return (list.tasks ?? []).map(task => ({id: task.id, title: task.title, kind: task.kind, status: task.status, workflow: task.workflow,
       updated: null, attempts: null, attention: needs.get(task.id) ?? null}));
   }
   async function inventory(taskId) {
@@ -211,15 +211,8 @@ export function createHttpAdapter({base = '', fetchImpl = globalThis.fetch?.bind
       revisionKind: hosted.revisionKind ?? null, executionAuthorized: false, routes, diagnostics: hosted.diagnostics ?? null,
       suggestion: preselect(routes, task)};
   }
-  async function allTasks() {
-    const rows = (await get('/api/tasks')).tasks ?? [];
-    const settled = await settleUnlessDenied(rows.slice(0, 100).map(row => get(taskPath(row.id))));
-    // A 401 has already rejected. A task removed between the list and its read is skipped; any other
-    // failure is reported.
-    const failure = settled.find(result => result.status === 'rejected' && result.reason?.status !== 404);
-    if (failure) throw failure.reason;
-    return settled.filter(result => result.status === 'fulfilled').map(result => result.value);
-  }
+  const pagePath=(path,previous)=>path+'?limit='+RECEIPT_READ_LIMIT+
+    (previous?.nextCursor?'&after='+encodeURIComponent(previous.nextCursor):'');
 
   const api = {
     // No session endpoint. A read decides: 200 means unlocked, 401 means locked.
@@ -233,12 +226,19 @@ export function createHttpAdapter({base = '', fetchImpl = globalThis.fetch?.bind
       return post('/api/session', {key});
     },
     lock: () => post('/api/session/lock', {}),
+    activity: () => post('/api/session/activity',{}),
 
     listTasks: async () => ({tasks: await listRows()}),
     getTask: async id => taskRead(id, get(taskPath(id))),
     // The host requires a title. A neutral default is sent when none is given; request text is
     // never copied into the title because titles appear in standard exports.
-    createTask: async data => annotateTask(await checked(post('/api/tasks', withTitle(data)), value => taskViewProblem(value?.id, value) ?? (UUID.test(value.id) ? null : 'the new task has no valid ID'))),
+    createTask: async data => annotateTask(await checked(post('/api/tasks', {...withTitle(data), ...(data.requestId?{requestId:data.requestId}:{})}),
+      value => taskViewProblem(value?.id, value) ?? (UUID.test(value.id) ? null : 'the new task has no valid ID'))),
+    lookupDraftCreation: requestId => {
+      if (!UUID.test(requestId)) throw statusError(400, 'Use a valid draft request identity.');
+      return checked(get('/api/draft-creates/' + requestId), value => UUID.test(value.taskId) ? null : 'missing draft ID');
+    },
+    closeDraftCreation: id => post('/api/draft-creates/'+encodeURIComponent(id)+'/close',{}),
     updateScope: async (id, data) => taskRead(id, post(taskPath(id) + '/scope', withTitle(data))),
 
     listRoutes: taskId => inventory(taskId),
@@ -256,6 +256,10 @@ export function createHttpAdapter({base = '', fetchImpl = globalThis.fetch?.bind
     },
     cancel: (id, data) => post(taskPath(id) + '/cancel', {version: data.version}),
     terminal: (id, data) => post(taskPath(id) + '/terminal', data),
+    qualifiedAction: (action, body) => {
+      if (!['start','stop','review'].includes(action)) throw statusError(400, 'Use the controls for the fixed task.');
+      return post('/api/staging/two-file/' + action, body);
+    },
 
     revise: async (id, data) => taskRead(id, post(taskPath(id) + '/revise', data)),
     review: async (id, data) => taskRead(id, post(taskPath(id) + '/review', data)),
@@ -291,63 +295,58 @@ export function createHttpAdapter({base = '', fetchImpl = globalThis.fetch?.bind
     },
 
     readiness: async taskId => {
-      const id = taskId ?? (await get('/api/tasks')).tasks?.[0]?.id;
+      const id = taskId ?? (await get('/api/tasks')).tasks?.find(task=>task.workflow!=='qualified-two-file')?.id;
       return id ? get(taskPath(id) + '/readiness') : null;
     },
     receipt: id => get(taskPath(id) + '/receipt'),
-    // No workspace-wide receipt list exists: one receipt read per task, summarized and compared on
-    // this page by the pinned Run Inspector copy.
-    // Coverage is explicit: a 401 from any read rejects the whole call so the page locks; any other
-    // failed read is listed in `unavailable` with its status, and tasks past the read limit are listed
-    // in `omitted`. Valid receipts are still returned. A task without a receipt here has unknown
-    // usage, never zero. (The host caps a workspace at 100 tasks, so `omitted` is empty in practice.)
-    async receipts() {
-      const rows = (await get('/api/tasks')).tasks ?? [];
-      const read = rows.slice(0, RECEIPT_READ_LIMIT);
-      // The first 401 rejects at once; other failures become per-task outcomes below.
-      const settled = await settleUnlessDenied([
-        ...read.map(row => get(taskPath(row.id) + '/receipt')),
-        call('GET', '/api/receipts/analytics', undefined, {signal: AbortSignal.timeout(5000)}),
+    archiveTask: (id,version) => post(taskPath(id)+'/archive',{version,confirm:true}),
+    restoreTask: (id,version) => taskRead(id,post(taskPath(id)+'/restore',{version,confirm:true})),
+    archiveList: (previous=null) => get(pagePath('/api/archive',previous)),
+    async receipts(previous=null) {
+      const [page,aggregate] = await settleUnlessDenied([
+        get(pagePath('/api/receipts',previous)),
+        call('GET','/api/receipts/analytics',undefined,{signal:AbortSignal.timeout(5000)}),
       ]);
-      const aggregate = settled.pop();
-      const analytics = aggregate.status === 'fulfilled' && aggregate.value?.summary?.format === 'cydeworks.receipt-analytics-summary'
-        ? aggregate.value : null;
-      const receipts = [], unavailable = [];
-      settled.forEach((result, index) => {
-        const row = read[index];
-        if (result.status === 'rejected' || !isRecord(result.value) || typeof result.value.available !== 'boolean') {
-          const status = result.status === 'rejected' && typeof result.reason?.status === 'number' ? result.reason.status : null;
-          unavailable.push({taskId: row.id, title: row.title, status, reason: status === 404 ? 'removed' : status === null ? 'no-response' : 'refused'});
-          return;
+      if(page.status==='rejected')throw page.reason;
+      const {receipts:received,nextCursor,total}=page.value;
+      if(!Array.isArray(received) || !Number.isSafeInteger(total))throw unknownOutcome('The receipt index was incomplete.');
+      const analytics=aggregate.status==='fulfilled' && aggregate.value?.summary?.format==='cydeworks.receipt-analytics-summary'
+        ? aggregate.value : previous?.analytics??null;
+      const receipts=[...(previous?.receipts??[])], unavailable=[...(previous?.unavailable??[])],rows=[...(previous?.rows??[])];
+      for(const row of received) {
+        rows.push({id:row.id,title:row.title,status:row.status});
+        const envelope=row.envelope;
+        if(!isRecord(envelope) || typeof envelope.available!=='boolean') {
+          unavailable.push({taskId:row.id,title:row.title,status:null,reason:'no-response'});
+          continue;
         }
-        const envelope = result.value;
-        let summary = null;
-        try { summary = envelope.available ? summarizeRun(envelope.run) : null; } catch { summary = null; }
-        receipts.push({taskId: row.id, title: row.title, key: row.id, envelope, summary});
-      });
-      const omitted = rows.slice(RECEIPT_READ_LIMIT).map(row => ({taskId: row.id, title: row.title}));
-      const coverage = {listed: rows.length, read: receipts.length, unavailable: unavailable.length, omitted: omitted.length, limit: RECEIPT_READ_LIMIT};
+        let summary=null;
+        try { summary=envelope.available?summarizeRun(envelope.run):null; } catch { /* Show the receipt without its index summary. */ }
+        receipts.push({taskId:row.id,title:row.title,key:row.id,envelope,summary});
+      }
+      const coverage={listed:total,read:receipts.length,unavailable:unavailable.length,omitted:Math.max(0,total-rows.length),limit:RECEIPT_READ_LIMIT};
       const byKey = new Map(receipts.map(item => [item.key, item]));
-      return {receipts, analytics, unavailable, omitted, partial: unavailable.length > 0 || omitted.length > 0, coverage, comparisons: [], compare(baselineKey, candidateKey) {
+      return {rows,receipts,analytics,unavailable,nextCursor,omitted:[],partial:unavailable.length>0||!!nextCursor,coverage,comparisons:[],compare(baselineKey,candidateKey) {
         const a = byKey.get(baselineKey), b = byKey.get(candidateKey);
         if (!a?.envelope.available || !b?.envelope.available) return null;
         try { return compareRuns(a.envelope.run, b.envelope.run); }
         catch { return {comparable: false, reasons: [{code: 'INSPECTOR_ERROR', message: 'The Run Inspector could not compare these receipts.'}]}; }
       }};
     },
-    async audit() {
-      const [tasks, removals] = await Promise.all([allTasks(), get('/api/removal-audit')]);
-      const approvals = tasks.flatMap(task => hostApprovals(task).map(item => ({...item, taskId: task.id, taskTitle: task.title})))
-        .sort((a, b) => String(b.at).localeCompare(String(a.at)));
-      const decisions = tasks.flatMap(task => (task.events ?? []).filter(event => /^(review\.|proposal\.operator_edited|task\.copied)/.test(event.event))
-        .map(event => ({at: event.at, event: event.event, taskId: task.id, taskTitle: task.title}))).sort((a, b) => String(b.at).localeCompare(String(a.at)));
-      return {approvals, decisions, removals: removals.records ?? [], recordedBy: 'host'};
+    async audit(previous=null) {
+      const {tasks,removals,nextCursor,total}=await get(pagePath('/api/audit',previous));
+      const byLatest=(a,b)=>String(b.at??'').localeCompare(String(a.at??''));
+      const approvals=[...(previous?.approvals??[]),...tasks.flatMap(task=>hostApprovals(task)
+        .map(item=>({...item,taskId:task.id,taskTitle:task.title})))].sort(byLatest);
+      const decisions=[...(previous?.decisions??[]),...tasks.flatMap(task=>task.events
+        .map(event=>({at:event.at,event:event.event,taskId:task.id,taskTitle:task.title})))].sort(byLatest);
+      return {approvals,decisions,removals,nextCursor,total,read:(previous?.read??0)+tasks.length,recordedBy:'host'};
     },
     async diagnostics() {
-      const hosted = await get('/api/models');
-      const messages = hosted.diagnostics?.messages ?? [];
-      return {synthetic: false, checks: messages.map(message => ({id: message.code, label: message.code.replaceAll('_', ' '), state: 'warn', value: message.text,
-        help: 'Reported by GET /api/models. Other environment checks have no endpoint.'}))};
+      const [hosted,build]=await Promise.all([get('/api/models'),get('/api/build')]);
+      const messages=hosted.diagnostics?.messages??[];
+      return {synthetic:false,build,checks:messages.map(message=>({id:message.code,label:message.code.replaceAll('_',' '),
+        state:'warn',value:message.text,help:'Reported by the local route inspection.'}))};
     },
 
     // Reviewed contributor interfaces (CONTRIBUTOR-INTEGRATION.md). Processing only: nothing is

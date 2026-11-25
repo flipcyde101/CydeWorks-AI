@@ -21,6 +21,7 @@ import {renderDeveloper} from './views/developer.js';
 
 const $ = id => document.getElementById(id);
 const PROFILE_KEY = 'cydeworks-candidate-profile';
+const PENDING_DRAFT_KEY = 'cydeworks-pending-draft';
 const pendingRunKey = taskId => 'cydeworks-candidate-pending-run:' + taskId;
 const storage = (() => { try { return globalThis.sessionStorage; } catch { return null; } })();
 const profile = (() => { try { return storage?.getItem(PROFILE_KEY) === 'first-use' ? 'first-use' : 'returning'; } catch { return 'returning'; } })();
@@ -29,6 +30,8 @@ mode.adapter = readAdapterMode();
 // synthetic in-page workspace. Views behave the same on both; only labels differ.
 const {adapter, demo} = mode.adapter === 'http' ? {adapter: createHttpAdapter(), demo: null} : await createDemoAdapter({profile});
 
+const lockChannel=!mode.synthetic && typeof BroadcastChannel==='function'?new BroadcastChannel('cydeworks-workspace-lock-v1'):null;
+let actionRevision=0;
 const state = {
   session: {unlocked: false, firstUse: mode.synthetic && profile === 'first-use'}, unlockError: null, lockNotice: null,
   path: [], tasks: [], task: null, routes: null, routeKey: null,
@@ -36,6 +39,7 @@ const state = {
   approve: false, approval: null, approvalNotice: null, announcedNotice: null,
   pendingRun: null, anotherAttempt: null,
   connection: 'connected', failures: 0, retryAt: 0, needsReconcile: false,
+  taskReadError: null, pendingNavigation: false, sourceRead: null, pendingDraft: mode.synthetic ? null : readPendingDraft(),
   lease: null, detached: false, filter: 'all', query: '', busy: false, notice: null,
   compose: {kind: 'brief', title: '', request: '', source: '', filename: '', expected: '', editing: null, error: null, rev: 0},
   cache: {}, now: Date.now(), tick: 0, pendingFocus: null,
@@ -83,17 +87,21 @@ async function refreshList() {
   if (state.sessionEpoch === epoch) state.tasks = list.tasks;
 }
 
-async function openTask(id) {
-  const epoch = state.sessionEpoch;
-  releaseView();
-  const [task, inventory] = await Promise.all([adapter.getTask(id), adapter.listRoutes(id)]);
-  if (state.sessionEpoch !== epoch) throw staleError();
+async function openTask(id, current) {
+  const task = await ctx.adapter.getTask(id);
+  if (!current()) return;
+  const inventory = task.qualified ? null : await ctx.adapter.listRoutes(id);
+  if (!current()) return;
   state.task = task; state.lease = null; state.detached = false; state.needsReconcile = false; state.anotherAttempt = null;
   rememberTask(storage, id);
   // Session storage first; if it is unavailable, keep the in-memory identity for this task.
   state.pendingRun = restorePendingRun(id) ?? (state.pendingRun?.taskId === id ? {...state.pendingRun, uncertain: true} : null);
-  applyRoutes(inventory, {initial: true});
-  await refreshList();
+  if (inventory) applyRoutes(inventory, {initial: true});
+  render();
+  focusMain();
+  void ctx.adapter.listTasks().then(list => {
+    if (current()) { state.tasks = list.tasks; render(); }
+  }).catch(() => {});
 }
 
 function connected() {
@@ -140,9 +148,11 @@ function concealSession({explicit}) {
   state.lease = null; state.approve = false; state.approval = null; state.approvalNotice = null;
   state.task = null; state.tasks = []; state.routes = null; state.routeKey = null; state.cache = {};
   state.notice = null; state.anotherAttempt = null; state.detached = false; state.needsReconcile = false;
+  state.sourceRead = null; state.taskReadError = null; state.pendingNavigation = false;
   state.compose = {kind: state.compose?.kind ?? 'brief', title: '', request: '', source: '', filename: '', expected: '', editing: null, error: null, rev: (state.compose?.rev ?? 0) + 1};
   state.busy = false; state.busyToken = null;
   closeAllDialogs();
+  $('live').textContent='';
   announce('The workspace is locked. Unlock to continue.', true);
 }
 
@@ -170,13 +180,15 @@ async function loop() {
   state.now = Date.now(); state.tick++;
   // Reads that finish after a Lock or session end change nothing (see lockUi).
   const epoch = state.sessionEpoch, current = () => state.sessionEpoch === epoch;
+  const view = state.path, taskId = state.task?.id, revision=actionRevision;
+  const stillViewing = () => current() && revision===actionRevision && view === state.path && !state.busy && state.task?.id === taskId;
   if (state.session.unlocked && !state.busy && Date.now() >= state.retryAt) {
     try {
       const running = state.task?.status === 'running';
       if (state.task && (running || state.tick % 3 === 0 || state.connection !== 'connected')) {
-        const latest = await adapter.getTask(state.task.id);
+        const latest = await adapter.getTask(taskId);
         const previous = state.task;
-        if (current() && !state.busy && latest.id === previous?.id && latest.version >= previous.version) {
+        if (stillViewing() && latest.id === previous?.id && latest.version >= previous.version) {
           state.task = latest;
           // An approval belongs to one task version. Any newer version, from this view or another,
           // clears it. The newer values are never carried into the old approval.
@@ -187,20 +199,25 @@ async function loop() {
           }
           if (previous.status !== latest.status) { announce(statusAnnouncement(latest)); await refreshList(); }
         }
-        if (current() && state.lease && running) {
+        if (stillViewing() && state.lease && running) {
+          const lease = state.lease;
           if (!ownsControl()) { state.lease = null; setNotice('warn', 'Terminal control ended. Another view took over or the lease expired. You are observing read-only.'); }
-          else await adapter.terminal(state.task.id, {command: 'heartbeat', ...state.lease}).catch(() => { if (current()) state.lease = null; });
+          else await adapter.terminal(taskId, {command: 'heartbeat', ...lease}).catch(() => {
+            if (stillViewing() && state.lease === lease) state.lease = null;
+          });
         }
       }
       if (current() && (state.tick % 3 === 0 || state.connection !== 'connected')) {
         await refreshList();
-        if (current() && state.task && !['running', 'review'].includes(state.task.status)) {
-          const inventory = await adapter.listRoutes(state.task.id);
-          if (current()) applyRoutes(inventory);
+        if (stillViewing() && state.task && !state.task.qualified && !['running', 'review'].includes(state.task.status)) {
+          const inventory = await adapter.listRoutes(taskId);
+          if (stillViewing()) applyRoutes(inventory);
         }
       }
       if (current()) connected();
-    } catch (error) { if (current()) readFailed(error); }
+    } catch (error) {
+      if (current() && (error.status === 401 || view === state.path)) readFailed(error);
+    }
   }
   render();
   setTimeout(loop, 1000);
@@ -233,6 +250,7 @@ function restorePendingRun(taskId) {
 async function act(fn) {
   if (state.busy) return;
   const epoch = state.sessionEpoch, token = {};
+  actionRevision++;
   state.busy = true; state.busyToken = token; state.notice = null;
   render();
   try { await fn(epoch); }
@@ -244,7 +262,13 @@ async function act(fn) {
     else if (kind === 'unknown') { state.needsReconcile = !!state.task; state.connection = state.task ? 'checking' : state.connection; setNotice('danger', message); }
     else setNotice('warn', message);
   } finally {
-    if (state.busyToken === token) { state.busy = false; state.busyToken = null; state.retryAt = 0; }
+    if (state.busyToken === token) {
+      state.busy = false; state.busyToken = null; state.retryAt = 0;
+      if (state.pendingNavigation) {
+        state.pendingNavigation = false;
+        onRoute();
+      }
+    }
     render();
   }
 }
@@ -252,6 +276,25 @@ async function act(fn) {
 function staleError() { return Object.assign(new Error('The workspace was locked while this was in progress. Nothing from it was kept.'), {stale: true}); }
 // Passes a value through only if the session generation is still the one the action started in.
 function fresh(epoch, value) { if (epoch !== state.sessionEpoch) throw staleError(); return value; }
+
+function readPendingDraft() {
+  try {
+    const record=JSON.parse(storage?.getItem(PENDING_DRAFT_KEY)??'null');
+    return /^[a-f0-9-]{36}$/.test(record?.id??'') && /^[a-f0-9]{64}$/.test(record.fingerprint) ? record : null;
+  } catch { return null; }
+}
+function rememberDraft(record) {
+  state.pendingDraft=record;
+  try {
+    if(record)storage?.setItem(PENDING_DRAFT_KEY,JSON.stringify(record));
+    else storage?.removeItem(PENDING_DRAFT_KEY);
+  } catch { /* This tab can still reconcile in memory. */ }
+}
+async function draftFingerprint(fields) {
+  const bytes=new TextEncoder().encode(JSON.stringify([fields.kind,fields.title,fields.request,fields.source,fields.filename,fields.expected]));
+  const digest=new Uint8Array(await crypto.subtle.digest('SHA-256',bytes));
+  return [...digest].map(byte=>byte.toString(16).padStart(2,'0')).join('');
+}
 
 function releaseView() {
   if (state.task && state.lease) void adapter.terminal(state.task.id, {command: 'detach', ...state.lease}).catch(() => {});
@@ -308,7 +351,8 @@ const actions = {
     if (!mode.synthetic) {
       if (!file) { state.unlockError = 'Choose the workspace access file first.'; return; }
       if (file.size > 1024) { state.unlockError = 'That file is too large to be a workspace access key. Nothing was sent.'; return; }
-      try { key = (await file.text()).trim(); } catch { state.unlockError = 'The access file could not be read. Nothing was sent.'; return; }
+      try { key = (await file.text()).trim(); } catch { fresh(epoch); state.unlockError = 'The access file could not be read. Nothing was sent.'; return; }
+      fresh(epoch);
     }
     try { fresh(epoch, await adapter.unlock(key)); }
     catch (error) {
@@ -321,7 +365,7 @@ const actions = {
     const session = fresh(epoch, await adapter.session());
     state.lockNotice = null; state.session = session;
     state.connection = 'connected'; state.failures = 0; state.lease = null;
-    await refreshList();
+    fresh(epoch,await refreshList());
     announce('Workspace unlocked.' + (state.lockedTaskId ? ' The task you had open reopens read-only.' : ''));
     state.lockedTaskId = null;
   }).then(() => { if (state.session.unlocked) onRoute(); }),
@@ -332,18 +376,19 @@ const actions = {
   lock() {
     concealSession({explicit: true});
     const epoch = state.sessionEpoch;
-    state.lockNotice = 'This view is locked. Waiting for the workspace to confirm that every view is locked.';
+    state.lockNotice = 'This view is locked. Waiting for the host to revoke the shared session.';
     navigate('#/work');
     render();
     return Promise.resolve().then(() => adapter.lock({}))
-      .then(() => 'locked', error => classifyError(error).kind === 'locked' ? 'already' : 'unconfirmed')
+      .then(() => { lockChannel?.postMessage('locked'); return 'locked'; }, error => classifyError(error).kind === 'locked' ? 'already' : 'unconfirmed')
       .then(outcome => {
         // A later unlock or Lock owns the screen now.
         if (state.sessionEpoch !== epoch || state.session.unlocked) return;
         state.lockNotice = outcome === 'unconfirmed'
           ? 'The lock response was lost, so this view locked itself. Whether other views were locked is not confirmed. Unlock with the access file; nothing was sent again.'
           : outcome === 'already' ? 'The workspace session had already ended. This view is locked.'
-          : 'Workspace locked in every view. Approved work keeps running, and terminal control was released. Unlock with the access file.';
+          : mode.synthetic ? 'The synthetic workspace is locked.' :
+            'The shared session ended and released terminal control. Approved work keeps running. Other views conceal content as they receive Lock. Unlock with the access file.';
         render();
       });
   },
@@ -359,51 +404,123 @@ const actions = {
       ' matched the workspace. Downloading applies nothing and does not make the content safe to run.');
   }),
   reconnect: () => { state.retryAt = 0; },
+  retryTask: () => onRoute(),
   setFilter(filter) { state.filter = filter; render(); },
   setQuery(query) { state.query = query; render(); },
-  compose(patch) { Object.assign(state.compose, patch); if ('kind' in patch || 'error' in patch) render(); },
-  // Parity with harness/web: load the source from a small text file, read in this tab only. A read
-  // that settles after a Lock or session end (fresh, the session generation guard) is dropped
-  // whether it succeeded or failed: no source, file name, error, focus or announcement from the
-  // earlier session reaches the new one.
-  async loadSourceFile(file) {
-    if (!file) return;
-    const epoch = state.sessionEpoch;
-    let loaded;
-    try { loaded = fresh(epoch, await readSourceFile(file)); }
-    catch (error) {
-      if (error?.stale || epoch !== state.sessionEpoch) return;
-      state.compose.error = error.message; announce(error.message, true); render();
-      return;
-    }
-    const patch = {source: loaded.source, error: null, rev: state.compose.rev + 1};
-    if (state.compose.kind === 'change' && loaded.filename) patch.filename = loaded.filename;
+  compose(patch) {
+    const replacesSource = state.sourceRead && ['source', 'filename', 'kind'].some(key => key in patch);
+    if (replacesSource) state.sourceRead = null;
     Object.assign(state.compose, patch);
-    state.pendingFocus = '#compose-source';
-    announce('Loaded ' + loaded.source.length.toLocaleString('en-US') + ' characters from the file. Nothing has been sent.');
+    if (replacesSource || 'kind' in patch || 'error' in patch) render();
+  },
+  // A later selection, manual source edit, navigation, Discard or Lock cancels the continuation.
+  async loadSourceFile(file) {
+    if (!file || state.busy) return;
+    const request = {};
+    state.sourceRead = request;
     render();
+    try {
+      const loaded = await readSourceFile(file);
+      if (state.sourceRead !== request) return;
+      const patch = {source: loaded.source, error: null, rev: state.compose.rev + 1};
+      if (state.compose.kind === 'change' && loaded.filename) patch.filename = loaded.filename;
+      Object.assign(state.compose, patch);
+      state.pendingFocus = '#compose-source';
+      announce('Loaded ' + loaded.source.length.toLocaleString('en-US') + ' characters from the file.');
+    } catch (error) {
+      if (state.sourceRead !== request) return;
+      state.compose.error = error.message;
+      announce(error.message, true);
+    } finally {
+      if (state.sourceRead === request) {
+        state.sourceRead = null;
+        render();
+      }
+    }
   },
   discardCompose() {
+    state.sourceRead = null;
     state.compose = {kind: 'brief', title: '', request: '', source: '', filename: '', expected: '', editing: null, error: null, rev: state.compose.rev + 1};
     render();
   },
   editScope() {
+    state.sourceRead = null;
     const task = state.task;
     state.compose = {kind: task.kind, title: task.title, request: task.request, source: task.source, filename: task.filename ?? '', expected: task.expected ?? '',
       editing: {id: task.id, version: task.version}, error: null, rev: state.compose.rev + 1};
     navigate('#/new');
   },
   submitScope: () => act(async epoch => {
+    if (state.sourceRead) return;
     const {editing, error, rev, ...fields} = state.compose;
+    const previous=state.pendingDraft;
+    let requestId;
     try {
-      const saved = fresh(epoch, editing ? await adapter.updateScope(editing.id, {...fields, version: editing.version}) : await adapter.createTask(fields));
+      if(!mode.synthetic && !editing) {
+        const fingerprint=fresh(epoch,await draftFingerprint(fields));
+        if(previous && previous.fingerprint!==fingerprint) {
+          setNotice('warn','Check the earlier draft save before sending different text.');
+          return;
+        }
+        requestId=previous?.id??crypto.randomUUID();
+        rememberDraft({id:requestId,fingerprint});
+      }
+      const saved=fresh(epoch,editing ? await adapter.updateScope(editing.id,{...fields,version:editing.version}) :
+        await adapter.createTask({...fields,...(requestId?{requestId}:{})}));
+      if(requestId)rememberDraft(null);
       actions.discardCompose();
-      navigate('#/task/' + saved.id);
-      setNotice('info', 'Draft saved. Nothing runs until you approve a route.');
-    } catch (failure) {
-      if (failure.status === 400 && !failure.stale && epoch === state.sessionEpoch) { state.compose.error = failure.message; announce(failure.message, true); return; }
+      navigate('#/task/'+saved.id);
+      setNotice('info','Draft saved. Nothing runs until you approve a route.');
+    } catch(failure) {
+      if(failure.stale || epoch!==state.sessionEpoch)throw failure;
+      if(requestId && Number.isInteger(failure.status) && failure.status<500 && !previous)rememberDraft(null);
+      if(failure.status===400) { state.compose.error=failure.message;announce(failure.message,true);return; }
       throw failure;
     }
+  }),
+  checkDraftCreation: () => act(async epoch => {
+    const record=state.pendingDraft;
+    if(!record)return;
+    try {
+      const result=fresh(epoch,await adapter.lookupDraftCreation(record.id));
+      rememberDraft(null);
+      actions.discardCompose();
+      navigate('#/task/'+result.taskId);
+      setNotice('info','The workspace already saved this draft.');
+    } catch(error) {
+      if(error.status===404 && epoch===state.sessionEpoch) {
+        setNotice('warn','The workspace has no matching draft yet. You can save the same text again using the original request.');
+        return;
+      }
+      if(error.status===410 && epoch===state.sessionEpoch)rememberDraft(null);
+      throw error;
+    }
+  }),
+  closeDraftCreation: () => act(async epoch => {
+    const record=state.pendingDraft;
+    if(!record)return;
+    fresh(epoch,await adapter.closeDraftCreation(record.id));
+    rememberDraft(null);
+    setNotice('info','The earlier draft request closed. You can save new text.');
+  }),
+  archiveTask: (id,version) => act(async epoch => {
+    fresh(epoch,await adapter.archiveTask(id,version));
+    state.task=null;
+    navigate('#/work');
+    fresh(epoch,await refreshList());
+    setNotice('info','Task archived. You can restore it from Data and access.');
+  }),
+  restoreTask: (id,version) => act(async epoch => {
+    const task=fresh(epoch,await adapter.restoreTask(id,version));
+    fresh(epoch,await refreshList());
+    navigate('#/task/'+task.id);
+    setNotice('info','Task restored with its original identity and history.');
+  }),
+  moreArchive: () => act(async epoch => {
+    const data=state.cache.data,previous=data?.archive;
+    if(!previous?.nextCursor)return;
+    const page=fresh(epoch,await adapter.archiveList(previous));
+    state.cache.data={...data,archive:{tasks:[...previous.tasks,...page.tasks],nextCursor:page.nextCursor}};
   }),
   selectRoute(key) { state.routeKey = key; clearApproval(); render(); },
   setApprove(value) {
@@ -467,6 +584,20 @@ const actions = {
       ? 'The workspace already had this submission as attempt ' + pending.attemptNumber + '. No new attempt was started.'
       : 'Submission recorded as attempt ' + pending.attemptNumber + '.');
     await refreshList();
+  }),
+  qualifiedAction: (target, action, body) => act(async epoch => {
+    if (state.task?.id !== target) return;
+    fresh(epoch, await adapter.qualifiedAction(action, body));
+    state.task = fresh(epoch, await adapter.getTask(target));
+    await refreshList();
+  }),
+  downloadQualified: () => act(async epoch => {
+    const task = state.task;
+    if (!task?.qualified || task.status !== 'accepted') return;
+    const file = fresh(epoch, await adapter.downloadArtifact(task.id, {version: task.version,
+      attemptId: task.attempts.at(-1).id, artifactHash: task.qualified.patchSha256, format:'patch'}));
+    actions.download(file.filename, file.bytes);
+    setNotice('info', 'Saved the verified patch. The original repository is unchanged.');
   }),
   cancelRequest: () => act(async epoch => { fresh(epoch, await adapter.cancel(state.task.id, {version: state.task.version})); setNotice('info', 'Stop requested. Waiting for the request to end.'); }),
   // target: the attempt, generation and lease observed when the action was chosen. Take and Stop
@@ -538,22 +669,47 @@ const ctx = {state, adapter: observedAdapter(adapter), demo, actions, ownsContro
 
 const PAGES = {connections: renderConnections, usage: renderUsage, data: renderData, agents: renderAgents, developer: renderDeveloper};
 // The host's readiness diagnostic is per task: the open task, else the most recent one.
-const LOADERS = {connections: () => Promise.all([adapter.readiness(state.task?.id), adapter.listRoutes()]).then(([readiness, routes]) => ({readiness, routes})),
-  usage: () => adapter.receipts(), data: () => adapter.audit(), developer: () => adapter.diagnostics()};
+const LOADERS = {connections: () => {
+    const task=state.task;
+    return Promise.all([adapter.readiness(task?.qualified?undefined:task?.id), adapter.listRoutes()])
+      .then(([readiness, routes]) => ({readiness, routes, fixedTask:!!task?.qualified, diagnosticForOpenTask:!!task&&!task.qualified}));
+  },
+  usage: () => adapter.receipts(),
+  data: () => Promise.all([adapter.audit(),adapter.archiveList?.()]).then(([audit,archive])=>({...audit,archive})),
+  developer: () => adapter.diagnostics()};
 
 function onRoute() {
-  const path = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean);
-  state.path = path.length ? path : ['work'];
-  const [page, id] = state.path;
+  const segments = location.hash.replace(/^#\/?/, '').split('/').filter(Boolean);
+  const path = segments.length ? segments : ['work'];
+  state.sourceRead = null;
+  state.path = path;
+  const [page, id] = path;
   if (!state.session.unlocked) { render(); return; }
+  if (state.busy) {
+    state.pendingNavigation = true;
+    render();
+    return;
+  }
+  state.taskReadError = null;
   if (page === 'task' && id && state.task?.id !== id) {
-    void act(async epoch => {
-      try { await openTask(id); }
-      catch (error) {
-        if (error.status === 404 && epoch === state.sessionEpoch) { state.task = null; navigate('#/work'); setNotice('warn', 'That task is no longer in the workspace.'); }
-        else throw error;
+    const epoch = state.sessionEpoch;
+    const current = () => epoch === state.sessionEpoch && state.path === path;
+    releaseView();
+    state.task = null;
+    state.routes = null;
+    clearApproval();
+    render();
+    void openTask(id, current).catch(error => {
+      if (!current()) return;
+      if (error.status === 404) {
+        navigate('#/work');
+        setNotice('warn', 'That task is no longer in the workspace.');
+      } else {
+        state.taskReadError = 'The task could not be opened. Check the connection and try again.';
+        announce(state.taskReadError, true);
+        render();
       }
-    }).then(focusMain);
+    });
     return;
   }
   if (page !== 'task' && page !== 'new' && state.task && page !== 'work') { releaseView(); }
@@ -606,9 +762,27 @@ else {
   document.querySelector('.demo-tag').textContent = 'Local workspace';
   document.querySelector('.demo-text').textContent = 'Review the route and scope before you approve work.';
 }
+let lastActivityReport=0;
+function reportActivity(event) {
+  if(!event.isTrusted || event.repeat || !state.session.unlocked || !ctx.adapter.activity ||
+      Date.now()-lastActivityReport<15000)return;
+  lastActivityReport=Date.now();
+  void ctx.adapter.activity().catch(()=>{});
+}
+window.addEventListener('pointerdown',reportActivity,{passive:true});
+window.addEventListener('keydown',reportActivity);
 window.addEventListener('hashchange', onRoute);
 window.addEventListener('pagehide', releaseView);
-state.session = await adapter.session().catch(() => state.session);
+if(lockChannel)lockChannel.onmessage=event=>{
+  if(event.data==='locked' && (state.session.unlocked || state.busy || state.sessionEpoch===0)) {
+    lockUi();
+    state.lockNotice='The shared workspace session ended. Unlock with the access file.';
+    render();
+  }
+};
+const initialEpoch=state.sessionEpoch;
+const initialSession=await adapter.session().catch(()=>state.session);
+if(initialEpoch===state.sessionEpoch)state.session=initialSession;
 // Parity with harness/web remember(): opening the workspace root in this tab reopens the last task,
 // read-only, once unlocked. Only its ID was kept. A removed task falls back to the list with a notice.
 // The demo rebuilds its synthetic tasks on every load, so there is nothing to resume there.

@@ -5,8 +5,9 @@ import {mode} from '../core/mode.js';
 // Lock explains its scope first: it affects every view, and approved work keeps running.
 function confirmLock(actions, opener) {
   confirmDialog({title: 'Lock the workspace?', opener, confirmLabel: 'Lock every view',
-    lines: ['Every open view of this workspace locks, not only this one. Each needs the access file to unlock.',
-      'Approved work keeps running while locked. Lock is not Stop: use Stop on a running task to end it.',
+    lines: [mode.synthetic?'This view returns to the synthetic workspace entry screen.':
+      'Every view of this workspace locks. Use the workspace access file to open it again.',
+      'Approved work keeps running while locked. Use Stop on the running task to end it.',
       'Terminal control is released. After unlocking, views reopen read-only and you take control again yourself.',
       'Locking does not erase what was already shown, copied or downloaded.'],
     onConfirm: () => actions.lock()});

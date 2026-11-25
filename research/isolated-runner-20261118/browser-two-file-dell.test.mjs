@@ -92,6 +92,10 @@ test('a fresh approved browser task produces and replays the checked two-file pa
       assert.equal(sha(completed.patch),completed.patchSha256);
       assert.deepEqual(scope.files.map(f=>f.name),['limits.py','measurement.py']);
       for(const f of scope.files)assert.equal(sha(await readFile(join(prefix+'-base',f.name))),f.sha256);
+      assert.equal((await post('download',{requestId:scope.requestId,patchSha256:completed.patchSha256})).status(),409);
+      assert.equal(await page.locator('#save').isVisible(),false);
+      await page.getByRole('button',{name:'Accept checked patch'}).click();
+      await page.locator('#save').waitFor({state:'visible'});
       const other=await browser.newPage();
       await other.goto(preview.origin+'/two-file');
       await other.locator('#lock-now').waitFor({state:'visible'});
@@ -107,10 +111,8 @@ test('a fresh approved browser task produces and replays the checked two-file pa
       try {
         await other.getByRole('button',{name:'Lock workspace'}).click();
         await other.locator('#key').waitFor({state:'visible'});
-        assert.equal(await page.locator('#result').isVisible(),true);
-        const denied=page.waitForResponse(r=>r.url()===url()+'/download');
-        await page.getByRole('button',{name:'Download patch'}).click();
-        assert.equal((await denied).status(),401);
+        await other.waitForFunction(()=>document.querySelector('#message').textContent.startsWith('Workspace locked.'));
+        assert.equal((await post('download',{requestId:scope.requestId,patchSha256:completed.patchSha256})).status(),401);
         await page.locator('#key').waitFor({state:'visible'});
         assert.equal(await page.locator('#result').isVisible(),false);
         assert.equal(await page.locator('#patch').textContent(),'');assert.equal(deniedSaves,0);
@@ -134,7 +136,7 @@ test('a fresh approved browser task produces and replays the checked two-file pa
       await openPage();
       assert.equal((await post('start',approval)).status(),200);
       const replay=await status();assert.equal(replay.phase,'completed');
-      assert.equal(replay.patch,completed.patch);
+      assert.equal(replay.patch,completed.patch);assert.equal(replay.decision,'accepted');
       const rows=(await readFile(prefix+'.jsonl','utf8')).trim().split('\n').map(line=>JSON.parse(line));
       const count=state=>rows.filter(row=>row.state===state).length;
       assert.equal(count('launching'),1);assert.equal(count('model-intent'),1);

@@ -12,7 +12,7 @@ const form = $('create');
 const field = name => form.elements.namedItem(name);
 let task, models=[], selection=0, busy=false, editing, lease, detached=false, listRevision=0, listTimer;
 let connection='connected', needsReconcile=false;
-let actionRevision=0;
+let actionRevision=0,sessionEpoch=0,locallyLocked=false,lockPending=false;
 const resumeKey='bfe-last-task';
 const remember=id=>{try { if (id) sessionStorage.setItem(resumeKey,id); else sessionStorage.removeItem(resumeKey); } catch { /* Storage may be disabled. */ }};
 const remembered=()=>{try { return sessionStorage.getItem(resumeKey); } catch { return null; }};
@@ -29,22 +29,37 @@ function definition(container, pairs) {
   for (const [label,value] of pairs) container.append(element('dt',label),element('dd',value ?? 'Unavailable'));
 }
 function note(message='') { $('notice').textContent=message; }
+function currentSession(epoch) {
+  if(epoch!==sessionEpoch)throw Object.assign(Error('The workspace session changed.'),{stale:true});
+}
+function requireResponseSession(response,epoch,path) {
+  currentSession(epoch);
+  if(response.status===401 && path!=='/api/session' && !locallyLocked) {
+    concealLegacy();
+    currentSession(epoch);
+  }
+}
 async function api(path,body) {
+  const epoch=sessionEpoch;
   const response=await fetch(path,body===undefined ? {signal:AbortSignal.timeout(8000)} : {
     method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),
     signal:AbortSignal.timeout(8000),
   });
+  requireResponseSession(response,epoch,path);
   const data=await response.json();
+  currentSession(epoch);
   if (!response.ok) throw Object.assign(Error(data.error),{status:response.status});
   return data;
 }
 async function act(fn) {
   if (busy) return;
   busy=true;
+  const epoch=sessionEpoch;
   actionRevision++;
   $('new-task').disabled=true;
   note();
   try { await fn(); } catch (error) {
+    if(error.stale || epoch!==sessionEpoch)return;
     note(error.message);
     if (task && error.status===401) {
       lease=undefined;
@@ -58,7 +73,9 @@ async function act(fn) {
       note(error.status===409 ? error.message+' Checking current saved state.'
         : 'The last action could not be confirmed. Checking saved state. No action will be sent again automatically.');
     }
-  } finally { busy=false; $('new-task').disabled=false; }
+  } finally {
+    if(epoch===sessionEpoch){busy=false;$('new-task').disabled=false;}
+  }
 }
 const path = () => '/api/tasks/'+task.id;
 const seconds = ms => ms == null ? null : (ms/1000).toFixed(2)+' s';
@@ -478,10 +495,12 @@ $('edit').onclick=()=>{
   field('source').focus();
 };
 $('file').onchange=()=>act(async()=>{
+  const epoch=sessionEpoch;
   const file=$('file').files[0];
   if (!file) return;
   if (file.size>20000) throw Error('This preview accepts a small text file, up to 5,000 characters.');
   const source=await file.text();
+  currentSession(epoch);
   if (source.length>5000 || source.includes('\0')) throw Error('Choose a text file of at most 5,000 characters.');
   field('source').value=source;
   field('filename').value=file.name;
@@ -529,8 +548,24 @@ bindProposalEditor({openButton:$('edit-proposal'),dialog:$('proposal-dialog'),fo
     if(task?.id===id && result.version>=task.version) {task=result;render();note('Edited proposal saved for review.');}
     void refreshList().catch(()=>note('Edited proposal saved, but the task list could not be refreshed.'));
   }});
-$('download').onclick=()=>download(task.kind==='change'?'proposed-'+task.filename:'brief.md',task.attempts.at(-1).artifact.content);
-$('download-patch').onclick=()=>download('proposal.patch',task.attempts.at(-1).artifact.patch);
+async function downloadAccepted(format) {
+  if(!task || task.status!=='accepted')return;
+  const saved=task,attempt=saved.attempts.at(-1),epoch=sessionEpoch;
+  const query=new URLSearchParams({version:String(saved.version),attemptId:attempt.id,artifactHash:attempt.artifact.sha256,format});
+  const target='/api/tasks/'+saved.id+'/artifact?'+query;
+  const response=await fetch(target,{cache:'no-store',signal:AbortSignal.timeout(8000)});
+  requireResponseSession(response,epoch,target);
+  if(!response.ok)throw Object.assign(Error('Refresh the task before downloading its accepted result.'),{status:response.status});
+  const bytes=new Uint8Array(await response.arrayBuffer());
+  const digest=[...new Uint8Array(await crypto.subtle.digest('SHA-256',bytes))].map(byte=>byte.toString(16).padStart(2,'0')).join('');
+  currentSession(epoch);
+  if(digest!==response.headers.get('x-artifact-sha256'))throw Error('The downloaded bytes did not match the recorded hash.');
+  if(task?.id!==saved.id || task.version!==saved.version)return;
+  const filename=/filename="([^"]+)"/.exec(response.headers.get('content-disposition')??'')?.[1]??'proposal.txt';
+  download(filename,bytes);
+}
+$('download').onclick=()=>act(()=>downloadAccepted('content'));
+$('download-patch').onclick=()=>act(()=>downloadAccepted('patch'));
 bindDraftCopyDialog({openButton:$('copy-task'),dialog:$('copy-dialog'),target:$('copy-target'),status:$('copy-status'),
   copyButton:$('copy-submit'),checkButton:$('copy-check'),retryButton:$('copy-retry'),closeButton:$('copy-close'),current:()=>task,
   submit:(id,body)=>api('/api/tasks/'+id+'/copy-draft',body),
@@ -558,10 +593,56 @@ bindRemovalDialog({openButton:$('remove-task'),dialog:$('removal-dialog'),target
     note('Task record removed. OpenCode files, backups and provider copies were not removed.');
     void refreshList().catch(()=>note('Task record removed, but the task list could not be refreshed.'));
   }});
+function concealLegacy({explicit=false}={}) {
+  sessionEpoch++;actionRevision++;selection++;listRevision++;
+  locallyLocked=true;busy=false;
+  observer.stop();clearTimeout(listTimer);
+  task=undefined;editing=undefined;lease=undefined;models=[];detached=false;
+  needsReconcile=false;connection='locked';
+  if(explicit)remember(null);
+  for(const dialog of document.querySelectorAll('dialog[open]'))dialog.close();
+  form.reset();
+  for(const name of ['title','request','source','filename','expected'])field(name).value='';
+  field('kind').onchange();
+  for(const id of ['notice','tasks','attention','task-title','status','scope-meta','source','before','artifact','summary',
+    'checks','patch','events','usage','progress','terminal-log','original-proposal-content','raw-proposal-content',
+    'export-preview','copy-target','removal-target','removal-preview'])$(id)?.replaceChildren();
+  $('approve').checked=false;
+  $('proposal-content').value='';
+  $('workspace').hidden=true;$('detail').hidden=true;$('compose').hidden=false;
+  $('unlock').hidden=false;$('lock-workspace').hidden=true;$('new-task').disabled=false;
+  $('access-status').textContent='Workspace locked. Choose its access file to continue.';
+}
+const lockChannel=typeof BroadcastChannel==='function'?new BroadcastChannel('cydeworks-workspace-lock-v1'):null;
+if(lockChannel)lockChannel.onmessage=event=>{
+  if(event.data==='locked' && (!locallyLocked || ($('access-file').disabled && !lockPending)))concealLegacy();
+};
+$('lock-workspace').onclick=async()=>{
+  concealLegacy({explicit:true});
+  const epoch=sessionEpoch;
+  lockPending=true;
+  $('access-file').disabled=true;
+  $('access-status').textContent='This view is locked. Waiting for the workspace to confirm Lock.';
+  try {
+    await api('/api/session/lock',{});
+    lockChannel?.postMessage('locked');
+    $('access-status').textContent='Workspace locked. Approved work can continue.';
+  } catch(error) {
+    if(epoch===sessionEpoch)$('access-status').textContent=error.status===401?'The workspace session had already ended.':
+      'This view is locked. The server could not confirm that other views locked.';
+  } finally {
+    lockPending=false;$('access-file').disabled=false;
+    if(epoch===sessionEpoch)$('access-file').focus();
+  }
+};
+
 async function enter() {
+  const epoch=sessionEpoch;
   await refreshList();
+  currentSession(epoch);
+  locallyLocked=false;connection='connected';
   $('unlock').hidden=true;
-  $('workspace').hidden=false;
+  $('workspace').hidden=false;$('lock-workspace').hidden=false;
   watchList();
   const id=task?.id??remembered();
   if (id) {
@@ -571,12 +652,25 @@ async function enter() {
 }
 $('access-file').onchange=async()=>{
   const input=$('access-file'), file=input.files[0];
-  if (!file) return;
+  if (!file || lockPending) return;
+  const epoch=sessionEpoch;
+  input.disabled=true;
   try {
     if (file.size>256) throw Error('Choose the workspace access file.');
-    await api('/api/session',{key:(await file.text()).trim()});
+    const key=(await file.text()).trim();
+    currentSession(epoch);
+    await api('/api/session',{key});
+    locallyLocked=false;
     await enter();
-  } catch(error) { $('access-status').textContent=error.message; }
-  finally { input.value=''; }
+  } catch(error) { if(epoch===sessionEpoch)$('access-status').textContent=error.message; }
+  finally { input.value=''; if(!lockPending)input.disabled=false; }
 };
+let lastActivityReport=0;
+function reportActivity(event) {
+  if(!event.isTrusted || event.repeat || locallyLocked || $('workspace').hidden || Date.now()-lastActivityReport<15000)return;
+  lastActivityReport=Date.now();
+  void api('/api/session/activity',{}).catch(()=>{});
+}
+window.addEventListener('pointerdown',reportActivity,{passive:true});
+window.addEventListener('keydown',reportActivity);
 void enter().catch(()=>{});

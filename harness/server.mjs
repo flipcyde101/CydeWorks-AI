@@ -1,6 +1,6 @@
 import http from 'node:http';
 import {createHash, randomUUID, randomBytes, timingSafeEqual} from 'node:crypto';
-import {readFile, mkdir, writeFile} from 'node:fs/promises';
+import {readFile, readdir, mkdir, writeFile} from 'node:fs/promises';
 import {freemem} from 'node:os';
 import {DatabaseSync} from 'node:sqlite';
 import {fileURLToPath} from 'node:url';
@@ -10,8 +10,9 @@ import {unifiedPatch} from './patch.mjs';
 import {opencode} from './opencode.mjs';
 import {retryHold,recordInterruption,recordOutcomeUncertainty,recordObservedUsage} from './recovery.mjs';
 import {acquireWorkspaceLock} from './workspace-lock.mjs';
-import {exportTask} from './export.mjs';
+import {exportTask,taskAuditMetadata} from './export.mjs';
 import {exportReceipt} from './receipt-export.mjs';
+import {RECEIPT_EXPORT_VERSION} from './receipt-contract.mjs';
 import {attentionFor} from './attention.mjs';
 import {assessRoute,matchesModelIdentity} from './route.mjs';
 import {createOwnerLease} from './owner-lease.mjs';
@@ -37,6 +38,16 @@ const {mode:uiMode,assets}=await loadBrowserAssets(root,process.env.BFE_UI);
 let host = '127.0.0.1:' + port;
 let origin = 'http://' + host;
 const database = process.env.BFE_TEST_MEMORY === '1' ? ':memory:' : resolve(root,'.state','workspace.sqlite');
+const demo=process.env.BFE_DEMO==='1';
+if(demo && (database!==':memory:' || uiMode!=='experience' || process.env.BFE_STAGING_RUNNER==='qualified-qwen-two-file'))
+  throw Error('The fixture needs the isolated demo launch.');
+if(demo) {
+  const entry=assets.get('/');
+  entry.data=Buffer.from(entry.data.toString('utf8')
+    .replace('name="cydeworks-adapter" content="http"','name="cydeworks-adapter" content="demo"')
+    .replace('>Local workspace</span>','>Synthetic demonstration</span>')
+    .replace('Review the route and scope before you approve work.','This fixture runs in the browser using sample data.'));
+}
 if (database !== ':memory:') await mkdir(dirname(database), {recursive:true});
 const workspaceLock=acquireWorkspaceLock(database);
 process.once('exit',()=>workspaceLock.close());
@@ -50,14 +61,43 @@ if (database !== ':memory:') {
 if (!/^[a-f0-9]{64}$/.test(key ?? '')) throw Error('The workspace access key is invalid.');
 const twoFile=process.env.BFE_STAGING_RUNNER==='qualified-qwen-two-file'
   ? (await import('./two-file-staging.mjs')).createTwoFileStaging() : null;
+const projectFixedTask=twoFile?.taskId && uiMode==='experience'?(await import('./qualified-work.mjs')).projectQualifiedWork:null;
+const fixedTask=()=>projectFixedTask?projectFixedTask(twoFile.status()):null;
 if(twoFile) {
   for(const [route,file,type] of [['/two-file','index.html','text/html'],['/two-file.js','page.js','text/javascript'],['/two-file.css','style.css','text/css']])
     assets.set(route,{data:await readFile(resolve(root,'staging-web',file)),type});
   const entry=assets.get('/');
-  const link='<nav aria-label="Staging workspace"><a href="/two-file">Open the two-file coding task</a></nav>';
-  entry.data=Buffer.from(entry.data.toString('utf8').replace(/<body(?:\s[^>]*)?>/i,opening=>opening+link));
+  if(!projectFixedTask) {
+    const link='<nav aria-label="Staging workspace"><a href="/two-file">Open the two-file coding task</a></nav>';
+    entry.data=Buffer.from(entry.data.toString('utf8').replace(/<body(?:\s[^>]*)?>/i,opening=>opening+link));
+  }
 }
-let session=randomBytes(32).toString('hex');
+const digestAssets=collection=>createHash('sha256').update(JSON.stringify(collection)).digest('hex');
+const uiSha256=digestAssets([...assets].map(([path,asset])=>[path,createHash('sha256').update(asset.data).digest('hex')])
+  .sort(([left],[right])=>left.localeCompare(right,'en')));
+const runtimeFiles=(await readdir(root,{withFileTypes:true}))
+  .filter(entry=>entry.isFile() && entry.name.endsWith('.mjs') && !entry.name.endsWith('.test.mjs'))
+  .map(entry=>entry.name).sort();
+const runtimeSources=[...runtimeFiles,...(twoFile?.runtimeSourcePaths??[])];
+const runtimeHashes=await Promise.all(runtimeSources.map(async name=>[name,createHash('sha256').update(await readFile(resolve(root,name))).digest('hex')]));
+const buildInfo={uiMode,profile:demo?'fixture':twoFile?'qualified-staging':'workspace',serverRevision,
+  uiSha256,receiptExportVersion:RECEIPT_EXPORT_VERSION,buildSha256:digestAssets([runtimeHashes,uiSha256])};
+const testIdle=database===':memory:'?Number(process.env.BFE_TEST_SESSION_IDLE_MS):NaN;
+const configuredIdle=Number(process.env.BFE_SESSION_IDLE_SECONDS);
+const idleMs=Number.isInteger(testIdle)&&testIdle>=500&&testIdle<=10000?testIdle:
+  Number.isInteger(configuredIdle)&&configuredIdle>=60&&configuredIdle<=86400?configuredIdle*1000:0;
+let session=randomBytes(32).toString('hex'),lastSessionActivity=Date.now();
+function revokeSession() {
+  session=randomBytes(32).toString('hex');
+  lastSessionActivity=Date.now();
+  active?.control.revoke();
+}
+function expireIdleSession() {
+  if(idleMs) {
+    const elapsed=Date.now()-lastSessionActivity;
+    if(elapsed<0 || elapsed>=idleMs)revokeSession();
+  }
+}
 const removalSecret=randomBytes(32);
 function equal(candidate, expected) {
   return typeof candidate==='string' && /^[a-f0-9]{64}$/.test(candidate) &&
@@ -67,12 +107,21 @@ const db = new DatabaseSync(database);
 db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
   CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, updated TEXT NOT NULL, data TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS task_removal_audit (id INTEGER PRIMARY KEY, reference TEXT NOT NULL, removed_at TEXT NOT NULL, scope TEXT NOT NULL);
-  CREATE TABLE IF NOT EXISTS task_draft_copies (request_id TEXT PRIMARY KEY,source_id TEXT NOT NULL,source_version INTEGER NOT NULL,draft_id TEXT NOT NULL)`);
+  CREATE TABLE IF NOT EXISTS task_draft_copies (request_id TEXT PRIMARY KEY,source_id TEXT NOT NULL,source_version INTEGER NOT NULL,draft_id TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS task_creates (request_id TEXT PRIMARY KEY,scope_hash TEXT NOT NULL,task_id TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS task_archive (id TEXT PRIMARY KEY, archived_at TEXT NOT NULL,data TEXT NOT NULL)`);
 const saveRow = db.prepare('INSERT INTO tasks VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET updated=excluded.updated,data=excluded.data');
 const find = db.prepare('SELECT data FROM tasks WHERE id=?');
 const list = db.prepare('SELECT data FROM tasks ORDER BY updated DESC');
 const workspaceTaskCount = db.prepare('SELECT count(*) AS count FROM tasks');
 const receiptSnapshot = db.prepare('SELECT data FROM tasks ORDER BY updated DESC,id LIMIT 100');
+const indexedTasks=db.prepare('SELECT id,data FROM tasks WHERE id>? ORDER BY id LIMIT ?');
+const archivePage=db.prepare('SELECT id,archived_at,data FROM task_archive WHERE id>? ORDER BY id LIMIT ?');
+const archivedTask=db.prepare('SELECT data FROM task_archive WHERE id=?');
+const saveArchive=db.prepare('INSERT INTO task_archive VALUES (?,?,?)');
+const createdDraft=db.prepare('SELECT task_id,scope_hash FROM task_creates WHERE request_id=?');
+const saveDraftIdentity=db.prepare('INSERT INTO task_creates VALUES (?,?,?)');
+const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const all = () => list.all().map(row => JSON.parse(row.data));
 const now = () => new Date().toISOString();
 const hash = value => createHash('sha256').update(value).digest('hex');
@@ -116,6 +165,84 @@ function scope(data) {
   const expected=data.kind==='change' ? need(data.expected,400,'expected text') : null;
   return {kind:data.kind,title,request,source,filename,expected,sourceHash:hash(source)};
 }
+function pageOptions(searchParams) {
+  const after=searchParams.get('after')??'';
+  const size=searchParams.get('limit')??'20';
+  if([...searchParams.keys()].some(key=>!['limit','after'].includes(key)) ||
+      searchParams.getAll('after').length>1 || searchParams.getAll('limit').length>1 ||
+      (after!=='' && !uuid.test(after)) || !/^(?:[1-9]|1[0-9]|20)$/.test(size))
+    fail(400,'Choose a valid cursor and a page size from 1 to 20.');
+  return {after,limit:Number(size)};
+}
+function indexPage(searchParams) {
+  const {after,limit}=pageOptions(searchParams);
+  const tasks=indexedTasks.all(after,limit+1).map(row=>JSON.parse(row.data));
+  const fixed=fixedTask();
+  if(fixed && fixed.id>after)tasks.push(fixed);
+  tasks.sort((left,right)=>left.id<right.id?-1:left.id>right.id?1:0);
+  return {tasks:tasks.slice(0,limit),nextCursor:tasks.length>limit?tasks[limit-1].id:null,
+    total:workspaceTaskCount.get().count+(fixed?1:0)};
+}
+
+function createDraft(data) {
+  const scoped=scope(data),requestId=data.requestId;
+  if(requestId!==undefined && (typeof requestId!=='string' || !uuid.test(requestId)))
+    fail(400,'Use a valid draft request identity.');
+  const fingerprint=hash(JSON.stringify(scoped));
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const previous=requestId===undefined?null:createdDraft.get(requestId);
+    if(previous) {
+      if(!previous.task_id)fail(410,'This draft request was closed.');
+      if(previous.scope_hash!==fingerprint)fail(409,'This draft request already belongs to a different scope.');
+      const row=find.get(previous.task_id);
+      if(!row)fail(410,'The draft was created and its active record is no longer available.');
+      db.exec('COMMIT');
+      return {status:200,task:JSON.parse(row.data)};
+    }
+    if(workspaceTaskCount.get().count>=100)fail(409,'This workspace has reached its 100-task capacity.');
+    const task={id:randomUUID(),version:0,status:'draft',...scoped,model:null,attempts:[],events:[]};
+    save(task,'task.created');
+    if(requestId!==undefined)saveDraftIdentity.run(requestId,fingerprint,task.id);
+    db.exec('COMMIT');
+    return {status:201,task};
+  } catch(error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+}
+
+function moveArchive(id,action,data) {
+  if(data.confirm!==true || !Number.isSafeInteger(data.version) || data.version<0 ||
+      Object.keys(data).sort().join(',')!=='confirm,version')fail(400,'Confirm the exact task version.');
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const archive=action==='archive';
+    const row=archive?find.get(id):archivedTask.get(id);
+    if(!row)fail(404,archive?'Active task not found.':'Archived task not found.');
+    const task=JSON.parse(row.data);
+    if(task.version!==data.version)fail(409,'The task changed. Review its saved state.');
+    if(archive) {
+      if(active?.taskId===id || ['running','cancelling','review'].includes(task.status) || retryHold(task))
+        fail(409,'Resolve the current attempt before archiving its task.');
+      const at=now();
+      task.events.push({seq:++task.version,at,event:'task.archived'});
+      saveArchive.run(id,at,JSON.stringify(task));
+      db.prepare('DELETE FROM tasks WHERE id=?').run(id);
+    } else {
+      if(find.get(id))fail(409,'An active record already has this task identity.');
+      if(workspaceTaskCount.get().count>=100)fail(409,'Archive another task to make room before restoring this one.');
+      save(task,'task.restored');
+      db.prepare('DELETE FROM task_archive WHERE id=?').run(id);
+    }
+    db.exec('COMMIT');
+    return archive?{taskId:id,version:task.version,archived:true}:view(task);
+  } catch(error) {
+    db.exec('ROLLBACK');
+    throw error;
+  }
+}
+
 function inspect(task, result) {
   const artifact = result.artifact;
   if (!artifact || typeof artifact.summary !== 'string' || typeof artifact.content !== 'string' ||
@@ -227,6 +354,7 @@ async function jsonBody(request) {
 }
 
 const server=http.createServer(async (req,res) => {
+  expireIdleSession();
   const sessionAtArrival=session;
   const send=(status,value) => {
     res.writeHead(status,{'Content-Type':'application/json; charset=utf-8'});
@@ -248,22 +376,28 @@ const server=http.createServer(async (req,res) => {
       }
       return send(200,{status:'ready',serverRevision});
     }
+    if(path==='/api/build' && req.method==='GET')return send(200,buildInfo);
     if (req.method==='GET' && assets.has(path)) {
       const asset=assets.get(path);
       res.writeHead(200,{'Content-Type':asset.type+'; charset=utf-8'});
       return res.end(asset.data);
     }
+    if(demo)fail(404,'The demo uses synthetic tasks in this tab.');
     if (req.method==='POST' && req.headers.origin !== origin) fail(403,'A same-origin approval is required.');
     if (req.method==='POST' && path==='/api/session') {
       const data=await jsonBody(req);
       if (!equal(data.key,key)) fail(401,'Choose this workspace’s access.key file.');
+      expireIdleSession();
       if(sessionAtArrival!==session)fail(409,'The workspace was locked while unlocking. Choose the access file again.');
+      lastSessionActivity=Date.now();
       res.setHeader('Set-Cookie','bfe_session='+session+'; HttpOnly; SameSite=Strict; Path=/api');
       return send(200,{authorized:true});
     }
-    const cookie=req.headers.cookie?.split(';').map(value=>value.trim()).find(value=>value.startsWith('bfe_session='));
+    const sessionCookies=req.headers.cookie?.split(';').map(value=>value.trim()).filter(value=>value.startsWith('bfe_session='))??[];
     const requireSession=()=>{
-      if (!equal(cookie?.slice('bfe_session='.length),session)) fail(401,'Unlock this workspace with its local access.key file.');
+      expireIdleSession();
+      if (sessionCookies.length!==1 || !equal(sessionCookies[0].slice('bfe_session='.length),session))
+        fail(401,'Unlock this workspace with its local access.key file.');
     };
     requireSession();
     const authenticatedBody=async()=>{
@@ -278,26 +412,38 @@ const server=http.createServer(async (req,res) => {
       if(path==='/api/staging/two-file/download') {
         if(req.method!=='POST') fail(405,'Use POST to download the checked patch.');
         const data=await authenticatedBody();
+        if(twoFile.status().decision!=='accepted')fail(409,'Accept this checked patch before downloading.');
         const patch=twoFile.download(data);
         requireSession();
         res.writeHead(200,{'Content-Type':'application/octet-stream','Content-Disposition':'attachment; filename="measurement-limits.patch"'});
         return res.end(patch);
       }
+      if(path==='/api/staging/two-file/review') {
+        if(req.method!=='POST')fail(405,'Use POST to review the checked proposal.');
+        return send(200,twoFile.review(await authenticatedBody()));
+      }
       const action=path==='/api/staging/two-file/start'?'start':path==='/api/staging/two-file/stop'?'stop':null;
       if(!action) fail(404,'Unknown two-file action.');
       if(req.method!=='POST') fail(405,'Use POST for this action.');
-      const result=twoFile.act(action,await authenticatedBody());
+      const data=await authenticatedBody();
+      if(action==='start' && active)fail(409,'Another workspace attempt is still active.');
+      const result=twoFile.act(action,data);
       return send(200,result);
     }
     if(path==='/api/session/lock') {
       if(req.method!=='POST')fail(405,'Use POST to lock the workspace.');
       const data=await authenticatedBody();
       if(Object.keys(data).length)fail(400,'Use an empty object to lock the workspace.');
-      session=randomBytes(32).toString('hex');
-      active?.control.revoke();
+      revokeSession();
       res.setHeader('Set-Cookie','bfe_session=; Max-Age=0; HttpOnly; SameSite=Strict; Path=/api');
       return send(200,{locked:true,scope:'all-workspace-views',terminalControlReleased:true,
         stopsWork:false,requiresAccessFile:true});
+    }
+    if(path==='/api/session/activity' && req.method==='POST') {
+      const data=await authenticatedBody();
+      if(Object.keys(data).length)fail(400,'Use an empty activity record.');
+      lastSessionActivity=Date.now();
+      return send(200,{active:true});
     }
     if(path==='/api/cost-presentation'||path==='/api/handoffs/review') {
       if(req.method!=='POST')fail(405,'Use POST for a bounded review request.');
@@ -340,18 +486,42 @@ const server=http.createServer(async (req,res) => {
         {observedAtMs:inventoryObservedAtMs}),diagnostics});
     }
     if (req.method==='GET' && path==='/api/tasks') {
-      return send(200,{tasks:all().map(({id,title,kind,status}) => ({id,title,kind,status}))});
+      const tasks=all(),fixed=fixedTask();
+      if(fixed)tasks.unshift(fixed);
+      return send(200,{tasks:tasks.map(({id,title,kind,status,workflow}) => ({id,title,kind,status,...(workflow?{workflow}:{})}))});
     }
     if (req.method==='GET' && path==='/api/attention') {
-      return send(200,{tasks:all().map(attentionFor).filter(Boolean)});
+      const tasks=all(),fixed=fixedTask();
+      if(fixed)tasks.unshift(fixed);
+      return send(200,{tasks:tasks.map(attentionFor).filter(Boolean)});
+    }
+    if(req.method==='GET' && path==='/api/archive') {
+      const {after,limit}=pageOptions(url.searchParams);
+      const rows=archivePage.all(after,limit+1);
+      const tasks=rows.slice(0,limit).map(row=>{
+        const {id,title,status,version}=JSON.parse(row.data);
+        return {id,title,status,version,archivedAt:row.archived_at};
+      });
+      return send(200,{tasks,nextCursor:rows.length>limit?tasks.at(-1).id:null});
+    }
+    if(req.method==='GET' && (path==='/api/receipts' || path==='/api/audit')) {
+      const {tasks,nextCursor,total}=indexPage(url.searchParams);
+      if(path==='/api/receipts') return send(200,{total,nextCursor,receipts:tasks.map(task=>({
+        id:task.id,title:task.title,status:task.status,envelope:exportReceipt(task),
+      }))});
+      const removals=db.prepare('SELECT reference,removed_at AS removedAt,scope FROM task_removal_audit ORDER BY id DESC LIMIT 100').all();
+      return send(200,{total,nextCursor,tasks:tasks.map(taskAuditMetadata),removals});
     }
     if(path==='/api/receipts/analytics') {
       if(req.method!=='GET') {
         res.setHeader('Allow','GET');
         fail(405,'Use GET to read workspace receipt analytics.');
       }
-      const workspaceTasks=workspaceTaskCount.get().count;
+      const fixed=fixedTask();
+      const workspaceTasks=workspaceTaskCount.get().count+(fixed?1:0);
       const rows=receiptSnapshot.all();
+      if(fixed)rows.unshift({data:JSON.stringify(fixed)});
+      if(rows.length>100)rows.length=100;
       const envelopes=[];
       let unrunDrafts=0;
       for(const {data} of rows) {
@@ -381,16 +551,47 @@ const server=http.createServer(async (req,res) => {
       if(!find.get(copy.draft_id))fail(410,'The recorded copy was removed.');
       return send(200,{taskId:copy.draft_id});
     }
-    if (req.method==='POST' && path==='/api/tasks') {
-      const data=await authenticatedBody();
-      if (all().length>=100) fail(409,'This workspace has reached its 100-task capacity.');
-      const task={id:randomUUID(),version:0,status:'draft',...scope(data),model:null,attempts:[],events:[]};
-      save(task,'task.created');
-      return send(201,view(task));
+    const closeDraftRequest=/^\/api\/draft-creates\/([a-f0-9-]{36})\/close$/.exec(path);
+    if(req.method==='POST' && closeDraftRequest) {
+      const data=await authenticatedBody(),id=closeDraftRequest[1];
+      if(!uuid.test(id) || Object.keys(data).length)fail(400,'Close a single pending draft request.');
+      const previous=createdDraft.get(id);
+      if(previous?.task_id)fail(409,'The draft was already created. Check the saved draft.');
+      if(!previous)saveDraftIdentity.run(id,'','');
+      return send(200,{closed:true});
     }
-    const match=/^\/api\/tasks\/([a-f0-9-]{36})(?:\/(scope|run|cancel|review|revise|export|receipt|artifact|terminal|removal-preview|remove|copy-draft))?$/.exec(path);
+    const createLookup=/^\/api\/draft-creates\/([a-f0-9-]{36})$/.exec(path);
+    if(req.method==='GET' && createLookup) {
+      const record=createdDraft.get(createLookup[1]);
+      if(!record)fail(404,'No saved draft was found for this request.');
+      if(!record.task_id)fail(410,'This draft request was closed.');
+      if(!find.get(record.task_id))fail(410,'The draft was created and its active record is no longer available.');
+      return send(200,{taskId:record.task_id});
+    }
+    if (req.method==='POST' && path==='/api/tasks') {
+      const created=createDraft(await authenticatedBody());
+      return send(created.status,view(created.task));
+    }
+    const match=/^\/api\/tasks\/([a-f0-9-]{36})(?:\/(scope|run|cancel|review|revise|export|receipt|artifact|terminal|removal-preview|remove|copy-draft|archive|restore))?$/.exec(path);
     if (!match) fail(404,'Route not found.');
     const [,id,action]=match;
+    if(projectFixedTask && id===twoFile.taskId) {
+      const task=fixedTask();
+      if(req.method==='GET' && !action)return send(200,task);
+      if(req.method==='GET' && action==='receipt')return send(200,exportReceipt(task,{timebase:url.searchParams.get('timebase')??undefined}));
+      if(req.method==='GET' && action==='artifact') {
+        const binding=artifactDownloadRequest(url.searchParams),attempt=latest(task);
+        if(task.status!=='accepted' || binding.version!==task.version || binding.attemptId!==attempt.id ||
+            binding.artifactHash!==task.qualified.patchSha256 || binding.format!=='patch')
+          fail(409,'Review the accepted checked patch before downloading.');
+        const patch=twoFile.download({requestId:task.qualified.requestId,patchSha256:binding.artifactHash});
+        res.writeHead(200,{'Content-Type':'application/octet-stream','Content-Disposition':'attachment; filename="measurement-limits.patch"',
+          'x-artifact-sha256':binding.artifactHash});
+        return res.end(patch);
+      }
+      fail(409,'Use the controls for this fixed task in Work.');
+    }
+    if(req.method==='POST' && ['archive','restore'].includes(action))return send(200,moveArchive(id,action,await authenticatedBody()));
     if(action==='artifact') {
       if(req.method!=='GET')fail(405,'Use GET to download an accepted proposal.');
       const row=find.get(id);
@@ -435,7 +636,7 @@ const server=http.createServer(async (req,res) => {
         } else {
           const current=JSON.parse(find.get(id).data);
           if(current.version!==data.version)fail(409,'The task changed. Review the current scope before copying.');
-          if(all().length>=100)fail(409,'This workspace has reached its 100-task capacity.');
+          if(workspaceTaskCount.get().count>=100)fail(409,'This workspace has reached its 100-task capacity.');
           draft={id:randomUUID(),version:0,status:'draft',...scope(copiedDraftScope(current,{active:active?.taskId===id})),
             model:null,attempts:[],events:[]};
           save(draft,'task.copied_as_draft');
@@ -474,7 +675,7 @@ const server=http.createServer(async (req,res) => {
       save(task,'scope.updated');
       return send(200,view(task));
     } else if (action==='run') {
-      if (active) fail(409,'Another attempt is still active.');
+      if (active || twoFile?.isActive?.()) fail(409,'Another attempt is still active.');
       if (['running','cancelling','review'].includes(task.status)) fail(409,'Resolve the current attempt before starting another.');
       const hold=retryHold(task);
       if (hold) fail(409,hold);
@@ -566,7 +767,7 @@ function desktopMessage(message) {
     if(message?.type==='bfe-owner-heartbeat' && ownerLease && !ownerLease.renew()){closeOrphanedWorkspace();return;}
     if(message?.type==='bfe-status-query' && typeof message.id==='string' &&
       /^[a-f0-9-]{36}$/.test(message.id)) {
-      desktopSend({type:'bfe-status-result',id:message.id,active:!!active});
+      desktopSend({type:'bfe-status-result',id:message.id,active:!!active||!!twoFile?.isActive?.()});
     }
 }
 if(utilityParent) {

@@ -1,0 +1,343 @@
+{
+  "version": 1,
+  "startedAt": "2026-11-25T01:56:33.000Z",
+  "updatedAt": "2026-11-25T02:49:09.853Z",
+  "current": "The local Work build is verified in the fixture and synthetic HTTP runs. The pinned Dell test is held at its memory preflight.",
+  "activity": [
+    {
+      "at": "2026-11-25T01:56:33.000Z",
+      "text": "Opened the product readiness branch from 01959ae. The worktree baseline passed 439 tests and skipped one. Four new interaction tests reproduced gaps."
+    },
+    {
+      "at": "2026-11-25T02:11:37.718Z",
+      "text": "The dashboard opened on the Dell. The navigation, source selection and Lock changes passed their 21 focused tests. Real-model requalification is waiting for Dell memory headroom.",
+      "completedChecks": 2
+    },
+    {
+      "at": "2026-11-25T02:31:34.897Z",
+      "text": "The latest focused run passed 22 checks. The browser fixture completed draft, approval, review and Lock. The real Dell runner remains below the memory preflight.",
+      "completedChecks": 9
+    },
+    {
+      "at": "2026-11-25T02:46:26.182Z",
+      "text": "The repository suite returned 549 passes and 14 skips before the last text-stream validation and source-link changes. Independent review cleared the qualified runner corrections."
+    },
+    {
+      "at": "2026-11-25T02:49:09.853Z",
+      "text": "Node 24.19.0 ran 464 workspace tests with zero failures and one skip. The browser fixture verified keyboard citation navigation. The independent reviewer cleared the focused fixes.",
+      "completedChecks": 1
+    }
+  ],
+  "packages": [
+    {
+      "id": "P01",
+      "title": "Working baseline and receipts",
+      "checks": [
+        {
+          "id": "older-receipts",
+          "title": "Existing receipt coverage",
+          "state": "verified",
+          "next": "The dedicated offline suite covers older and current receipt rows.",
+          "evidence": "Node 24 offline baseline, 439 passed and one skipped. The saved Dell staging evidence belongs to fffcf93."
+        },
+        {
+          "id": "dashboard",
+          "title": "Delivery dashboard",
+          "state": "verified",
+          "next": "Use the dashboard as the status record for this branch.",
+          "evidence": "Verified in the Codex browser at http://127.0.0.1:15420/. The read-only feed and API passed three focused tests."
+        },
+        {
+          "id": "build-identity",
+          "title": "Reproducible launch and build identity",
+          "state": "verified",
+          "next": "Use npm run demo for the fixture and npm start for the local Work UI.",
+          "evidence": "The clean-launch test verified the UI hash, build identity, v2 receipt format, and intentional fixture route limits. The qualified profile includes its runner and verifier source digests."
+        }
+      ]
+    },
+    {
+      "id": "P02",
+      "title": "Project scope and approval",
+      "checks": [
+        {
+          "id": "interaction",
+          "title": "Task and file selection",
+          "state": "verified",
+          "next": "Navigation and file selections follow the latest operator action.",
+          "evidence": "Five in-memory tests cover slow navigation, stale Lock, file ordering, Discard and save while reading. Browser acceptance is a separate gate."
+        },
+        {
+          "id": "lock",
+          "title": "Session Lock across views",
+          "state": "verified",
+          "next": "Lock revokes the shared browser session and clears the current Work, staging or legacy view.",
+          "evidence": "Synthetic tests cover lost confirmation, idle expiry, delayed Restore, stale downloads and same-origin Lock notification. Browser startup trust is a separate gate."
+        },
+        {
+          "id": "draft-replay",
+          "title": "Replay-safe draft creation",
+          "state": "verified",
+          "next": "Use the saved request to find or retry an uncertain draft creation.",
+          "evidence": "Synthetic HTTP tests proved replay, scope mismatch refusal and closing a request before a late submission."
+        },
+        {
+          "id": "project-scope",
+          "title": "Project registration and approval",
+          "state": "waiting",
+          "next": "Bind an owner-selected project, base, paths, route and expiry to one approval."
+        },
+        {
+          "id": "browser-trust",
+          "title": "Personal browser startup and session trust",
+          "state": "waiting",
+          "next": "Opt-in idle expiry is exercised offline. A trusted browser launch and cross-profile session design still need qualification."
+        }
+      ]
+    },
+    {
+      "id": "P03",
+      "title": "Qualified runner in Work",
+      "checks": [
+        {
+          "id": "fixed-dell",
+          "title": "Fixed two-file Dell staging proof",
+          "state": "verified",
+          "next": "Isolated OpenCode and local Qwen produced a checked patch. Stop and restart were exercised on the Dell.",
+          "evidence": "November 23 Edge staging on fffcf93. Twelve protected checks passed. Scope is the fixed Python fixture."
+        },
+        {
+          "id": "runner-work",
+          "title": "Fixed two-file task in Work",
+          "state": "verified",
+          "next": "Open the built-in two-file task in Work when the qualified staging profile is enabled.",
+          "evidence": "Synthetic HTTP tests cover fixed scope, one attempt, explicit review, the Connections fallback and an acceptance gate on both patch download paths."
+        },
+        {
+          "id": "runner-receipt",
+          "title": "Durable runner recovery and v2 receipt",
+          "state": "verified",
+          "next": "Find the fixed task and its v2 receipt in Work and Usage.",
+          "evidence": "Synthetic HTTP and durable claim checks preserve terminal cleanup, unknown model outcomes and one accepted artifact. A new live Dell run is still required."
+        },
+        {
+          "id": "runner-dell",
+          "title": "New Dell Work qualification",
+          "state": "blocked",
+          "next": "The Dell measured 2.51 GiB free after the offline suite. The pinned worker and model require at least 4 GiB available for the real proof."
+        }
+      ]
+    },
+    {
+      "id": "P04",
+      "title": "Repository review and Apply",
+      "checks": [
+        {
+          "id": "diff-review",
+          "title": "Review a checked multi-file patch",
+          "state": "waiting",
+          "next": "Show affected files, base revision and the distinct verdict from each check source."
+        },
+        {
+          "id": "second-repo",
+          "title": "Second benign repository shape",
+          "state": "waiting",
+          "next": "Qualify scope, isolation and checks for a second disposable repository."
+        },
+        {
+          "id": "apply",
+          "title": "Explicit local Apply",
+          "state": "waiting",
+          "next": "Verify the chosen revision and recover a partially completed Apply without touching live work."
+        }
+      ]
+    },
+    {
+      "id": "P05",
+      "title": "Terminal controls and progress",
+      "checks": [
+        {
+          "id": "terminal-lease",
+          "title": "Exclusive read-only observer controls",
+          "state": "verified",
+          "next": "Terminal ownership, Take, Release, Detach and Stop are covered by focused tests.",
+          "evidence": "Existing terminal-control and terminal-api suites are in the Node 24 offline baseline."
+        },
+        {
+          "id": "stop-state",
+          "title": "Persist the facts behind Stop",
+          "state": "verified",
+          "next": "Reopen the saved task to see cleanup and the model outcome.",
+          "evidence": "Explicit Stop and host shutdown are recorded separately. A delayed Work poll cannot put the attempt back in its prior active phase."
+        },
+        {
+          "id": "accessible-observation",
+          "title": "Accessible progress and recovery",
+          "state": "active",
+          "next": "Stage counts, elapsed time and heartbeat are visible in the fixed task. Verify Narrator, forced colors, narrow layouts and two-window recovery."
+        },
+        {
+          "id": "pty",
+          "title": "Scoped writable terminal",
+          "state": "blocked",
+          "next": "Requires a qualified relay with one writer and the same isolation boundary."
+        }
+      ]
+    },
+    {
+      "id": "P06",
+      "title": "Model choice and usage",
+      "checks": [
+        {
+          "id": "usage-pages",
+          "title": "Bounded receipt and audit reads",
+          "state": "verified",
+          "next": "Browse Usage and Data and access through paged metadata and receipt reads.",
+          "evidence": "Authenticated page-index checks confirmed bounded responses and excluded source, prompt and terminal output."
+        },
+        {
+          "id": "model-two",
+          "title": "Second local model qualification",
+          "state": "waiting",
+          "next": "Run the same bounded tasks on a distinct, approved local profile."
+        },
+        {
+          "id": "billing-ledger",
+          "title": "One account for each charge",
+          "state": "waiting",
+          "next": "Reconcile costs, limits and unknown settlement without a fallback call."
+        }
+      ]
+    },
+    {
+      "id": "P07",
+      "title": "Provider connections",
+      "checks": [
+        {
+          "id": "gemini-fixture",
+          "title": "Gemini streaming contract",
+          "state": "verified",
+          "next": "The offline contract is ready for a later approved Google project connection.",
+          "evidence": "Six synthetic tests validate one SDK call, Stop, revocation, missing usage, quota, and refusal of unsupported payloads. No live Gemini route is exposed."
+        },
+        {
+          "id": "gemini-live",
+          "title": "Approved Gemini project connection",
+          "state": "blocked",
+          "next": "Requires the exact Google Cloud or AI Studio project, credential scope, and any applicable billing approval."
+        },
+        {
+          "id": "antigravity",
+          "title": "Antigravity 2 development workflow",
+          "state": "waiting",
+          "next": "Verify the available included route before assigning a bounded UI or DX task."
+        }
+      ]
+    },
+    {
+      "id": "P08",
+      "title": "Briefs, context and second engine",
+      "checks": [
+        {
+          "id": "briefs",
+          "title": "Source-linked briefs and holdout scoring",
+          "state": "active",
+          "next": "Open a source citation by keyboard in Work. The 20 tracked plus 5 holdout cases are ready for model-backed evaluation.",
+          "evidence": "The browser fixture opened the corresponding numbered line, kept the task in view and put focus on the source text."
+        },
+        {
+          "id": "context",
+          "title": "Reviewed project memory and skills",
+          "state": "waiting",
+          "next": "Bind the exact context revision and test revocation."
+        },
+        {
+          "id": "engine",
+          "title": "Second engine exercise",
+          "state": "blocked",
+          "next": "Requires an eligible supported engine and an isolated workflow to qualify."
+        }
+      ]
+    },
+    {
+      "id": "P09",
+      "title": "Builder and reviewer agents",
+      "checks": [
+        {
+          "id": "swarm-local",
+          "title": "Bounded builder and reviewer pair",
+          "state": "waiting",
+          "next": "Prove separate scopes, receipts and Stop without duplicate or overlapping work."
+        }
+      ]
+    },
+    {
+      "id": "P10",
+      "title": "Factory interoperability",
+      "checks": [
+        {
+          "id": "paperclip",
+          "title": "Paperclip issue handoff",
+          "state": "blocked",
+          "next": "Requires an approved connection and one safe issue with replayable identity."
+        },
+        {
+          "id": "openclaw",
+          "title": "OpenClaw read-only observation",
+          "state": "blocked",
+          "next": "Requires approved access and observed revoke and reconnect behavior."
+        }
+      ]
+    },
+    {
+      "id": "P11",
+      "title": "Data recovery and Windows delivery",
+      "checks": [
+        {
+          "id": "export",
+          "title": "Explicit standard export fields",
+          "state": "verified",
+          "next": "Standard exports include fields selected for metadata.",
+          "evidence": "Export regressions confirm private internal fields and terminal output are omitted."
+        },
+        {
+          "id": "archive",
+          "title": "Reversible archive",
+          "state": "verified",
+          "next": "Archive and restore finished tasks and drafts from the workspace.",
+          "evidence": "A disposable workspace restored the same task ID, input and event history using transactional archive and restore."
+        },
+        {
+          "id": "backup",
+          "title": "Backup and disposable restore",
+          "state": "waiting",
+          "next": "Restore tasks, attempts and checked artifacts from a verified archive."
+        },
+        {
+          "id": "windows",
+          "title": "Signed Windows install and rollback",
+          "state": "blocked",
+          "next": "Qualify install and rollback with an approved signing identity and release authority."
+        }
+      ]
+    },
+    {
+      "id": "P12",
+      "title": "Owner acceptance",
+      "checks": [
+        {
+          "id": "pilot",
+          "title": "First-use usability and paired tasks",
+          "state": "waiting",
+          "next": "Measure setup and review effort with a short owner pilot and the planned matched tasks."
+        },
+        {
+          "id": "release",
+          "title": "Release evidence and handoff",
+          "state": "waiting",
+          "next": "Record exact versions, supported workflows, rollback and any accepted deferrals."
+        }
+      ]
+    }
+  ]
+}

@@ -103,6 +103,7 @@ function workspaceTotals(report) {
 
 export function renderUsage(main, ctx) {
   const {state} = ctx, data = state.cache.usage;
+  const rows=data?.rows??state.tasks;
   const acceptedRuns = data?.receipts.filter(item => item.envelope.available && item.envelope.run?.accepted === true) ?? [];
   const coverageText = data ? coverageSummary(receiptCoverage(data.receipts)) : null;
   const rerender = () => { if (state.path[0] !== 'usage' || !state.session.unlocked) return; delete main.dataset.swapKey; renderUsage(main, ctx); };
@@ -114,10 +115,10 @@ export function renderUsage(main, ctx) {
       coverageNotice(data) ? notice('warn', h('p', {dataset: {fid: 'usage-partial'}}, coverageNotice(data))) : null,
       panel([h('h2', null, 'By task'), simulated()],
         coverageText ? h('p', {id: 'usage-receipt-coverage', dataset: {fid: 'usage-receipt-coverage'}}, coverageText) : null,
-        state.tasks.length ? h('div', {class: 'table-wrap', tabindex: '0', role: 'region', 'aria-label': 'Usage by task',
+        rows.length ? h('div', {class: 'table-wrap', tabindex: '0', role: 'region', 'aria-label': 'Usage by task',
           'aria-describedby': coverageText ? 'usage-receipt-coverage' : undefined}, h('table', null,
           h('thead', null, h('tr', null, ['Task', 'State', 'Attempts', 'Execution window', 'Total cost', 'Evidence', 'Receipt'].map(name => h('th', {scope: 'col'}, name)))),
-          h('tbody', null, state.tasks.map(task => {
+          h('tbody', null, rows.map(task => {
             const entry = data.receipts.find(item => item.taskId === task.id);
             const missing = data.unavailable?.find(item => item.taskId === task.id) ?? (data.omitted?.some(item => item.taskId === task.id) ? {reason: 'omitted'} : null);
             const row = usageRow(task, entry, missing);
@@ -135,7 +136,9 @@ export function renderUsage(main, ctx) {
                 : h('span', {class: 'faint'}, mode.synthetic && !missing ? 'Not in demo' : 'Unavailable')));
           }))))
           : emptyState('No usage yet', 'Usage appears after a task has run at least one attempt.', h('a', {class: 'btn btn-primary', href: '#/new'}, 'Describe work')),
+        data.nextCursor ? h('div',{class:'row'},h('p',{class:'muted'},'Showing '+rows.length+' of '+data.coverage.listed+' tasks.'),
+          button('Load more receipts',{disabled:state.busy,onClick:()=>ctx.actions.load('usage',()=>ctx.adapter.receipts(data))})) : null,
         h('p', {class: 'faint'}, 'The execution window runs from the first attempt start to the last attempt end, counting failures and gaps. Waiting and review time are shown per attempt on each task. ' +
-          (mode.synthetic ? 'Receipts are real host exports of synthetic tasks.' : 'Receipts are read from the workspace, one per task, and summarized here by the pinned Run Inspector.'))),
+          (mode.synthetic ? 'Receipts are real host exports of synthetic tasks.' : 'The workspace sends a page of task metadata and receipts to the Run Inspector.'))),
       acceptedRuns.length >= 2 ? comparison(ctx, data, acceptedRuns, rerender) : null]));
 }

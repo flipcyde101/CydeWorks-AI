@@ -1,5 +1,7 @@
 # CydeWorks AI roadmap checkpoint
 
+Use the [live delivery ledger](build-status.json) for the current build and evidence. Start the dashboard with `npm run status` from `harness/`.
+
 This checkpoint captures the November 18, 2026 local handoff. Verify the current code and evidence before relying on a dated status.
 
 The [upstream code register](../research/upstream-reuse/README.md) records the newer reuse decisions for each source, pinned implementation files, notices, tested integrations and provider interfaces.
@@ -11,6 +13,7 @@ The [November 23 Dell qualification](../research/isolated-runner-20261118/DELL-Q
 - The existing Dell preview supports a scoped source brief or single-file proposal workflow. Receipt repair was exercised against four saved receipts and five attempts, and the workspace suite passed 288 tests.
 - A standalone isolated OpenCode and local Qwen pilot passed 18 boundary checks against a disposable synthetic repository. Its two-file candidate passed 12 behavior checks and the patch applied cleanly to the pinned baseline. This is evidence for that pilot, not general repository execution.
 - The pilot's source is in `research/isolated-runner-20261118/`. Its original local run artifacts and runtime dependencies are not part of this source snapshot.
+- The Gemini streaming adapter accepts an injected Google Gen AI client and is testable with synthetic responses. A live route still needs a verified SDK version, authorized project and billing policy, a route-bound approval and receipt integration. Stop after dispatch gives an unknown provider outcome until settlement can be verified. [Google Gen AI SDK configuration](https://googleapis.github.io/js-genai/release_docs/interfaces/types.GenerateContentConfig.html)
 
 The November 18 runner reviews identified limits in the pilot's evidence. Its Linux-side Stop probe does not prove that a Windows Stop ended the actual worker tree. The candidate can also influence the check-result channel, so the reported passing cases are not sufficient evidence of a protected verifier. Treat the pilot as research until those findings and the recovery gaps are addressed and tested.
 

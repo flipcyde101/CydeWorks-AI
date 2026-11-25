@@ -3,6 +3,7 @@ import {button, chip, notice, emptyState} from '../ui/primitives.js';
 import {STATUS_LABEL, STATUS_TONE} from '../logic/situation.js';
 import {formatAge} from '../core/format.js';
 import {renderTask} from './task.js';
+import {renderQualifiedTask} from './qualified.js';
 
 const FILTERS = [
   ['all', 'All', () => true],
@@ -56,7 +57,10 @@ export function renderWork(main, ctx) {
   const detail = main.querySelector('#detail');
   if (page === 'new') renderCompose(detail, ctx);
   else if (page === 'task') {
-    if (state.task && state.task.id === state.path[1]) renderTask(detail, ctx);
+    if (state.task?.id === state.path[1] && state.task.qualified) renderQualifiedTask(detail, ctx);
+    else if (state.task?.id === state.path[1]) renderTask(detail, ctx);
+    else if (state.taskReadError) swap(detail, 'open-error', () => emptyState('Task unavailable', state.taskReadError,
+      button('Try again', {onClick: actions.retryTask})));
     else swap(detail, 'opening', () => h('p', {class: 'loading', role: 'status'}, 'Opening the task.'));
   } else swap(detail, 'placeholder', () => emptyState('Select a task, or describe new work',
     'Each task shows what is happening, what needs your decision, what happens next, where your text goes and what it cost.',
@@ -65,8 +69,9 @@ export function renderWork(main, ctx) {
 
 function renderCompose(container, {state, actions}) {
   const form = state.compose, editing = !!form.editing;
+  const fixed = state.tasks.find(task=>task.workflow==='qualified-two-file');
   const locked = state.connection !== 'connected';
-  swap(container, stableKey(['compose', form.rev, form.editing?.id ?? null, form.kind, form.error, state.busy, locked]), () => {
+  swap(container, stableKey(['compose', form.rev, form.editing?.id ?? null, form.kind, form.error, state.busy, !!state.sourceRead, locked, fixed?.id, state.pendingDraft?.id]), () => {
     const input = (name, attrs) => h(attrs.rows ? 'textarea' : 'input', {type: attrs.rows ? undefined : 'text', id: 'compose-' + name, name, value: form[name],
       dataset: {fid: 'compose-' + name}, oninput: event => actions.compose({[name]: event.target.value}), ...attrs});
     const kind = (value, title, text) => h('label', {class: 'route'},
@@ -76,6 +81,7 @@ function renderCompose(container, {state, actions}) {
       h('a', {class: 'btn btn-quiet back', href: editing ? '#/task/' + form.editing.id : '#/work'}, icon('back'), editing ? 'Back to task' : 'All tasks'),
       h('div', {class: 'page-head'}, h('h1', null, editing ? 'Edit draft scope' : 'Describe the work'),
         h('p', null, 'Start with what you want done. You choose a route and see where your text would go on the next step. Nothing runs until you approve it.')),
+      fixed && !editing ? h('a',{class:'btn btn-quiet',href:'#/task/'+fixed.id},'Open the fixed two-file task') : null,
       h('form', {class: 'panel', novalidate: true, onsubmit: event => { event.preventDefault(); actions.submitScope(); }},
         h('label', {for: 'compose-request'}, 'What do you want done?',
           input('request', {rows: 3, maxlength: 800, required: true, placeholder: 'For example: summarize this handoff and flag what still needs a decision.', 'aria-describedby': 'request-hint'}),
@@ -89,7 +95,7 @@ function renderCompose(container, {state, actions}) {
           h('span', {class: 'field-hint', id: 'source-hint'}, 'Only this text and your request are sent to the route you approve. Up to 5,000 characters.')),
         h('label', {for: 'compose-file'}, 'Or load the text from a file',
           h('input', {type: 'file', id: 'compose-file', dataset: {fid: 'compose-file'}, 'aria-describedby': 'file-hint',
-            onchange: event => { const file = event.target.files?.[0] ?? null; event.target.value = ''; actions.loadSourceFile(file); }}),
+            disabled: state.busy, onchange: event => { const file = event.target.files?.[0] ?? null; event.target.value = ''; actions.loadSourceFile(file); }}),
           h('span', {class: 'field-hint', id: 'file-hint'}, 'A text file of up to 5,000 characters. It replaces the text above and is read in this tab only; nothing is sent until you continue.' +
             (form.kind === 'change' ? ' Its name fills the file name.' : ''))),
         form.kind === 'change' ? h('div', {class: 'compare'},
@@ -99,10 +105,15 @@ function renderCompose(container, {state, actions}) {
         h('details', {dataset: {fid: 'compose-more'}}, h('summary', {dataset: {fid: 'compose-more-s'}}, 'Name this task (optional)'),
           h('label', {for: 'compose-title'}, 'Task name', input('title', {maxlength: 120, 'aria-describedby': 'title-hint'}),
             h('span', {class: 'field-hint', id: 'title-hint'}, 'If you leave this blank, the task is named Untitled brief or Untitled change. Your request is never copied into the name, because names appear in standard metadata exports.'))),
+        state.sourceRead ? h('p', {role:'status'},'Reading the selected file.') : null,
+        !editing && state.pendingDraft ? notice('warn',h('p',null,'A draft save needs confirmation.'),
+          h('div',{class:'row'},
+            button('Check saved draft',{type:'button',disabled:state.busy||locked,onClick:actions.checkDraftCreation}),
+            button('Close pending request',{type:'button',disabled:state.busy||locked,onClick:actions.closeDraftCreation}))) : null,
         form.error ? notice('danger', h('p', null, form.error)) : null,
         locked ? notice('warn', h('p', null, 'The workspace is not reachable. Your text stays here. Saving is disabled until the connection returns.')) : null,
         h('div', {class: 'row'},
-          button(state.busy ? 'Saving…' : editing ? 'Save scope' : 'Continue to scope and route', {kind: 'primary', type: 'submit', disabled: state.busy || locked, fid: 'compose-submit'}),
+          button(state.busy ? 'Saving…' : editing ? 'Save scope' : 'Continue to scope and route', {kind: 'primary', type: 'submit', disabled: state.busy || !!state.sourceRead || locked, fid: 'compose-submit'}),
           button('Discard', {kind: 'quiet', fid: 'compose-discard', onClick: () => { actions.discardCompose(); actions.navigate(editing ? '#/task/' + form.editing.id : '#/work'); }})),
         h('p', {class: 'faint'}, 'What you type stays in this tab until you continue. It is not written to browser storage and is lost if you reload.')),
     ];

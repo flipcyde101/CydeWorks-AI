@@ -27,7 +27,8 @@ export function renderData(main, ctx) {
           h('td', null, item.routeLabel), h('td', {class: 'mono'}, shortHash(item.sourceHash)), h('td', {class: 'mono'}, item.identity ? shortHash(item.identity) : 'None'), h('td', null, item.use))))
           : emptyState('No approvals yet', 'An approval is recorded each time you approve an attempt.'),
       audit?.recordedBy === 'host' ? h('p', {class: 'faint'}, 'From attempt records. The workspace records the model and approved identity, not the destination text or permissions shown at approval.') : null,
-      h('p', {class: 'planned-line'}, planned(), 'Timed expiry for an approval that has not been used, and a workspace-wide approval record from the backend.')),
+      audit?.nextCursor ? button('Load more history',{disabled:state.busy,onClick:()=>ctx.actions.load('data',async()=>({...await ctx.adapter.audit(audit),archive:audit.archive}))}) : null,
+      h('p', {class: 'planned-line'}, planned(), 'Timed expiry for unused approvals and expanded project-level permission evidence.')),
     panel('Handoffs from another workspace',
       h('p', {class: 'muted'}, 'Review a portable handoff manifest before you recreate its task here. The review creates no task and transfers no approval, permission or session. You write the new scope yourself.'),
       h('div', {class: 'row'}, button('Review a handoff', {fid: 'handoff-open', onClick: event => openHandoffReview(ctx, event.currentTarget)}),
@@ -37,6 +38,14 @@ export function renderData(main, ctx) {
         h('td', null, formatDateTime(item.at)), h('th', {scope: 'row'}, h('a', {href: '#/task/' + item.taskId}, item.taskTitle)), h('td', null, item.event.replaceAll('.', ' / ').replaceAll('_', ' ')))))
         : h('p', {class: 'muted'}, 'No review decisions are recorded yet.'),
       h('p', {class: 'faint'}, 'History lists events and identifiers only. It does not repeat request, source or proposal text, and it never contains keys or tokens.')),
+    audit?.archive ? panel('Task archive',
+      h('p',null,'Archived tasks keep their saved history and free space in Work. Restore a task to reopen it.'),
+      audit.archive.tasks.length ? table('Archived tasks',['Task','Archived','Action'],
+        audit.archive.tasks.map(task=>h('tr',null,h('th',{scope:'row'},task.title),
+          h('td',null,formatDateTime(task.archivedAt)),h('td',null,button('Restore '+task.title,{
+            disabled:state.busy,onClick:()=>ctx.actions.restoreTask(task.id,task.version),
+          }))))) : h('p',null,'The archive is empty.'),
+      audit.archive.nextCursor ? button('Load more archived tasks',{disabled:state.busy,onClick:ctx.actions.moreArchive}) : null) : null,
     panel('Retention, export and removal',
       kv([
         ['Kept until you remove it', 'Task records: request, source snapshot, proposals, checks, usage and history.'],

@@ -2,6 +2,7 @@ import {h, swap, stableKey} from '../core/dom.js';
 import {button, chip, notice, panel, planned, simulated, emptyState, kv, slot, confirmDialog, disclosure} from '../ui/primitives.js';
 import {ADAPTER_METHODS} from '../adapters/contract.js';
 import {describeCost} from '../core/format.js';
+import {mode} from '../core/mode.js';
 
 const DIAG = {ok: ['Ready', 'ok', '✓'], warn: ['Attention', 'warn', '!'], unknown: ['Unknown', 'neutral', '?'], blocked: ['Not verified', 'danger', '✕']};
 const TOKENS = ['surface-0', 'surface-1', 'surface-2', 'surface-3', 'surface-4', 'line-strong', 'text', 'text-2', 'text-3', 'accent', 'flag', 'ok', 'warn', 'danger'];
@@ -11,14 +12,17 @@ export function renderDeveloper(main, {state, actions}) {
   swap(main, stableKey(['developer', data]), () => h('div', {class: 'page'},
     h('div', {class: 'page-head'}, h('h1', null, 'Developer'),
       h('p', null, 'Environment checks, the adapter contract and every reusable component in one place.')),
-    panel([h('h2', null, 'Environment diagnostics'), chip('Synthetic sample', 'warn')],
+    panel([h('h2',null,'Environment diagnostics'),mode.synthetic?chip('Synthetic sample','warn'):null],
+      data?.build ? kv([['UI',data.build.uiMode],['Profile',data.build.profile],['Receipt export version',String(data.build.receiptExportVersion)],
+        ['Served UI SHA-256',h('code',null,data.build.uiSha256)],['Build SHA-256',h('code',null,data.build.buildSha256)]]) : null,
       !data ? h('p', {class: 'loading', role: 'status'}, 'Reading diagnostics.') : h('ul', {class: 'stack'}, data.checks.map(check => {
         const [label, tone, symbol] = DIAG[check.state];
         return h('li', {class: 'row-between'}, h('div', {class: 'grow'}, h('strong', null, check.label), h('span', {class: 'muted'}, ' ' + check.value), h('p', {class: 'faint'}, check.help)), chip(label, tone, symbol));
       })),
-      h('pre', {tabindex: '0', 'aria-label': 'Commands'}, 'cd work/claude-cydeworks-experience/candidate\nnode --test              # unit and compatibility tests\nnode server.mjs          # this preview on http://127.0.0.1:15391\nnode browser-check.mjs   # journeys, accessibility and layout in headless Edge')),
+      h('pre',{tabindex:'0','aria-label':'Commands'},'cd harness\nnpm run demo   # synthetic fixture\nnpm start      # local Work\nnpm test       # offline tests\nnpm run status # delivery dashboard')),
     panel('Workspace adapter contract',
-      h('p', {class: 'muted'}, 'Views call only these methods. This preview uses a synthetic adapter. The HTTP adapter over the routes below is not written yet. No route here is invented: each one exists in the harness today, is composed from existing routes, or is marked as having no endpoint.'),
+      h('p',{class:'muted'},mode.synthetic?'This fixture uses a synthetic adapter. The table describes the equivalent workspace routes.':
+        'This workspace uses the HTTP adapter. The table shows the host route behind each operation.'),
       h('div', {class: 'table-wrap', tabindex: '0', role: 'region', 'aria-label': 'Adapter methods'}, h('table', null,
         h('thead', null, h('tr', null, ['Method', 'Kind', 'Backend route', 'Note'].map(name => h('th', {scope: 'col'}, name)))),
         h('tbody', null, Object.entries(ADAPTER_METHODS).map(([name, [kind, route, note]]) => h('tr', null, h('th', {scope: 'row', class: 'mono'}, name),
@@ -27,7 +31,7 @@ export function renderDeveloper(main, {state, actions}) {
     panel('Integration slots',
       h('p', {class: 'muted'}, 'Where output owned by other contributors appears. Mappers live in adapters/slots.js and only relabel; they never decide readiness, acceptance or cost.'),
       h('div', {class: 'table-wrap', tabindex: '0', role: 'region', 'aria-label': 'Integration slots'}, h('table', null,
-        h('thead', null, h('tr', null, ['Owner', 'Output', 'Shown on', 'Mapper', 'Status in this demo'].map(name => h('th', {scope: 'col'}, name)))),
+        h('thead', null, h('tr', null, ['Owner','Output','Shown on','Mapper','Evidence'].map(name => h('th', {scope: 'col'}, name)))),
         h('tbody', null, [
           ['Codex (harness)', 'GET /api/tasks/:id/readiness', 'Connections', 'readinessView, connectionCard', 'Real host output for a synthetic task, generated at build time'],
           ['Codex (harness)', 'GET /api/tasks/:id/receipt v2 envelope', 'Usage receipt dialog', 'receiptView (display only)', 'Real host exports of synthetic tasks, downloaded unchanged'],

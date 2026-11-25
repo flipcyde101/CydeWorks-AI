@@ -1,7 +1,7 @@
 [
   {
     "file": "app.js",
-    "sha256": "458d9a5a21990c84406ed372e2c2626022529e8b7b64a3b83056f4b80427f757"
+    "sha256": "437401b5c18f7cb821f4d3294da7cae9edaa1a4f4b03463a2bd101bf4a7d17cc"
   },
   {
     "file": "favicon.svg",
@@ -13,11 +13,11 @@
   },
   {
     "file": "adapters/contract.js",
-    "sha256": "44360d702f0b0b3fd573c69056f2f8f02bdd8a0c68f5ae830e14e02ed80af953"
+    "sha256": "46df97f279bae33785e003900294cccb9446d4b28bf55eb1e147ac07d8028cab"
   },
   {
     "file": "adapters/http.js",
-    "sha256": "bce3182727cfc380c6eb2e868d1136c7aac6beef83f3634c1a0a2df4bef577ed"
+    "sha256": "2d6fbca46aa604c136f5b2c082c7db1455d6f64e0333af7be5f295990e18e614"
   },
   {
     "file": "adapters/slots.js",
@@ -133,15 +133,15 @@
   },
   {
     "file": "views/connections.js",
-    "sha256": "a37dcb5fb2ecfb3e9a63a98ec2973e6623c92698587d8773c8b82f4a9d74c2c7"
+    "sha256": "4c5db6aa1a434b0f2d59cda21c4984be3bad914f1a7a5ce5d6ebd8431c7cdcba"
   },
   {
     "file": "views/data.js",
-    "sha256": "237b6a70a1a840f8cda2eebef4972c027100e0873060f3589f1691d2912603cd"
+    "sha256": "130ecbfdf71a52b0227bda057bc34c511ae278624f81c9a40888b4f84eedc1fb"
   },
   {
     "file": "views/developer.js",
-    "sha256": "26789aee4ccc4931c9855dbae1c251da4457c1e3bfa736a00a8c4c4ac4786c8d"
+    "sha256": "f8ae7bd956f6537bd0d03f953c2b2ab571f952be46b49aa12063542c347e7ced"
   },
   {
     "file": "views/dialogs.js",
@@ -149,18 +149,22 @@
   },
   {
     "file": "views/shell.js",
-    "sha256": "189904fb2c191ceff32751933063164ee0a718fdad047d73da3c0b02fe17cdba"
+    "sha256": "29335dd179ead900fd724771878597fbe2cbf8dcc2ec5cde4578cb20a893f688"
   },
   {
     "file": "views/task.js",
-    "sha256": "83c8d420eb858964b63d30db67627e13762b21d0659847d97e32337ee8c25a48"
+    "sha256": "4bb90ea3aae7930060f286abe7ada288fe65bb3eabcd48879f750abfcad61056"
   },
   {
     "file": "views/usage.js",
-    "sha256": "1834561c2be4dc1aa678ee14a5d97176718be897d90105d930f210c18fbec7f7"
+    "sha256": "8a549aff23f8ed9c66e454e942cd00dbb1c17daf20ddef1202c8260aee19d46e"
   },
   {
     "file": "views/work.js",
-    "sha256": "cf94f461f2dc32f49d662b30402b768109a4566bf3545083e6f1bb22efa3bb1a"
+    "sha256": "885a246f88864dcd653335f395b5ae985820e1d690399583d980f2942552f22d"
+  },
+  {
+    "file": "views/qualified.js",
+    "sha256": "5346f35a5e64c8198d71358b6536a49f6b5f3261334fc91ebccf3aa808d8af6c"
   }
 ]

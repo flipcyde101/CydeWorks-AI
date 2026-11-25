@@ -21,10 +21,28 @@ function minimalAttempt(attempt) {
   };
 }
 
+const pick=(record,fields)=>Object.fromEntries(fields.filter(field=>Object.hasOwn(record??{},field)).map(field=>[field,record[field]]));
+const taskFields=['id','version','kind','title','status','filename','sourceHash','model'];
+const attemptFields=['id','provider','backend','model','status','started','ended','elapsedMs','scopeHash','approvedRouteRevision','observedRouteRevision',
+  'approvedModelDigest','approvedModelFingerprint','modelDigest','modelFingerprint','identityKind','quantization'];
+const auditEventFields=['seq','at','event'];
+const auditAttemptFields=['id','provider','backend','model','started','scopeHash','approvedRouteRevision','approvedModelDigest','approvedModelFingerprint'];
+
+export function taskAuditMetadata(task) {
+  return {...pick(task,['id','title','sourceHash']),
+    attempts:(Array.isArray(task.attempts)?task.attempts:[]).map(attempt=>pick(attempt,auditAttemptFields)),
+    events:(Array.isArray(task.events)?task.events:[])
+      .filter(row=>/^(review\.|proposal\.operator_edited$|task\.(copied_as_draft|archived|restored)$)/.test(row?.event)).map(row=>pick(row,auditEventFields))};
+}
+
 export function exportTask(task,mode='minimal') {
   if (mode==='standard') {
-    const {source,request,expected,attempts,...meta}=task;
-    return {schema:1,mode,task:{...meta,attempts:attempts.map(({artifact,originalArtifact,submission,checks,...attempt})=>({...attempt,checks}))}};
+    return {schema:1,mode,task:{...pick(task,taskFields),
+      ...(Array.isArray(task.events)?{events:task.events.map(event=>pick(event,auditEventFields))}:{}),
+      attempts:task.attempts.map(attempt=>({...pick(attempt,attemptFields),usage:minimalAttempt(attempt).usage,
+        ...(attempt.execution?{execution:pick(attempt.execution,['phase','claimedAt','dispatchedAt'])}:{}),
+        ...(Array.isArray(attempt.operatorEdits)?{operatorEdits:attempt.operatorEdits.map(edit=>pick(edit,['previousHash','artifactHash','at']))}:{}),
+        ...(Array.isArray(attempt.checks)?{checks:attempt.checks.map(check=>pick(check,['name','pass']))}:{})}))}};
   }
   if (mode!=='minimal') throw Object.assign(Error('Choose a supported export mode.'),{status:400});
   return {schema:2,mode,task:{

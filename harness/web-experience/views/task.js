@@ -31,11 +31,18 @@ export function renderTask(container, ctx) {
     if (announcement) announce(announcement);
   }
 
-  swap(region('head'), stableKey([task.title, task.status, locked, task.copy]), () => [
+  swap(region('head'), stableKey([task.title,task.status,task.version,locked,task.copy,task.recovery]), () => [
     h('a', {class: 'btn btn-quiet back', href: '#/work'}, icon('back'), 'All tasks'),
     h('div', {class: 'row-between'},
       h('div', {class: 'row grow'}, h('h1', null, task.title), chip(STATUS_LABEL[task.status], STATUS_TONE[task.status])),
-      button('Copy as new draft', {kind: 'quiet', fid: 'copy-task', disabled: locked, onClick: event => openCopyDialog(ctx, event.currentTarget)}))]);
+      h('div',{class:'row'},
+        button('Copy as new draft',{kind:'quiet',fid:'copy-task',disabled:locked,onClick:event=>openCopyDialog(ctx,event.currentTarget)}),
+        !ctx.demo && !['running','review'].includes(task.status) && !task.recovery?.blocked ?
+          button('Archive',{kind:'quiet',fid:'archive-task',disabled:locked,onClick:event=>confirmDialog({
+            title:'Archive this task?',opener:event.currentTarget,confirmLabel:'Archive task',
+            lines:['This clears a slot in Work. You can restore the task and its full history from Data and access.'],
+            onConfirm:()=>ctx.actions.archiveTask(task.id,task.version),
+          })}) : null))]);
 
   const step = journeyStep(task);
   swap(region('steps'), stableKey(step), () => h('ol', {class: 'steps', 'aria-label': 'Task journey'}, STEPS.map((name, index) => {
@@ -290,9 +297,31 @@ function confirmPatch(ctx, attempt, opener) {
     onConfirm: () => actions.downloadAccepted('patch')});
 }
 
+function briefReview(source,proposal) {
+  const lines=source.split(/\n+/).filter(line=>line.trim());
+  const rows=lines.map((line,index)=>h('span',{id:'brief-source-'+(index+1),tabindex:'-1'},
+    '['+(index+1)+'] '+line));
+  const context=disclosure('Source context','source-context',
+    h('pre',{tabindex:'0','aria-label':'Numbered source lines'},rows.flatMap((row,index)=>index?[ '\n',row ]:[row])));
+  const content=[];
+  let after=0;
+  for(const item of proposal.matchAll(/\[(\d+)\]/g)) {
+    const row=rows[Number(item[1])-1];
+    if(!row)continue;
+    content.push(proposal.slice(after,item.index),h('a',{
+      href:'#'+row.id,'aria-label':'Read cited source line '+Number(item[1]),
+      onclick:event=>{event.preventDefault();context.open=true;row.focus();},
+    },item[0]));
+    after=item.index+item[0].length;
+  }
+  content.push(proposal.slice(after));
+  return {content,context};
+}
+
 function reviewPanel(ctx, attempt, acceptance, locked, offerAnother) {
   const {state, actions} = ctx, task = state.task, reviewing = task.status === 'review';
   const failed = attempt.checks.filter(check => !check.pass).length;
+  const brief=task.kind==='brief'?briefReview(task.source,attempt.artifact.content):null;
   const decision = task.events.findLast(event => /^review\./.test(event.event));
   const edits = attempt.operatorEdits?.length ?? 0;
   const claims = attempt.claims ?? [];
@@ -304,10 +333,10 @@ function reviewPanel(ctx, attempt, acceptance, locked, offerAnother) {
     h('div', {class: task.kind === 'change' ? 'compare' : 'stack'},
       task.kind === 'change' ? h('div', {class: 'stack'}, h('h3', null, 'Approved source'), h('pre', {tabindex: '0', 'aria-label': 'Approved source'}, task.source)) : null,
       h('div', {class: 'stack'}, h('h3', null, edits ? 'Proposed result (edited by you)' : 'Proposed result'),
-        h('pre', {tabindex: '0', 'aria-label': 'Proposed result', id: 'artifact'}, attempt.artifact.content))),
+        h('pre', {tabindex: '0', 'aria-label': 'Proposed result', id: 'artifact'}, brief?.content??attempt.artifact.content))),
     attempt.artifact.patch ? disclosure('Proposed changes as a patch', 'patch', h('pre', {tabindex: '0'}, attempt.artifact.patch)) : null,
     attempt.originalArtifact ? disclosure('Original proposal before your edits', 'original', h('pre', {tabindex: '0'}, attempt.originalArtifact.content)) : null,
-    task.kind === 'brief' ? disclosure('Source context', 'source-context', h('pre', {tabindex: '0'}, task.source.split(/\n+/).filter(line => line.trim()).map((line, index) => '[' + (index + 1) + '] ' + line).join('\n'))) : null,
+    brief?.context,
     h('div', {class: 'evidence' + (claims.length ? '' : ' evidence-two')},
       h('section', {'aria-label': 'Structural validation'}, h('h3', null, 'Structural validation'),
         h('ul', {class: 'stack'}, attempt.checks.map(check => h('li', {class: check.pass ? 'pass' : 'fail'},

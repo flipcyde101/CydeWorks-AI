@@ -42,9 +42,9 @@ export const ADAPTER_METHODS = Object.freeze({
   reviewHandoff: ['existing', 'POST /api/handoffs/review', 'Plans an owner review of a handoff manifest. Creates no task, stores nothing, transfers no authority. Labels are untrusted text.'],
   readiness: ['existing', 'GET /api/tasks/:id/readiness', 'Diagnostic only. executionAuthorized is false.'],
   receipt: ['existing', 'GET /api/tasks/:id/receipt', 'Returns the v2 envelope. Preview and download it unchanged.'],
-  receipts: ['composed', 'GET /api/tasks/:id/receipt per task', 'No workspace-wide receipt list exists.'],
-  audit: ['composed', 'GET /api/removal-audit + task events', 'Removals only from the host. A stored approval history does not exist.'],
-  diagnostics: ['composed', 'GET /api/models (diagnostics field)', 'Environment checks beyond that field have no endpoint.'],
+  receipts: ['composed','GET /api/receipts + GET /api/receipts/analytics','A paged receipt index alongside the available workspace totals.'],
+  audit: ['existing','GET /api/audit','A paged metadata projection from saved attempts, decisions and removals.'],
+  diagnostics: ['composed','GET /api/build + GET /api/models','Served build identity and local route inspection.'],
 });
 
 export function assertAdapter(adapter) {

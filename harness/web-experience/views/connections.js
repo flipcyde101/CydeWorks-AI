@@ -66,11 +66,12 @@ export function renderConnections(main, {state}) {
         h('ul', {class: 'stack'}, data.routes.routes.filter(route => !route.planned).map(route => h('li', {class: 'row-between'},
           h('span', {class: 'grow'}, h('strong', null, route.label), h('span', {class: 'faint'}, ' ' + route.adapterLabel + ' · ' + route.backendLabel + '. ' + route.readiness.reason)),
           chip(route.readiness.eligible ? 'Preview check passed' : 'Held', route.readiness.eligible ? 'ok' : 'warn', route.readiness.eligible ? '✓' : '!'))))),
+      data.fixedTask ? notice('info', 'The open two-file task uses its fixed local route. Open that task to review its approval and runner status.') : null,
       h('section', {class: 'stack', 'aria-labelledby': 'diag-heading'},
         h('div', {class: 'row-between'}, h('h2', {id: 'diag-heading'}, 'Task qualification diagnostic'), simulated()),
         !view ? h('p', {class: 'muted'}, 'The qualification diagnostic is computed for one task. Create a task to see it.') : [
           notice('info', h('p', null, h('strong', null, 'Diagnostic only. '), 'It does not authorize execution, whatever any card says. ' + view.limitation)),
-          h('p', {class: 'faint'}, (mode.synthetic ? 'Sample produced by the host readiness function for a synthetic task' : 'Computed by the workspace for ' + (state.task ? 'the open task' : 'the most recent task')) +
+          h('p', {class: 'faint'}, (mode.synthetic ? 'Sample produced by the host readiness function for a synthetic task' : 'Computed by the workspace for ' + (data.diagnosticForOpenTask ? 'the open task' : 'the most recent ordinary task')) +
             ', version ' + view.taskVersion + ', observed ' + formatDateTime(view.observedAt) +
             '. Evaluated ' + view.inventory.evaluated + ' of ' + view.inventory.total + ' routes' + (view.inventory.truncated ? '. Routes beyond the limit of ' + view.inventory.limit + ' were not evaluated.' : '.')),
           view.diagnostics.length ? notice('warn', h('ul', {class: 'stack'}, view.diagnostics.map(text => h('li', null, text)))) : null,
