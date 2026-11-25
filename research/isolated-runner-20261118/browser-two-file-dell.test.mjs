@@ -37,7 +37,7 @@ async function startPreview(key, runKey=process.env.CYDEWORKS_PROOF_RUN) {
   } catch(error){await close();throw error;} finally{clearTimeout(timeout);}
 }
 
-test('a fresh approved browser task produces and replays the checked two-file patch on the Dell',
+test('a fresh approved Work task produces and replays the checked two-file patch on the Dell',
   {skip:!enabled,timeout:270000},async t=>{
     const env=process.env,root=env.TEMP,id=env.CYDEWORKS_PROOF_RUN;
     assert.match(id,/^[a-f0-9]{12}$/);
@@ -56,12 +56,19 @@ test('a fresh approved browser task produces and replays the checked two-file pa
         await route.continue();
       });
       const page=browser.pages()[0]??await browser.newPage();
+      const run=()=>page.getByRole('button',{name:'Approve and run',exact:true});
+      const consent=()=>page.getByRole('checkbox',{name:'I approve one attempt with this scope and local route.'});
+      const checkedPatch=()=>page.locator('pre[aria-label="Checked multi-file patch"]');
+      const downloadChecked=()=>page.getByRole('button',{name:'Download checked patch',exact:true});
       const openPage=async()=>{
         await page.goto(preview.origin);
-        await page.getByRole('link',{name:'Open the two-file coding task'}).click();
-        await page.locator('#key').waitFor({state:'visible',timeout:10000});
-        await page.locator('#key').setInputFiles({name:'staging.key',mimeType:'text/plain',buffer:Buffer.from(key)});
-        await page.locator('#task').waitFor({state:'visible',timeout:10000});
+        const access=page.locator('#access-file');
+        await access.waitFor({state:'visible',timeout:10000});
+        await access.setInputFiles({name:'staging.key',mimeType:'text/plain',buffer:Buffer.from(key)});
+        await page.getByRole('button',{name:'Unlock workspace',exact:true}).click();
+        await page.locator('nav[aria-label="Sections"] a[href="#/work"]').click();
+        await page.getByRole('link',{name:/^Repair measurement limits/}).click();
+        await page.getByRole('heading',{name:'Repair measurement limits',exact:true}).waitFor({timeout:10000});
       };
       const url=()=>preview.origin+'/api/staging/two-file';
       const status=async()=>{const r=await browser.request.get(url());assert.equal(r.status(),200);return r.json();};
@@ -69,7 +76,7 @@ test('a fresh approved browser task produces and replays the checked two-file pa
       assert.equal((await browser.request.get(url())).status(),401);
       await openPage();
       const scope=await status();
-      assert.equal(scope.phase,'ready');assert.equal(await page.locator('#run').isEnabled(),false);
+      assert.equal(scope.phase,'ready');assert.equal(await run().isEnabled(),false);
       const approval={requestId:scope.requestId,approval:scope.approval,approved:true};
       assert.equal((await post('start',approval,'http://example.invalid')).status(),403);
       assert.equal((await post('start',{...approval,approved:false})).status(),409);
@@ -80,25 +87,40 @@ test('a fresh approved browser task produces and replays the checked two-file pa
       assert.equal((await post('stop',{requestId:scope.requestId,generation:'stale'})).status(),409);
       assert.equal((await status()).phase,'ready');
       t.diagnostic('Authenticated scope, same origin, explicit consent, fixed fields and stale controls checked before dispatch.');
-      await page.locator('#consent').check();
-      await page.locator('#run').click();
-      await page.waitForFunction(()=>document.querySelector('#phase').textContent!=='Ready for approval');
+      await consent().check();
+      await run().click();
+      await page.getByText(/^(Starting isolated OpenCode|Waiting for local Qwen|Checking cleanup and the patch|Protected checks passed)$/).waitFor({timeout:30000});
       assert.equal((await post('start',approval)).status(),200);
-      await page.waitForFunction(()=>['Completed','Held for recovery','Stopped'].includes(document.querySelector('#phase').textContent),
-        undefined,{timeout:170000});
-      assert.equal(await page.locator('#phase').innerText(),'Completed');
+      await page.getByText(/^(Protected checks passed|Recovery required|Worker stopped)$/).waitFor({timeout:170000});
       const completed=await status();
+      assert.equal(completed.phase,'completed');
+      await checkedPatch().waitFor({state:'visible'});
       assert.equal(completed.passedCases,12);assert.equal(completed.baseUnchanged,true);
       assert.equal(sha(completed.patch),completed.patchSha256);
       assert.deepEqual(scope.files.map(f=>f.name),['limits.py','measurement.py']);
       for(const f of scope.files)assert.equal(sha(await readFile(join(prefix+'-base',f.name))),f.sha256);
       assert.equal((await post('download',{requestId:scope.requestId,patchSha256:completed.patchSha256})).status(),409);
-      assert.equal(await page.locator('#save').isVisible(),false);
-      await page.getByRole('button',{name:'Accept checked patch'}).click();
-      await page.locator('#save').waitFor({state:'visible'});
+      assert.equal(await downloadChecked().isVisible(),false);
+      await page.getByRole('button',{name:'Accept patch',exact:true}).click();
+      await downloadChecked().waitFor({state:'visible'});
+      const taskUrl=()=>preview.origin+'/api/tasks/'+scope.taskId;
+      const acceptedResponse=await browser.request.get(taskUrl());
+      assert.equal(acceptedResponse.status(),200);
+      const accepted=await acceptedResponse.json();
+      assert.equal(accepted.status,'accepted');
+      const receiptResponse=await browser.request.get(taskUrl()+'/receipt');
+      assert.equal(receiptResponse.status(),200);
+      const receipt=await receiptResponse.json();
+      assert.equal(receipt.available,true);
+      assert.equal(receipt.run.accepted,true);
+      assert.equal(receipt.run.attempts.length,1);
+      assert.equal(receipt.evidence.attempts[0].checks.passed,12);
+      const artifactQuery=new URLSearchParams({version:String(accepted.version),
+        attemptId:accepted.attempts.at(-1).id,artifactHash:completed.patchSha256,format:'patch'});
+      const artifactUrl=()=>taskUrl()+'/artifact?'+artifactQuery;
       const other=await browser.newPage();
-      await other.goto(preview.origin+'/two-file');
-      await other.locator('#lock-now').waitFor({state:'visible'});
+      await other.goto(page.url());
+      await other.getByRole('heading',{name:'Repair measurement limits',exact:true}).waitFor();
       let deniedSaves=0;
       const countDeniedSave=()=>{deniedSaves++;};
       page.on('download',countDeniedSave);
@@ -107,25 +129,25 @@ test('a fresh approved browser task produces and replays the checked two-file pa
         const wait=release.promise.then(()=>route.continue());
         pending.add(wait);try{await wait;}finally{pending.delete(wait);}
       };
-      await page.route('**/api/staging/two-file',holdRead);
+      const heldTask=taskUrl();
+      await page.route(heldTask,holdRead);
       try {
-        await other.getByRole('button',{name:'Lock workspace'}).click();
-        await other.locator('#key').waitFor({state:'visible'});
-        await other.waitForFunction(()=>document.querySelector('#message').textContent.startsWith('Workspace locked.'));
-        assert.equal((await post('download',{requestId:scope.requestId,patchSha256:completed.patchSha256})).status(),401);
-        await page.locator('#key').waitFor({state:'visible'});
-        assert.equal(await page.locator('#result').isVisible(),false);
-        assert.equal(await page.locator('#patch').textContent(),'');assert.equal(deniedSaves,0);
+        await other.getByRole('button',{name:'Lock workspace',exact:true}).click();
+        await other.getByRole('button',{name:'Lock every view',exact:true}).click();
+        await other.locator('#access-file').waitFor({state:'visible'});
+        assert.equal((await browser.request.get(artifactUrl())).status(),401);
+        await page.locator('#access-file').waitFor({state:'visible'});
+        assert.equal(await checkedPatch().count(),0);
+        assert.equal(deniedSaves,0);
       } finally {
         release.resolve();await Promise.allSettled([...pending]);
-        await page.unroute('**/api/staging/two-file',holdRead);await other.close();page.off('download',countDeniedSave);
+        await page.unroute(heldTask,holdRead);await other.close();page.off('download',countDeniedSave);
       }
-      await page.reload();await page.locator('#key').waitFor({state:'visible'});
-      await page.locator('#key').setInputFiles({name:'staging.key',mimeType:'text/plain',buffer:Buffer.from(key)});
-      await page.locator('#result').waitFor({state:'visible'});
+      await openPage();
+      await downloadChecked().waitFor({state:'visible'});
       assert.equal((await post('download',{requestId:scope.requestId,patchSha256:'0'.repeat(64)})).status(),409);
-      t.diagnostic('Cross-tab lock returned 401 on a fresh download. Zero files saved and stale result cleared; explicitly unlocked again.');
-      const downloadPromise=page.waitForEvent('download');await page.locator('#save').click();
+      t.diagnostic('Work Lock returned 401 on artifact read, saved zero files, and concealed the checked patch in the other view.');
+      const downloadPromise=page.waitForEvent('download');await downloadChecked().click();
       const downloaded=await downloadPromise;
       assert.equal(downloaded.suggestedFilename(),'measurement-limits.patch');
       const patch=await readFile(await downloaded.path());
@@ -143,11 +165,11 @@ test('a fresh approved browser task produces and replays the checked two-file pa
       assert.equal(count('proposal'),1);assert.equal(count('result-prepared'),1);assert.equal(foreign.length,0);
       t.diagnostic(JSON.stringify({browser:'Edge',newRequest:scope.requestId,files:scope.files.map(f=>f.name),checks:12,
         patchSha256:completed.patchSha256,workerLaunches:count('launching'),modelIntents:count('model-intent'),
-        downloaded:true,serviceRestartReplay:true,baseUnchanged:true,externalPageRequests:foreign.length}));
+        downloaded:true,serviceRestartReplay:true,baseUnchanged:true,receiptVerified:true,externalPageRequests:foreign.length}));
       const stopId=sha(id+'-browser-stop').slice(0,12);
       await preview.close();preview=await startPreview(key,stopId);origins.add(preview.origin);
       await openPage();
-      await page.locator('#consent').check();await page.locator('#run').click();
+      await consent().check();await run().click();
       const slots='http://127.0.0.1:'+env.CYDEWORKS_MODEL_PORT+'/slots';
       async function observeSlot(busy,waitMs) {
         const until=performance.now()+waitMs;
@@ -159,17 +181,17 @@ test('a fresh approved browser task produces and replays the checked two-file pa
         } while(performance.now()<until);
         throw Error('The dedicated model slot did not reach the expected state.');
       }
-      await page.waitForFunction(()=>document.querySelector('#phase').textContent==='Waiting for local Qwen',undefined,{timeout:75000});
+      await page.getByText('Waiting for local Qwen',{exact:true}).waitFor({timeout:75000});
       const busySlot=await observeSlot(true,16000);
       await page.getByRole('button',{name:'Stop this attempt'}).click();
-      await page.waitForFunction(()=>['Stopped','Held for recovery','Completed'].includes(document.querySelector('#phase').textContent),undefined,{timeout:35000});
+      await page.getByText(/^(Worker stopped|Recovery required|Protected checks passed)$/).waitFor({timeout:35000});
       assert.equal((await status()).phase,'stopped');
       assert.equal(await observeSlot(false,10000),busySlot);
       const stoppedRows=(await readFile(join(root,stopId+'-browser.jsonl'),'utf8')).trim().split('\n').map(line=>JSON.parse(line));
       assert.equal(stoppedRows.filter(row=>row.state==='model-intent').length,1);
       const stop=stoppedRows.at(-1);
       assert.equal(stop.state,'interrupted');assert.equal(stop.cleanup,'verified');assert.equal(stop.modelOutcome,'unknown');
-      assert.equal(await page.locator('#result').isVisible(),false);assert.equal(foreign.length,0);
+      assert.equal(await checkedPatch().count(),0);assert.equal(foreign.length,0);
       t.diagnostic(JSON.stringify({browserStop:true,requestId:'browser-'+stopId,slotIdle:true,cleanup:stop.cleanup,modelOutcome:stop.modelOutcome}));
     } finally {try{await browser?.close();}finally{await preview.close();}}
   });

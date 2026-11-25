@@ -1,6 +1,6 @@
 # Two-file browser staging on the Dell
 
-The staged CydeWorks workspace offers **Open the two-file coding task** on its home page. Sign in with that staging workspace's access file, review the exact instructions, files, revision and local route, then choose **Approve and run**. After the checks pass, **Download patch** saves the proposed changes. **Stop this attempt** interrupts the active worker. When verification confirms cleanup after a live interruption, the page reports that the model outcome is unknown.
+Unlock the disposable staging workspace with its access file. In **Work**, open **Repair measurement limits**. Review the instructions, files, revision, and local route, then choose **Approve and run**. After the checks pass, choose **Accept patch**, then **Download checked patch**. **Stop this attempt** interrupts the active worker. When verification confirms cleanup after a live interruption, the page reports that the model outcome is unknown.
 
 T3 cleared the fixed runner at `7d3809f` in review run 5 on November 23, 2026. The selected files are `limits.py` and `measurement.py`. The host selects OpenCode 1.18.34 and the pinned local Qwen3-4B Q4_K_M through llama.cpp. The host also owns the prompt, input snapshot, permitted operations and verifier. General repository execution and the legacy verifier remain held.
 
@@ -14,7 +14,7 @@ T3's browser review identified a stale-tab download after workspace Lock. The se
 
 ## Repeat the check
 
-The [Dell qualification runbook](../../work/qualification-evidence-20261123/REPEAT-THE-DELL-BROWSER-CHECK.md) contains the machine-specific command. It launches fresh, disposable staging, exercises authentication and approvals in Edge, runs the real model and closes its test services. Machine-specific paths and evidence live in the private Dell checkout. The portable test entry point is [browser-two-file-dell.test.mjs](browser-two-file-dell.test.mjs).
+The [Dell qualification runbook](../../work/qualification-evidence-20261123/REPEAT-THE-DELL-BROWSER-CHECK.md) contains the machine-specific command. It launches fresh, disposable staging, opens the fixed task through Work in Edge, runs the real model, and closes its test services. The test checks the accepted run receipt, verifies that Lock conceals the patch and denies artifact access, and checks restart replay and Stop. Machine-specific paths and evidence live in the private Dell checkout. The test entry point is [browser-two-file-dell.test.mjs](browser-two-file-dell.test.mjs).
 
 The normal service keeps this route disabled. A qualified host launcher supplies the pinned runtime, its owned process identity, disposable D: workspace and verifier to the staging service. It sets `BFE_STAGING_RUNNER=qualified-qwen-two-file` and `BFE_TEST_MEMORY=1`. The stage uses the existing CydeWorks session, origin checks, one-shot request registry, inference broker and checked-patch implementation. A request to repeat an interrupted attempt stays held.
 
