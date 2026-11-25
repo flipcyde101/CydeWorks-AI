@@ -1,8 +1,8 @@
 {
   "version": 1,
   "startedAt": "2026-11-25T01:56:33.000Z",
-  "updatedAt": "2026-11-25T02:53:12.755Z",
-  "current": "Work and the staging screen passed browser checks against the synthetic API. The fixed real-model test remains held on the Dell.",
+  "updatedAt": "2026-11-25T02:59:46.250Z",
+  "current": "The local preview and dashboard are verified. A Linux lab test request is ready. The live Windows worker test awaits enough Dell memory.",
   "activity": [
     {
       "at": "2026-11-25T01:56:33.000Z",
@@ -30,6 +30,10 @@
     {
       "at": "2026-11-25T02:53:12.755Z",
       "text": "The browser exercised scope approval, one checked two-file result, acceptance, the v2 receipt in Usage, Connections, and Lock across two views. The model and protected checks in this browser test were synthetic."
+    },
+    {
+      "at": "2026-11-25T02:59:46.250Z",
+      "text": "The workspace suite passed 465 with one skip. The focused mutation run caught 14 of 15 changes with zero timeouts. The Google Cloud lab request is prepared from the reviewed local source."
     }
   ],
   "packages": [
@@ -128,7 +132,7 @@
           "id": "runner-dell",
           "title": "New Dell Work qualification",
           "state": "blocked",
-          "next": "The Dell measured 2.51 GiB free after the offline suite. The pinned worker and model require at least 4 GiB available for the real proof."
+          "next": "A Dell check measured 2.83 GiB free. The pinned runner requires at least 4 GiB. The Linux lab can test portable workspace behavior."
         }
       ]
     },
@@ -339,7 +343,8 @@
           "id": "release",
           "title": "Release evidence and handoff",
           "state": "waiting",
-          "next": "Record exact versions, supported workflows, rollback and any accepted deferrals."
+          "next": "Qualify the live Dell workflow and finish the release gates. A Node 24 Linux lab request awaits source and build authorization.",
+          "evidence": "The exact Linux test proposal is recorded locally. GitHub Work was asked for current lab details."
         }
       ]
     }
