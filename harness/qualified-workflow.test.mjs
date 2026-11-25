@@ -3,9 +3,70 @@ import {createHash} from 'node:crypto';
 import {cp, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import test from 'node:test';
+import {projectQualifiedWork, qualifiedTaskId} from './qualified-work.mjs';
 import {terminalWorkspace} from './test-support/terminal-workspace.mjs';
 import {validateReceiptExport} from './receipt-contract.mjs';
 import {createHttpAdapter} from './web-experience/adapters/http.js';
+
+const maxDateTimestamp = 8_640_000_000_000_000;
+
+function projectFixture({requestId = 'projected-work-fixture', startedAt, finishedAt, reviewedAt} = {}) {
+  return projectQualifiedWork({
+    requestId,
+    taskId: qualifiedTaskId(requestId),
+    phase: 'completed',
+    decision: 'accepted',
+    request: 'Normalize measurement limits.',
+    baseRevision: '1'.repeat(40),
+    modelSha256: '2'.repeat(64),
+    files: [],
+    passedCases: 0,
+    startedAt,
+    terminal: {finishedAt},
+    reviewedAt,
+  });
+}
+
+test('qualified Work preserves both supported timestamp limits', () => {
+  const task = projectFixture({startedAt: 0, finishedAt: maxDateTimestamp, reviewedAt: maxDateTimestamp});
+  const [attempt] = task.attempts;
+
+  assert.equal(attempt.started, '1970-01-01T00:00:00.000Z');
+  assert.equal(attempt.ended, '+275760-09-13T00:00:00.000Z');
+  assert.equal(attempt.elapsedMs, maxDateTimestamp);
+  assert.equal(task.events.at(-1).at, attempt.ended);
+});
+
+test('qualified Work leaves invalid timestamps unavailable', () => {
+  const invalidTimes = [
+    ['before the epoch', -1],
+    ['outside the Date range', maxDateTimestamp + 1],
+    ['fractional milliseconds', 0.5],
+    ['numeric text', '1700000000000'],
+    ['infinite number', Infinity],
+    ['missing observation', undefined],
+  ];
+  for (const [label, value] of invalidTimes) {
+    const task = projectFixture({startedAt: value, finishedAt: value, reviewedAt: value});
+    const [attempt] = task.attempts;
+
+    assert.deepEqual([attempt.started, attempt.ended], [null, null], label);
+    assert.ok(task.events.every(event => event.at === null), label);
+    assert.equal(Object.hasOwn(attempt, 'elapsedMs'), false, label);
+  }
+});
+
+test('qualified Work keeps task and attempt IDs stable across repeated projection', () => {
+  const expectedIds = ['a2fe1341-cca2-42a0-a82f-a52319b27c1f', 'd38d30cc-054b-42d9-ae23-c34709175b4c'];
+  const first = projectFixture();
+  const replay = projectFixture();
+  const other = projectFixture({requestId: 'another-projected-work-fixture'});
+
+  assert.deepEqual([first.id, first.attempts[0].id], expectedIds);
+  assert.deepEqual([replay.id, replay.attempts[0].id], expectedIds);
+  assert.notEqual(other.id, first.id);
+  assert.notEqual(other.attempts[0].id, first.attempts[0].id);
+});
 
 test('ordinary Work projects a fixed task and receipt from the staging result', {timeout:15000}, async t => {
   const prior = process.env.BFE_STAGING_RUNNER;
