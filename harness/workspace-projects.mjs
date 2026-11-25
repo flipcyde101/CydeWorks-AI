@@ -22,6 +22,8 @@ const ALLOWED_CREATE_FIELDS=new Set(['label','root','revision']);
 const CONTROL_CHARS_PATTERN=/[\u0000-\u001f\u007f]/;
 const RESERVED_CHARS_PATTERN=/[<>:"|?*]/;
 const DOS_DEVICE_PATTERN=/^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i;
+const BIRTHTIME_NS_PATTERN=/^[1-9][0-9]{0,27}$/;
+const PROJECT_COLUMNS='id,label,root,root_dev,root_ino,root_birthtime_ns,revision,is_default,created_at,updated_at';
 
 function fail(status,code,message) {
   throw Object.assign(Error(message),{status,code});
@@ -31,11 +33,22 @@ function isPlainObject(value) {
   return value!==null&&typeof value==='object'&&!Array.isArray(value);
 }
 
-// Directory identity is the on-disk (dev, ino) pair. Path strings are never case-folded:
-// Windows supports per-directory case sensitivity, so two spellings that differ only by
-// case can name different directories.
+// A deleted directory's inode can be reused. Bind the filesystem's reported creation time
+// as well. Path strings are never case-folded because Windows can enable case sensitivity.
 function sameIdentity(a,b) {
-  return a!==null&&b!==null&&a.dev===b.dev&&a.ino===b.ino;
+  return a!==null&&b!==null&&a.dev===b.dev&&a.ino===b.ino&&a.birthtimeNs===b.birthtimeNs;
+}
+
+function validBirthtimeNs(value) {
+  return typeof value==='string'&&BIRTHTIME_NS_PATTERN.test(value);
+}
+
+function requireBirthtimeNs(directory,errStatus,code) {
+  const birthtimeNs=String(directory.birthtimeNs);
+  if(!validBirthtimeNs(birthtimeNs)) {
+    fail(errStatus,code,'The filesystem did not provide a directory creation timestamp.');
+  }
+  return birthtimeNs;
 }
 
 const PROJECT_ROOT_CODES=Object.freeze({
@@ -86,7 +99,7 @@ function lstatDirectoryChain(absolutePath,codes,errStatus) {
     if(!st.isDirectory()) {
       fail(errStatus,codes.notDirectory,'The '+codes.label+' must be a directory.');
     }
-    chain.push({path:cursor,dev:st.dev,ino:st.ino});
+    chain.push({path:cursor,dev:st.dev,ino:st.ino,birthtimeNs:st.birthtimeNs});
   }
   return chain;
 }
@@ -113,7 +126,7 @@ function canonicalDirectory(rawPath,codes,errStatus) {
   if(!sameIdentity(requestedChain.at(-1),chain.at(-1))) {
     fail(errStatus,codes.symlink,'The '+codes.label+' resolves to a different directory than requested.');
   }
-  return {path:canonical,chain,dev:chain.at(-1).dev,ino:chain.at(-1).ino};
+  return {...chain.at(-1),path:canonical,chain};
 }
 
 function normalizeLabel(rawLabel) {
@@ -206,7 +219,7 @@ export function resolveLocalRoot(rawRoot,{useTime=false}={}) {
 /**
  * Containment is decided by directory identity, never by comparing or case-folding path
  * strings. Both paths are canonicalized to link-free on-disk spellings, then the candidate's
- * actual ancestor chain must contain the project root's (dev, ino) at exactly the project's
+ * actual ancestor chain must contain the project root's identity at exactly the project's
  * canonical spelling. This stays correct for Windows case-sensitive directories, where
  * `C:\x\proj` and `C:\x\PROJ` can be different directories.
  */
@@ -226,11 +239,13 @@ export function verifyContainedRoot(projectRoot,candidateRoot,{useTime=false}={}
 }
 
 export function captureProjectRootIdentity(projectRoot,{useTime=false}={}) {
-  const canonical=canonicalDirectory(projectRoot,PROJECT_ROOT_CODES,useTime?409:400);
+  const errStatus=useTime?409:400;
+  const canonical=canonicalDirectory(projectRoot,PROJECT_ROOT_CODES,errStatus);
   return Object.freeze({
     path:canonical.path,
     dev:String(canonical.dev),
     ino:String(canonical.ino),
+    birthtimeNs:requireBirthtimeNs(canonical,errStatus,'PROJECT_ROOT_IDENTITY_UNVERIFIED'),
   });
 }
 
@@ -274,6 +289,7 @@ export function captureDirectoryIdentity(
   const errStatus=useTime?409:400;
   const rootDir=canonicalDirectory(rawDir,APPROVED_ROOT_CODES,errStatus);
   const canonical=rootDir.path;
+  const birthtimeNs=requireBirthtimeNs(rootDir,errStatus,'APPROVED_ROOT_IDENTITY_INVALID');
 
   const treeHash=createHash('sha256').update('ROOT_TREE_V1\0');
   let entryCount=0;
@@ -339,6 +355,7 @@ export function captureDirectoryIdentity(
     path:canonical,
     dev:String(rootDir.dev),
     ino:String(rootDir.ino),
+    birthtimeNs,
     treeDigest:treeHash.digest('hex'),
     entryCount,
     totalBytes,
@@ -366,12 +383,11 @@ export function verifyContainedRootIdentity(
        typeof expectedIdentity.path!=='string'||
        typeof expectedIdentity.dev!=='string'||
        typeof expectedIdentity.ino!=='string'||
+       !validBirthtimeNs(expectedIdentity.birthtimeNs)||
        typeof expectedIdentity.treeDigest!=='string') {
-      fail(409,'APPROVED_ROOT_IDENTITY_INVALID','Expected approved root identity is invalid.');
+      fail(409,'APPROVED_ROOT_IDENTITY_INVALID','Approved root identity is incomplete or invalid. Request a fresh approval.');
     }
-    if(identity.path!==expectedIdentity.path||
-       identity.dev!==expectedIdentity.dev||
-       identity.ino!==expectedIdentity.ino) {
+    if(identity.path!==expectedIdentity.path||!sameIdentity(identity,expectedIdentity)) {
       fail(409,'APPROVED_ROOT_REPLACED','Approved root directory identity changed on disk after approval.');
     }
     if(identity.treeDigest!==expectedIdentity.treeDigest||
@@ -385,9 +401,15 @@ export function verifyContainedRootIdentity(
 
 function rootIdentityState(row) {
   if(row.root===null)return 'none';
-  return row.root_dev!==null&&row.root_dev!==undefined&&row.root_ino!==null&&row.root_ino!==undefined
+  return row.root_dev!=null&&row.root_ino!=null&&validBirthtimeNs(row.root_birthtime_ns)
     ?'bound'
     :'unverified';
+}
+
+function recordedRootDiffers(row,identity) {
+  return (row.root_dev!=null&&row.root_dev!==identity.dev)||
+    (row.root_ino!=null&&row.root_ino!==identity.ino)||
+    (row.root_birthtime_ns!=null&&row.root_birthtime_ns!==identity.birthtimeNs);
 }
 
 function rowToProject(row) {
@@ -397,6 +419,7 @@ function rowToProject(row) {
     root:row.root,
     rootDev:row.root_dev??null,
     rootIno:row.root_ino??null,
+    rootBirthtimeNs:row.root_birthtime_ns??null,
     rootIdentityState:rootIdentityState(row),
     revision:row.revision,
     isDefault:row.is_default===1,
@@ -424,6 +447,7 @@ export class WorkspaceProjects {
           root TEXT UNIQUE,
           root_dev TEXT,
           root_ino TEXT,
+          root_birthtime_ns TEXT,
           revision TEXT,
           is_default INTEGER NOT NULL DEFAULT 0 CHECK(is_default IN (0,1)),
           created_at TEXT NOT NULL,
@@ -436,15 +460,19 @@ export class WorkspaceProjects {
       if(!existingCols.has('root_ino')) {
         this.db.exec('ALTER TABLE workspace_projects ADD COLUMN root_ino TEXT');
       }
+      if(!existingCols.has('root_birthtime_ns')) {
+        this.db.exec('ALTER TABLE workspace_projects ADD COLUMN root_birthtime_ns TEXT');
+      }
       this.db.prepare(
-        `INSERT OR IGNORE INTO workspace_projects (id,label,root,root_dev,root_ino,revision,is_default,created_at,updated_at)
-         VALUES (?,?,?,?,?,?,1,?,?)`
+        `INSERT OR IGNORE INTO workspace_projects (id,label,root,root_dev,root_ino,root_birthtime_ns,revision,is_default,created_at,updated_at)
+         VALUES (?,?,?,?,?,?,?,1,?,?)`
       ).run(
         DEFAULT_PROJECT_ID,
         DEFAULT_PROJECT_LABEL,
         defaultIdentity?.path??null,
         defaultIdentity?.dev??null,
         defaultIdentity?.ino??null,
+        defaultIdentity?.birthtimeNs??null,
         null,
         nowIso,
         nowIso
@@ -472,7 +500,7 @@ export class WorkspaceProjects {
 
   listProjects() {
     const rows=this.db.prepare(
-      'SELECT id,label,root,root_dev,root_ino,revision,is_default,created_at,updated_at FROM workspace_projects ORDER BY is_default DESC,created_at ASC,id ASC'
+      `SELECT ${PROJECT_COLUMNS} FROM workspace_projects ORDER BY is_default DESC,created_at ASC,id ASC`
     ).all();
     return Object.freeze({
       defaultProjectId:DEFAULT_PROJECT_ID,
@@ -483,7 +511,7 @@ export class WorkspaceProjects {
   getProject(id) {
     normalizeProjectId(id);
     const row=this.db.prepare(
-      'SELECT id,label,root,root_dev,root_ino,revision,is_default,created_at,updated_at FROM workspace_projects WHERE id=?'
+      `SELECT ${PROJECT_COLUMNS} FROM workspace_projects WHERE id=?`
     ).get(id);
     return row?rowToProject(row):null;
   }
@@ -495,13 +523,11 @@ export class WorkspaceProjects {
   }
 
   /**
-   * Rows migrated from schemas without root_dev/root_ino never recorded which directory
-   * they named, so the current directory at that path cannot be trusted implicitly. Such
-   * rows fail closed until an owner calls revalidateProjectRoot.
+   * Migrated rows without a complete identity hold until the owner revalidates the root.
    */
   verifyProjectRootIdentity(project,{useTime=false}={}) {
     if(!project||project.root===null)return null;
-    if(project.rootDev===null||project.rootIno===null) {
+    if(project.rootDev===null||project.rootIno===null||!validBirthtimeNs(project.rootBirthtimeNs)) {
       fail(
         409,
         'PROJECT_ROOT_IDENTITY_UNVERIFIED',
@@ -509,7 +535,7 @@ export class WorkspaceProjects {
       );
     }
     const current=captureProjectRootIdentity(project.root,{useTime});
-    if(current.dev!==project.rootDev||current.ino!==project.rootIno) {
+    if(!sameIdentity(current,{dev:project.rootDev,ino:project.rootIno,birthtimeNs:project.rootBirthtimeNs})) {
       fail(409,'PROJECT_ROOT_REPLACED','Registered project root directory identity changed on disk.');
     }
     if(current.path!==project.root) {
@@ -524,11 +550,11 @@ export class WorkspaceProjects {
 
   #identityConflict(identity,excludeId) {
     const bound=this.db.prepare(
-      'SELECT id FROM workspace_projects WHERE root_dev=? AND root_ino=? AND id IS NOT ?'
-    ).get(identity.dev,identity.ino,excludeId);
+      'SELECT id FROM workspace_projects WHERE root_dev=? AND root_ino=? AND root_birthtime_ns=? AND id IS NOT ?'
+    ).get(identity.dev,identity.ino,identity.birthtimeNs,excludeId);
     if(bound)return bound.id;
     const unbound=this.db.prepare(
-      'SELECT id,root FROM workspace_projects WHERE root IS NOT NULL AND (root_dev IS NULL OR root_ino IS NULL) AND id IS NOT ?'
+      'SELECT id,root FROM workspace_projects WHERE root IS NOT NULL AND (root_dev IS NULL OR root_ino IS NULL OR root_birthtime_ns IS NULL) AND id IS NOT ?'
     ).all(excludeId);
     for(const row of unbound) {
       let other;
@@ -537,7 +563,7 @@ export class WorkspaceProjects {
       } catch {
         continue;
       }
-      if(other.dev===identity.dev&&other.ino===identity.ino)return row.id;
+      if(sameIdentity(other,identity))return row.id;
     }
     return null;
   }
@@ -547,8 +573,7 @@ export class WorkspaceProjects {
    * stored spelling is not canonical. The owner supplies the root path and the revision they
    * reviewed; both must match the stored record, and the path must resolve link-free to the
    * same directory the stored root names now. This re-anchors trust at the moment of owner
-   * confirmation. It cannot prove the directory is the one originally registered, because
-   * the legacy row never recorded that identity.
+   * confirmation. A legacy row cannot prove the original directory's complete identity.
    */
   revalidateProjectRoot(id,input) {
     normalizeProjectId(id);
@@ -560,7 +585,7 @@ export class WorkspaceProjects {
     const confirmed=captureProjectRootIdentity(input.root);
     return this.transaction(()=>{
       const existing=this.db.prepare(
-        'SELECT id,label,root,root_dev,root_ino,revision,is_default,created_at,updated_at FROM workspace_projects WHERE id=?'
+        `SELECT ${PROJECT_COLUMNS} FROM workspace_projects WHERE id=?`
       ).get(id);
       if(!existing)fail(404,'PROJECT_NOT_FOUND','Project not found.');
       if(existing.root===null) {
@@ -571,7 +596,7 @@ export class WorkspaceProjects {
       }
       const state=rootIdentityState(existing);
       if(state==='bound'&&existing.root===confirmed.path) {
-        if(existing.root_dev!==confirmed.dev||existing.root_ino!==confirmed.ino) {
+        if(recordedRootDiffers(existing,confirmed)) {
           fail(409,'PROJECT_ROOT_REPLACED','Registered project root directory identity changed on disk.');
         }
         return Object.freeze({revalidated:false,project:rowToProject(existing)});
@@ -582,10 +607,10 @@ export class WorkspaceProjects {
       } catch(error) {
         fail(409,'PROJECT_ROOT_REVALIDATION_FAILED','Registered project root could not be safely resolved: '+(error.code??'UNKNOWN')+'.');
       }
-      if(stored.path!==confirmed.path||stored.dev!==confirmed.dev||stored.ino!==confirmed.ino) {
+      if(stored.path!==confirmed.path||!sameIdentity(stored,confirmed)) {
         fail(409,'PROJECT_ROOT_CONFLICT','Confirmed root is not the directory named by the registered project root.');
       }
-      if(state==='bound'&&(existing.root_dev!==confirmed.dev||existing.root_ino!==confirmed.ino)) {
+      if(recordedRootDiffers(existing,confirmed)) {
         fail(409,'PROJECT_ROOT_REPLACED','Registered project root directory identity changed on disk.');
       }
       const clash=this.db.prepare('SELECT id FROM workspace_projects WHERE root=? AND id!=?').get(confirmed.path,id);
@@ -594,8 +619,8 @@ export class WorkspaceProjects {
       }
       const nowIso=this.#nowIso();
       this.db.prepare(
-        'UPDATE workspace_projects SET root=?,root_dev=?,root_ino=?,updated_at=? WHERE id=?'
-      ).run(confirmed.path,confirmed.dev,confirmed.ino,nowIso,id);
+        'UPDATE workspace_projects SET root=?,root_dev=?,root_ino=?,root_birthtime_ns=?,updated_at=? WHERE id=?'
+      ).run(confirmed.path,confirmed.dev,confirmed.ino,confirmed.birthtimeNs,nowIso,id);
       return Object.freeze({
         revalidated:true,
         project:rowToProject({
@@ -603,6 +628,7 @@ export class WorkspaceProjects {
           root:confirmed.path,
           root_dev:confirmed.dev,
           root_ino:confirmed.ino,
+          root_birthtime_ns:confirmed.birthtimeNs,
           updated_at:nowIso,
         }),
       });
@@ -619,7 +645,7 @@ export class WorkspaceProjects {
     const revision=normalizeRevision(input.revision);
     return this.transaction(()=>{
       const existing=this.db.prepare(
-        'SELECT id,label,root,root_dev,root_ino,revision,is_default,created_at,updated_at FROM workspace_projects WHERE root=?'
+        `SELECT ${PROJECT_COLUMNS} FROM workspace_projects WHERE root=?`
       ).get(root);
       if(existing) {
         if(rootIdentityState(existing)!=='bound') {
@@ -629,7 +655,7 @@ export class WorkspaceProjects {
             'This local root is registered without a recorded directory identity. Revalidate it instead.'
           );
         }
-        if(existing.root_dev!==identity.dev||existing.root_ino!==identity.ino) {
+        if(recordedRootDiffers(existing,identity)) {
           fail(409,'PROJECT_ROOT_REPLACED','Registered project root directory at this path was replaced on disk.');
         }
         if(existing.label===label&&existing.revision===revision) {
@@ -644,9 +670,9 @@ export class WorkspaceProjects {
       normalizeProjectId(id);
       const nowIso=this.#nowIso();
       this.db.prepare(
-        `INSERT INTO workspace_projects (id,label,root,root_dev,root_ino,revision,is_default,created_at,updated_at)
-         VALUES (?,?,?,?,?,?,0,?,?)`
-      ).run(id,label,root,identity.dev,identity.ino,revision,nowIso,nowIso);
+        `INSERT INTO workspace_projects (id,label,root,root_dev,root_ino,root_birthtime_ns,revision,is_default,created_at,updated_at)
+         VALUES (?,?,?,?,?,?,?,0,?,?)`
+      ).run(id,label,root,identity.dev,identity.ino,identity.birthtimeNs,revision,nowIso,nowIso);
       return Object.freeze({
         created:true,
         project:rowToProject({
@@ -655,6 +681,7 @@ export class WorkspaceProjects {
           root,
           root_dev:identity.dev,
           root_ino:identity.ino,
+          root_birthtime_ns:identity.birthtimeNs,
           revision,
           is_default:0,
           created_at:nowIso,
@@ -669,7 +696,7 @@ export class WorkspaceProjects {
     const nextRevision=normalizeRevision(revision);
     return this.transaction(()=>{
       const existing=this.db.prepare(
-        'SELECT id,label,root,root_dev,root_ino,revision,is_default,created_at,updated_at FROM workspace_projects WHERE id=?'
+        `SELECT ${PROJECT_COLUMNS} FROM workspace_projects WHERE id=?`
       ).get(id);
       if(!existing)fail(404,'PROJECT_NOT_FOUND','Project not found.');
       const nowIso=this.#nowIso();

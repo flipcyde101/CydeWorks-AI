@@ -75,6 +75,8 @@ From `harness`, run `npm test`. The [delivery ledger](docs/build-status.json) re
 
 Route portable Linux validation through GITHUB Work Test Lab. Run `npm test` from `harness` and `node --test tools/status-board/server.test.mjs` from the repository root on a pinned Node 24 image. Record the exact source revision, approved build scope and result in the delivery ledger.
 
+Project-root and approved-directory bindings include Node's reported `birthtimeNs` along with the device and inode. Earlier project registrations require owner revalidation, and older directory-bound grants require fresh approval. Node may substitute the change timestamp or zero when a filesystem lacks creation time. CydeWorks rejects zero. Execution containment still depends on the separate runner isolation boundary.
+
 Use the physical Dell to qualify Windows OpenCode lifecycle behavior, Stop and restart recovery, the real local model, and authenticated browser workflows. Keep signing and release acceptance tied to the target platform.
 
 ## License

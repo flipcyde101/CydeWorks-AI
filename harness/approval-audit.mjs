@@ -120,7 +120,7 @@ function resolveAndVerifyRootIdentities(project,roots,{useTime=false}={}) {
   for(const root of roots) {
     const identity=verifyContainedRootIdentity(project.root,root,null,{useTime});
     // Deduplicate by on-disk identity, never by case-folded path text.
-    const mapKey=identity.dev+':'+identity.ino;
+    const mapKey=identity.dev+':'+identity.ino+':'+identity.birthtimeNs;
     const prior=byPath.get(mapKey);
     if(prior&&prior.path!==identity.path) {
       fail(useTime?409:400,'INVALID_APPROVED_ROOTS','Approved roots name one directory through different spellings.');
@@ -1008,10 +1008,14 @@ export class ApprovalAuditStore {
       if(project.root===null) {
         fail(409,'PROJECT_ROOT_REPLACED','Registered project root is missing after approval.');
       }
+      if(typeof grant.projectRootIdentity.birthtimeNs!=='string') {
+        fail(409,'GRANT_INTEGRITY_ERROR','Approval grant lacks the current directory identity binding. Request a fresh approval.');
+      }
       const currentProjectRoot=this.projects.verifyProjectRootIdentity(project,{useTime:true});
       if(currentProjectRoot.path!==grant.projectRootIdentity.path||
          currentProjectRoot.dev!==grant.projectRootIdentity.dev||
-         currentProjectRoot.ino!==grant.projectRootIdentity.ino) {
+         currentProjectRoot.ino!==grant.projectRootIdentity.ino||
+         currentProjectRoot.birthtimeNs!==grant.projectRootIdentity.birthtimeNs) {
         fail(409,'PROJECT_ROOT_REPLACED','Registered project root directory identity changed after approval.');
       }
     } else if(project.root!==null) {

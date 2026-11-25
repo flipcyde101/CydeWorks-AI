@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {randomUUID,createHash} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
-import {existsSync,mkdirSync,mkdtempSync,renameSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
+import {existsSync,lstatSync,mkdirSync,mkdtempSync,renameSync,rmSync,symlinkSync,writeFileSync} from 'node:fs';
 import {join,parse,resolve} from 'node:path';
 import {fileURLToPath,pathToFileURL} from 'node:url';
 import {Worker} from 'node:worker_threads';
@@ -908,10 +908,12 @@ test('5-minute single-use action grants verify actual artifact digest, bind sess
     assert.throws(()=>db.prepare('UPDATE approval_action_consumptions SET consumed_at_ms=0 WHERE grant_id=?').run(grant.grantId),/immutable/);
 
     // Same-path ordinary directory replacement between action approval and consumption fails closed.
-    const samePathGrant=audit.issueActionGrant(validActionInput({
+    const replacementInput=validActionInput({
       projectId:project.id,
       approvedRoots:[repoOther],
-    }));
+    });
+    registerActionScopeFromInput(host,projects,replacementInput);
+    const samePathGrant=audit.issueActionGrant(replacementInput);
     rmSync(repoOther,{recursive:true,force:true});
     mkdirSync(repoOther);
     assert.throws(()=>audit.consumeActionGrant(consumeArgsFromGrant(samePathGrant)),{status:409,code:'APPROVED_ROOT_REPLACED'});
@@ -1669,14 +1671,30 @@ test('llamacpp fingerprint binding, tampered grants/claims, action grant replay/
     assert.throws(()=>audit.consumeActionGrant(consumeArgsFromGrant(g1)),{status:409,code:'POLICY_CHANGED'});
     audit.setPolicyVersion(DEFAULT_POLICY_VERSION);
 
+    // An approval's own identity must still match when the current project record is valid.
+    const grantScope=validActionInput({projectId:project.id,approvedRoots:[]});
+    registerActionScopeFromInput(host,projects,grantScope);
+    const currentIdentity=projects.verifyProjectRootIdentity(project);
+    const oldIdentity=t.mock.method(projects,'verifyProjectRootIdentity',()=>({
+      ...currentIdentity,birthtimeNs:String(BigInt(currentIdentity.birthtimeNs)-1n),
+    }),{times:1});
+    const staleIdentityGrant=audit.issueActionGrant(grantScope);
+    assert.equal(oldIdentity.mock.callCount(),1);
+    assert.throws(()=>audit.consumeActionGrant(consumeArgsFromGrant(staleIdentityGrant)),{
+      status:409,code:'PROJECT_ROOT_REPLACED',
+    });
+    assert.equal(audit.readGrant(staleIdentityGrant.grantId).consumedAt,null);
+
     // Replacing registered project.root itself at the same path fails closed on both attempt and action use.
     const replacedRootDir=join(scratch,'repo-self-replace');
     mkdirSync(replacedRootDir);
     const {project:selfReplaceProj}=projects.registerProject({label:'SelfReplace',root:replacedRootDir,revision:GIT_REV});
-    const srAction=audit.issueActionGrant(validActionInput({
+    const replacementInput=validActionInput({
       projectId:selfReplaceProj.id,
       approvedRoots:[],
-    }));
+    });
+    registerActionScopeFromInput(host,projects,replacementInput);
+    const srAction=audit.issueActionGrant(replacementInput);
     rmSync(replacedRootDir,{recursive:true,force:true});
     mkdirSync(replacedRootDir);
     assert.throws(()=>audit.consumeActionGrant(consumeArgsFromGrant(srAction)),{status:409,code:'PROJECT_ROOT_REPLACED'});
@@ -1888,6 +1906,7 @@ test('migrated project rows without a recorded root identity fail closed until a
   mkdirSync(otherDir);
   const dbPath=join(scratch,'legacy-projects.sqlite');
   const legacyId='legacy-project-1';
+  const inodeOnlyId='inode-only-project';
   const createdIso=new Date(1_795_000_000_000).toISOString();
   const oldDb=new DatabaseSync(dbPath);
   try {
@@ -1896,6 +1915,8 @@ test('migrated project rows without a recorded root identity fail closed until a
         id TEXT PRIMARY KEY,
         label TEXT NOT NULL,
         root TEXT UNIQUE,
+        root_dev TEXT,
+        root_ino TEXT,
         revision TEXT,
         is_default INTEGER NOT NULL DEFAULT 0 CHECK(is_default IN (0,1)),
         created_at TEXT NOT NULL,
@@ -1904,6 +1925,10 @@ test('migrated project rows without a recorded root identity fail closed until a
     oldDb.prepare(
       'INSERT INTO workspace_projects (id,label,root,revision,is_default,created_at,updated_at) VALUES (?,?,?,?,0,?,?)'
     ).run(legacyId,'Legacy Repo',resolveLocalRoot(projectDir),GIT_REV,createdIso,createdIso);
+    const {dev,ino}=lstatSync(otherDir,{bigint:true});
+    oldDb.prepare(
+      'INSERT INTO workspace_projects (id,label,root,root_dev,root_ino,revision,is_default,created_at,updated_at) VALUES (?,?,?,?,?,?,0,?,?)'
+    ).run(inodeOnlyId,'Inode Only',resolveLocalRoot(otherDir),String(dev),String(ino),GIT_REV,createdIso,createdIso);
   } finally {
     oldDb.close();
   }
@@ -1916,6 +1941,17 @@ test('migrated project rows without a recorded root identity fail closed until a
     assert.equal(legacy.rootDev,null);
     assert.throws(()=>projects.verifyProjectRootIdentity(legacy),{status:409,code:'PROJECT_ROOT_IDENTITY_UNVERIFIED'});
     assert.throws(()=>projects.approvedRoots(legacyId),{status:409,code:'PROJECT_ROOT_IDENTITY_UNVERIFIED'});
+    const inodeOnly=projects.requireProject(inodeOnlyId);
+    assert.equal(inodeOnly.rootIdentityState,'unverified');
+    assert.ok(inodeOnly.rootDev&&inodeOnly.rootIno);
+    assert.throws(()=>projects.approvedRoots(inodeOnlyId),{status:409,code:'PROJECT_ROOT_IDENTITY_UNVERIFIED'});
+    const inodeOnlyRevalidation=projects.revalidateProjectRoot(inodeOnlyId,{root:otherDir,revision:GIT_REV});
+    assert.equal(inodeOnlyRevalidation.revalidated,true);
+    assert.match(inodeOnlyRevalidation.project.rootBirthtimeNs,/^[1-9][0-9]+$/);
+    assert.deepEqual(projects.approvedRoots(inodeOnlyId),[resolveLocalRoot(otherDir)]);
+    db.prepare('UPDATE workspace_projects SET root_birthtime_ns=? WHERE id=?').run('invalid',inodeOnlyId);
+    assert.equal(projects.requireProject(inodeOnlyId).rootIdentityState,'unverified');
+    assert.throws(()=>projects.approvedRoots(inodeOnlyId),{status:409,code:'PROJECT_ROOT_IDENTITY_UNVERIFIED'});
 
     const attemptInput=validAttemptInput({projectId:legacyId,approvedRoots:[join(projectDir,'src')]});
     registerScopeFromInput(host,projects,attemptInput);
@@ -1973,6 +2009,7 @@ test('migrated project rows without a recorded root identity fail closed until a
 
     const issued=audit.issueAttemptGrant(attemptInput);
     assert.equal(issued.grant.projectRootIdentity.ino,revalidated.project.rootIno);
+    assert.equal(issued.grant.projectRootIdentity.birthtimeNs,revalidated.project.rootBirthtimeNs);
 
     // Once bound, same-path replacement is detected again and cannot be re-anchored by revalidation.
     rmSync(projectDir,{recursive:true,force:true});
