@@ -13,7 +13,10 @@ const candidate=(parts,finishReason)=>({candidates:[{index:0,content:{parts},fin
 test('Gemini requires a configured SDK method and accepts the inclusive deadline bound',()=>{
   const models={generateContentStream:stream()};
   assert.doesNotThrow(()=>createGeminiStream({model,models,deadlineMs:180_000}));
-  assert.throws(()=>createGeminiStream({model,models:{}}),TypeError);
+  const configurationError={name:'TypeError',message:'Configure one Gemini model and a bounded SDK client.'};
+  assert.throws(()=>createGeminiStream({model,models:{}}), configurationError);
+  for(const invalidModel of ['gemini/',Object(model)])
+    assert.throws(()=>createGeminiStream({model:invalidModel,models}),configurationError);
   for(const deadlineMs of [0,1.5,180_001,Infinity])
     assert.throws(()=>createGeminiStream({model,models,deadlineMs}),TypeError);
 });
