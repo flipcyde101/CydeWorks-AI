@@ -1685,7 +1685,7 @@ test('llamacpp fingerprint binding, tampered grants/claims, action grant replay/
     });
     assert.equal(audit.readGrant(staleIdentityGrant.grantId).consumedAt,null);
 
-    // Replacing registered project.root itself at the same path fails closed on both attempt and action use.
+    // An unconsumed action grant requires the currently registered project root.
     const replacedRootDir=join(scratch,'repo-self-replace');
     mkdirSync(replacedRootDir);
     const {project:selfReplaceProj}=projects.registerProject({label:'SelfReplace',root:replacedRootDir,revision:GIT_REV});
@@ -1695,9 +1695,13 @@ test('llamacpp fingerprint binding, tampered grants/claims, action grant replay/
     });
     registerActionScopeFromInput(host,projects,replacementInput);
     const srAction=audit.issueActionGrant(replacementInput);
-    rmSync(replacedRootDir,{recursive:true,force:true});
+    // Keep the original alive to give the replacement a distinct filesystem identity.
+    const priorRoot=join(scratch,'repo-self-replace-original');
+    renameSync(replacedRootDir,priorRoot);
     mkdirSync(replacedRootDir);
+    assert.ok(existsSync(priorRoot));
     assert.throws(()=>audit.consumeActionGrant(consumeArgsFromGrant(srAction)),{status:409,code:'PROJECT_ROOT_REPLACED'});
+    assert.equal(audit.readGrant(srAction.grantId).consumedAt,null);
 
     db.exec('DROP TRIGGER approval_claims_immutable_identity');
     db.prepare('UPDATE approval_claims SET attempt_id=? WHERE claim_id=?').run(randomUUID(),llama.claim.claimId);
