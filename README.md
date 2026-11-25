@@ -73,6 +73,10 @@ The Electron desktop directory is source and a dependency lockfile only. Native 
 
 From `harness`, run `npm test`. The [delivery ledger](docs/build-status.json) records the latest test results and the scope of each verified check.
 
+Route portable Linux validation through GITHUB Work Test Lab. Run `npm test` from `harness` and `node --test tools/status-board/server.test.mjs` from the repository root on a pinned Node 24 image. Record the exact source revision, approved build scope and result in the delivery ledger.
+
+Use the physical Dell to qualify Windows OpenCode lifecycle behavior, Stop and restart recovery, the real local model, and authenticated browser workflows. Keep signing and release acceptance tied to the target platform.
+
 ## License
 
 The CydeWorks AI source in this repository is available under the [MIT License](LICENSE).
