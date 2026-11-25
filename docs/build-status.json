@@ -1,8 +1,8 @@
 {
   "version": 1,
   "startedAt": "2026-11-25T01:56:33.000Z",
-  "updatedAt": "2026-11-25T02:49:09.853Z",
-  "current": "The local Work build is verified in the fixture and synthetic HTTP runs. The pinned Dell test is held at its memory preflight.",
+  "updatedAt": "2026-11-25T02:53:12.755Z",
+  "current": "Work and the staging screen passed browser checks against the synthetic API. The fixed real-model test remains held on the Dell.",
   "activity": [
     {
       "at": "2026-11-25T01:56:33.000Z",
@@ -26,6 +26,10 @@
       "at": "2026-11-25T02:49:09.853Z",
       "text": "Node 24.19.0 ran 464 workspace tests with zero failures and one skip. The browser fixture verified keyboard citation navigation. The independent reviewer cleared the focused fixes.",
       "completedChecks": 1
+    },
+    {
+      "at": "2026-11-25T02:53:12.755Z",
+      "text": "The browser exercised scope approval, one checked two-file result, acceptance, the v2 receipt in Usage, Connections, and Lock across two views. The model and protected checks in this browser test were synthetic."
     }
   ],
   "packages": [
@@ -72,7 +76,7 @@
           "title": "Session Lock across views",
           "state": "verified",
           "next": "Lock revokes the shared browser session and clears the current Work, staging or legacy view.",
-          "evidence": "Synthetic tests cover lost confirmation, idle expiry, delayed Restore, stale downloads and same-origin Lock notification. Browser startup trust is a separate gate."
+          "evidence": "Verified browser concealment across Work and staging. Targeted tests cover lost confirmation, idle expiry, delayed Restore, stale downloads and same-origin notification."
         },
         {
           "id": "draft-replay",
@@ -111,7 +115,7 @@
           "title": "Fixed two-file task in Work",
           "state": "verified",
           "next": "Open the built-in two-file task in Work when the qualified staging profile is enabled.",
-          "evidence": "Synthetic HTTP tests cover fixed scope, one attempt, explicit review, the Connections fallback and an acceptance gate on both patch download paths."
+          "evidence": "Authenticated synthetic HTTP and browser checks verified one approved attempt, explicit review, patch download permission, the v2 receipt and the Connections fallback."
         },
         {
           "id": "runner-receipt",
@@ -218,7 +222,7 @@
           "title": "Gemini streaming contract",
           "state": "verified",
           "next": "The offline contract is ready for a later approved Google project connection.",
-          "evidence": "Six synthetic tests validate one SDK call, Stop, revocation, missing usage, quota, and refusal of unsupported payloads. No live Gemini route is exposed."
+          "evidence": "Synthetic tests validate one SDK call, Stop, revocation, missing and malformed usage, quota, and refusal of unsupported payloads. Live connection qualification is separate."
         },
         {
           "id": "gemini-live",

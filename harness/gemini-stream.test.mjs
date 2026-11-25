@@ -10,6 +10,14 @@ const model='gemini-stream-fixture';
 const stream=(...chunks)=>async function*(){yield* chunks;};
 const candidate=(parts,finishReason)=>({candidates:[{index:0,content:{parts},finishReason}]});
 
+test('Gemini requires a configured SDK method and accepts the inclusive deadline bound',()=>{
+  const models={generateContentStream:stream()};
+  assert.doesNotThrow(()=>createGeminiStream({model,models,deadlineMs:180_000}));
+  assert.throws(()=>createGeminiStream({model,models:{}}),TypeError);
+  for(const deadlineMs of [0,1.5,180_001,Infinity])
+    assert.throws(()=>createGeminiStream({model,models,deadlineMs}),TypeError);
+});
+
 test('Gemini requests one text stream and counts cumulative observations once',async()=>{
   const requests=[];
   const generate=stream(
@@ -32,13 +40,15 @@ test('missing and contradictory usage stay unknown independently of completed te
   const missing=createGeminiStream({model,models:{generateContentStream:stream(candidate([{text:'Done'}],'STOP'))}});
   assert.equal((await missing(scope())).usage,null);
   const run=createGeminiStream({model,models:{generateContentStream:stream(
-    {usageMetadata:{promptTokenCount:7,candidatesTokenCount:2}},
+    {usageMetadata:{promptTokenCount:7,candidatesTokenCount:2,cachedContentTokenCount:-1,thoughtsTokenCount:'5'}},
     {...candidate([{text:'Done'}],'STOP'),usageMetadata:{promptTokenCount:6,candidatesTokenCount:3}},
     {usageMetadata:{promptTokenCount:7}},
   )}});
   const {usage}=await run(scope());
   assert.equal(usage.input,null);
   assert.equal(usage.output,3);
+  assert.equal(usage.cached,null);
+  assert.equal(usage.reasoning,null);
 });
 
 test('missing terminal evidence and unexpected output never yield a usable proposal',async()=>{
