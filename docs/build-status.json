@@ -1,8 +1,8 @@
 {
   "version": 1,
   "startedAt": "2026-11-25T01:56:33.000Z",
-  "updatedAt": "2026-11-25T04:06:51.515Z",
-  "current": "Linux approval checks now pass. Cloud Build passed all 466 harness tests and all 3 dashboard tests in 51.8 seconds.",
+  "updatedAt": "2026-11-25T06:07:53.649Z",
+  "current": "The D: Work test passed with real OpenCode and local Qwen. All 12 protected checks passed, the accepted patch replayed after restart, and Stop verified cleanup.",
   "activity": [
     {
       "at": "2026-11-25T01:56:33.000Z",
@@ -54,6 +54,11 @@
     {
       "at": "2026-11-25T04:03:55.753971Z",
       "text": "Cloud Build 3d834ab4-040c-4c31-a785-eeb328a9e712 verified all 231 source files on commit 91ecb15. The four previously failing approval checks passed, both portable suites exited 0, and both rechecked the same files after testing.",
+      "completedChecks": 1
+    },
+    {
+      "at": "2026-11-25T06:05:56.7400543Z",
+      "text": "The real Dell Work run 5121bca3c64a on fd6ca4c passed all 12 protected cases. It saved the checked two-file patch, verified the receipt, replayed once after restart without redispatch, and verified cleanup after Stop during live inference.",
       "completedChecks": 1
     }
   ],
@@ -153,8 +158,9 @@
         {
           "id": "runner-dell",
           "title": "New Dell Work qualification",
-          "state": "blocked",
-          "next": "The latest measured Dell headroom was 3.85 GiB. The pinned worker and model need at least 4 GiB. The Linux lab can qualify the portable suite."
+          "state": "verified",
+          "next": "Use the recorded fixed two-file workflow as the Dell acceptance baseline.",
+          "evidence": "Live headless Edge passed in 45.3 seconds on fd6ca4c. Pinned local Qwen3-4B and OpenCode produced a checked two-file patch, returned an accepted receipt, verified cross-view Lock, replayed after service restart, and verified cleanup after Stop. Evidence run 5121bca3c64a."
         }
       ]
     },
@@ -365,7 +371,7 @@
           "id": "release",
           "title": "Release evidence and handoff",
           "state": "waiting",
-          "next": "Qualify the real Dell worker and local model for release, then complete the Windows signing and rollback checks.",
+          "next": "Complete the signed Windows install and rollback checks, then collect owner acceptance.",
           "evidence": "Linux Cloud Build 3d834ab4-040c-4c31-a785-eeb328a9e712, commit 91ecb15, Node 24.22.3. Harness 466 of 466 and dashboard 3 of 3 passed. Both suites verified the 231 source files after testing. The five-minute build finished in 51.8 seconds."
         }
       ]
