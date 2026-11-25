@@ -14,6 +14,19 @@ function stableId(label, requestId) {
 
 export const qualifiedTaskId = requestId => stableId('qualified-work-task', requestId);
 
+export function authorizeQualifiedApply(task, body) {
+  const fail = (status, message) => { throw Object.assign(Error(message), {status}); };
+  if (!body || Array.isArray(body) || typeof body !== 'object' ||
+      Object.keys(body).sort().join(',') !== 'artifactHash,attemptId,baseRevision,branch,confirmed,version' ||
+      body.confirmed !== true) fail(400,'Confirm the accepted patch and local review branch.');
+  const run = task?.qualified;
+  if (task?.status !== 'accepted' || !run?.apply || run.apply.state === 'blocked' ||
+      task.version !== body.version || task.attempts.at(-1)?.id !== body.attemptId ||
+      run.patchSha256 !== body.artifactHash || run.baseRevision !== body.baseRevision ||
+      run.apply.branch !== body.branch) fail(409,'Refresh Work and review the current accepted patch and destination.');
+  return {artifactHash:body.artifactHash,baseRevision:body.baseRevision,branch:body.branch};
+}
+
 export function projectCheckedPatchReview(checked) {
   const proof = checked.verification;
   const protectedChecks = proof?.provenanceAuthenticated === true && proof.passed === true &&
@@ -37,7 +50,7 @@ export function projectQualifiedWork(stage) {
 
   const source = JSON.stringify({base:stage.baseRevision,files:stage.files});
   const task = {
-    id:stage.taskId,title:'Repair measurement limits',kind:'change',workflow:'qualified-two-file',status,
+    id:stage.taskId,title:stage.layout==='nested'?'Repair package measurements':'Repair measurement limits',kind:'change',workflow:'qualified-two-file',status,
     source,sourceHash:hash(source),request:stage.request,filename:'measurement-limits.patch',
     expected:'The host checks the two-file proposal against the protected fixture cases.',
     qualified:stage,attempts:[],events:[],live:null,

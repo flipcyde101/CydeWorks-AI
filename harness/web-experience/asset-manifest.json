@@ -1,7 +1,7 @@
 [
   {
     "file": "app.js",
-    "sha256": "437401b5c18f7cb821f4d3294da7cae9edaa1a4f4b03463a2bd101bf4a7d17cc"
+    "sha256": "aead7388d6db8b570b86ad1ca79db4170cd9e4fafacada744efdc74ad397a4f4"
   },
   {
     "file": "favicon.svg",
@@ -17,7 +17,7 @@
   },
   {
     "file": "adapters/http.js",
-    "sha256": "2d6fbca46aa604c136f5b2c082c7db1455d6f64e0333af7be5f295990e18e614"
+    "sha256": "7063461f914faf1ebb580a9591d0deaa59c508d05f855637796e5faca36f8627"
   },
   {
     "file": "adapters/slots.js",
@@ -165,6 +165,6 @@
   },
   {
     "file": "views/qualified.js",
-    "sha256": "73237af1675fca089cb0448a91330e3e21c6c9e17588814f10b3c8b7dfde5593"
+    "sha256": "ed457f9f7a6f339e3547d4fd7ad2b8e08af3e534af093e7fe49637633ee5d581"
   }
 ]

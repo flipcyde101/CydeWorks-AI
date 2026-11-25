@@ -49,7 +49,7 @@ function attest(python, key, envelope, signal) {
 }
 
 export async function checkOwnedProposal({python, scope, claimId, nonce, candidateFiles, original,
-  baseRepoDir, scratchRoot, signal}) {
+  baseRepoDir, scratchRoot, signal, layout}) {
   signal.throwIfAborted();
   const key = randomBytes(32);
   const claimRecord = {claimId, scope:scope.scope, scopeHash:scope.scopeHash};
@@ -59,7 +59,7 @@ export async function checkOwnedProposal({python, scope, claimId, nonce, candida
     const evidence = await attest(python,key,{baseFilesBase64:encode(original), candidateFilesBase64:encode(candidateFiles),
       claim:claimRecord, invocationNonce:nonce},signal);
     signal.throwIfAborted();
-    const options = {baseRepoDir,baseRevision:scope.scope.baseRevision,candidateFiles,scratchRoot};
+    const options = {baseRepoDir,baseRevision:scope.scope.baseRevision,candidateFiles,scratchRoot,layout};
     const {patch} = buildCandidatePatch(options);
     const checked = verifyAndBindPatch({...options, controller, evidence, patch, approvedCases:FIXED_CASES});
     signal.throwIfAborted();

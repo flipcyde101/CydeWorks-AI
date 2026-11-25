@@ -14,11 +14,14 @@ import {
 } from './host-evidence-authenticator.mjs';
 import {
   APPROVED_FIXTURE_FILES,
+  applyFixturePatch,
   assertSafeFixtureRelativePath,
   buildCandidatePatch,
   buildScope,
   computeSortedFileDigests,
+  createFixtureBase,
   createVerifiedPatchController,
+  fixtureApplyStatus,
   validatePatchAllowlist,
   verifyAndBindPatch,
 } from './verified-patch.mjs';
@@ -53,10 +56,10 @@ const APPROVED_CASES = Object.freeze([
   ['normalize', 'bad', 0], ['normalize', null, 0], ['normalize', '', 0],
 ]);
 
-function git(cwd, args) {
+function git(cwd, args, input) {
   return execFileSync(GIT_BIN, ['--no-optional-locks', '-c', `core.hooksPath=${NULL_DEV}`,
     '-c', 'core.autocrlf=false', '-c', 'core.eol=lf', '-c', 'core.symlinks=false', ...args], {
-    cwd, encoding: 'utf8', windowsHide: true,
+    cwd, input, encoding: 'utf8', windowsHide: true,
     env: {...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: NULL_DEV, GIT_TERMINAL_PROMPT: '0'},
   });
 }
@@ -169,6 +172,85 @@ function assertNoKeyLeak(value) {
   assert.equal(text.includes(SYNTHETIC_KEY.toString('utf8')), false);
   assert.equal(text.includes(OTHER_KEY.toString('utf8')), false);
 }
+
+test('a nested fixture verifies two changes and recovers Apply while preserving the checkout', () => {
+  withScratch(ctx => {
+    const baseRepoDir = join(ctx.root, 'nested-repo');
+    const layout = 'nested';
+    const baseRevision = createFixtureBase(baseRepoDir, BASE_FILES, layout);
+    assert.equal(readFileSync(join(baseRepoDir, 'src', 'limits.py'), 'utf8'), BASE_FILES['limits.py']);
+    const readOnly = readFileSync(join(baseRepoDir, 'README.md'));
+    const originalIndex = readFileSync(join(baseRepoDir,'.git','index'));
+    const {scope, scopeHash} = buildScope({baseRevision,baseFileDigests:ctx.baseDigests.fileDigests,cases:APPROVED_CASES});
+    const claim = {claimId:'claim-nested-fixture',scope,scopeHash};
+    const candidate = buildCandidatePatch({layout,baseRepoDir,baseRevision,candidateFiles:CANDIDATE_FILES,scratchRoot:ctx.helperScratch});
+    const evidence = makeEvidence(claim, candidate, ctx.baseDigests);
+    const checked = verifyAndBindPatch({layout,baseRepoDir,baseRevision,candidateFiles:CANDIDATE_FILES,
+      patch:candidate.patch,controller:hostController(claim),evidence,approvedCases:APPROVED_CASES,scratchRoot:ctx.helperScratch});
+    assert.deepEqual(checked.patchedFiles, ['src/limits.py','src/measurement.py']);
+    assert.equal(checked.verification.passedCases, APPROVED_CASES.length);
+    assert.throws(()=>validatePatchAllowlist(candidate.patch),/unapproved/);
+    assert.throws(()=>validatePatchAllowlist(candidate.patch.replaceAll('src/limits.py','README.md'),layout),/unapproved/);
+    const taskId = 'bacc5b2d-907d-413e-a301-0f68a15d8d7f';
+    const branch = 'cydeworks/review/'+taskId;
+    const reviewRef = 'refs/heads/'+branch;
+    const recordFile = join(ctx.root, 'apply.json');
+    const binding = {baseRepoDir, taskId, recordFile, baseRevision, patchSha256:checked.patchSha256, reviewedAt:1700000003500};
+    const args = {...binding, layout, scratchRoot:ctx.root, checked, patch:candidate.patch};
+    assert.deepEqual(fixtureApplyStatus(binding), {branch,state:'ready'});
+    assert.throws(()=>applyFixturePatch({...args,patch:candidate.patch+'\n'}),/patch/i);
+    assert.equal(existsSync(recordFile),false);
+
+    // A competing ref lock interrupts publication after the expected commit is saved.
+    const lock = join(baseRepoDir,'.git',reviewRef+'.lock');
+    mkdirSync(dirname(lock),{recursive:true});
+    writeFileSync(lock,'', {flag:'wx'});
+    assert.throws(()=>applyFixturePatch(args), /publish/i);
+    assert.deepEqual(fixtureApplyStatus(binding), {branch,state:'prepared'});
+    assert.equal(git(baseRepoDir,['branch','--list',branch]), '');
+    rmSync(lock);
+
+    const applied = applyFixturePatch(args);
+    assert.deepEqual(applied,{state:'applied',branch,baseRevision,commit:applied.commit,replayed:false});
+    assert.deepEqual(fixtureApplyStatus(binding),{state:'applied',branch,commit:applied.commit});
+    const replayed = applyFixturePatch({...args,checked:JSON.parse(JSON.stringify(checked))});
+    assert.deepEqual(replayed,{...applied,replayed:true});
+    assert.equal(git(baseRepoDir,['rev-parse',reviewRef+'^']).trim(),baseRevision);
+    assert.equal(git(baseRepoDir,['diff','--name-only',baseRevision,reviewRef]),'src/limits.py\nsrc/measurement.py\n');
+    assert.equal(git(baseRepoDir,['show',reviewRef+':src/limits.py']),CANDIDATE_FILES['limits.py']);
+    assert.equal(git(baseRepoDir,['show',reviewRef+':src/measurement.py']),CANDIDATE_FILES['measurement.py']);
+    assert.equal(git(baseRepoDir,['show',reviewRef+':README.md']),readOnly.toString());
+    assert.equal(git(baseRepoDir,['rev-parse','HEAD']).trim(),baseRevision);
+    assert.deepEqual(readFileSync(join(baseRepoDir,'.git','index')),originalIndex);
+
+    writeFileSync(join(baseRepoDir,'README.md'),'Unexpected fixture edit');
+    assert.throws(()=>applyFixturePatch(args),/working tree must be clean/);
+    writeFileSync(join(baseRepoDir,'README.md'),readOnly);
+
+    // Existing foreign work is a conflict even with the exact same approval.
+    git(baseRepoDir,['update-ref',reviewRef,baseRevision,applied.commit]);
+    assert.throws(()=>applyFixturePatch(args), /branch/i);
+    assert.deepEqual(fixtureApplyStatus(binding),{state:'blocked',branch});
+    assert.equal(git(baseRepoDir,['rev-parse',reviewRef]).trim(),baseRevision);
+    const savedIntent=JSON.parse(readFileSync(recordFile,'utf8'));
+    // Agreement between the ref and a well-shaped but incorrect intent is insufficient.
+    writeFileSync(recordFile,JSON.stringify({...savedIntent,commit:baseRevision}));
+    assert.deepEqual(fixtureApplyStatus(binding),{state:'blocked',branch});
+    const commitBytes=git(baseRepoDir,['cat-file','commit',applied.commit]);
+    const baseTree=git(baseRepoDir,['rev-parse',baseRevision+'^{tree}']).trim();
+    const wrongTree=git(baseRepoDir,['hash-object','-t','commit','-w','--stdin'],
+      commitBytes.replace(/^tree [0-9a-f]+/,'tree '+baseTree)).trim();
+    git(baseRepoDir,['update-ref',reviewRef,wrongTree,baseRevision]);
+    writeFileSync(recordFile,JSON.stringify({...savedIntent,commit:wrongTree}));
+    assert.deepEqual(fixtureApplyStatus(binding),{state:'blocked',branch});
+    git(baseRepoDir,['update-ref','-d',reviewRef,wrongTree]);
+    assert.deepEqual(fixtureApplyStatus(binding),{state:'blocked',branch});
+    writeFileSync(recordFile,'{incomplete');
+    assert.deepEqual(fixtureApplyStatus(binding),{state:'blocked',branch});
+    assert.deepEqual(readFileSync(join(baseRepoDir,'README.md')),readOnly);
+    assert.equal(git(baseRepoDir,['status','--porcelain']), '');
+  });
+});
 
 test('controller owns an independent key snapshot and rejects shared memory', () => {
   withScratch(ctx => {

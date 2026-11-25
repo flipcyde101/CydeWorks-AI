@@ -1,5 +1,5 @@
 import {h, swap, stableKey} from '../core/dom.js';
-import {button, chip, disclosure, kv, panel} from '../ui/primitives.js';
+import {button, chip, confirmDialog, disclosure, kv, panel} from '../ui/primitives.js';
 
 const phase = {
   ready:'Ready for approval', starting:'Starting isolated OpenCode', inference:'Waiting for local Qwen',
@@ -34,12 +34,49 @@ function checkedPatchDetails(run, status) {
   ];
 }
 
+function applyControls(task, state, actions, busy) {
+  const target = task.qualified.apply;
+  if (!target) return null;
+  if (target.state === 'applied') return h('div',{class:'stack',role:'status'},
+    h('h3',null,'Applied to a local review branch'),
+    kv([['Branch',h('code',null,target.branch)],['Commit',h('code',null,target.commit)]]));
+  if (target.state === 'blocked') return h('p',{role:'status'},'The saved Apply record and review branch need inspection.');
+  if (!['ready','prepared'].includes(target.state)) return null;
+  const binding = {
+    version:task.version, attemptId:task.attempts.at(-1).id, artifactHash:task.qualified.patchSha256,
+    baseRevision:task.qualified.baseRevision, branch:target.branch, confirmed:true,
+  };
+  const prepared = target.state === 'prepared';
+  const confirm = opener => confirmDialog({
+    title:prepared?'Resume Apply to the local review branch?':'Apply to a local review branch?',
+    opener,
+    confirmLabel:prepared?'Finish Apply':'Create review branch',
+    lines:[
+      'Write the accepted patch to a new commit in this disposable repository. The base checkout stays unchanged.',
+      kv([['Branch',h('code',null,binding.branch)],['Base revision',h('code',null,binding.baseRevision)],
+        ['Patch SHA-256',h('code',null,binding.artifactHash)]]),
+    ],
+    holds:() => {
+      const current = state.task, run = current?.qualified;
+      return state.session.unlocked && !state.busy && state.connection === 'connected' &&
+        current?.id === task.id && current.status === 'accepted' && current.version === binding.version &&
+        current.attempts.at(-1)?.id === binding.attemptId && run?.patchSha256 === binding.artifactHash &&
+        run.baseRevision === binding.baseRevision && run.apply?.branch === binding.branch && run.apply.state === target.state;
+    },
+    onInvalid:() => actions.setNotice('warn','The checked patch or destination changed. Review the current Apply details.'),
+    onConfirm:() => actions.applyQualified(task.id,binding),
+  });
+  return h('div',{class:'stack'},
+    prepared ? h('p',{role:'status'},'Apply was interrupted before the branch was created. Confirm again to finish the saved operation.') : null,
+    button(prepared?'Resume Apply':'Apply to local review branch',{disabled:busy,onClick:event=>confirm(event.currentTarget)}));
+}
+
 export function renderQualifiedTask(container, {state,actions}) {
   const task = state.task, run = task.qualified;
   const busy = state.busy || state.connection !== 'connected';
   const send = (action, body) => actions.qualifiedAction(task.id, action, {requestId:run.requestId,...body});
-  swap(container, stableKey(['qualified',task.version,task.status,run.phase,run.approval,run.patchSha256,
-    run.patchReview,run.reviewUnavailable,busy]), () => {
+  swap(container, stableKey(['qualified',task.id,task.version,task.status,run.phase,run.approval,run.patchSha256,
+    run.patchReview,run.reviewUnavailable,run.apply,busy]), () => {
     const binding = {patchSha256:run.patchSha256};
     const headers = run.files.map(file => file.name);
     const confirmed = h('input',{type:'checkbox',disabled:busy});
@@ -79,7 +116,9 @@ export function renderQualifiedTask(container, {state,actions}) {
           h('div',{class:'row'},
             button('Accept patch',{kind:'primary',disabled:reviewHeld,onClick:()=>review('accepted')}),
             button('Reject patch',{disabled:reviewHeld,onClick:()=>review('rejected')}))):
-          task.status==='accepted'?button('Download checked patch',{disabled:busy,onClick:actions.downloadQualified}):null) : null,
+          task.status==='accepted'?h('div',{class:'stack'},
+            button('Download checked patch',{disabled:busy,onClick:actions.downloadQualified}),
+            applyControls(task,state,actions,busy)):null) : null,
       task.attempts.length ? h('a',{class:'btn btn-quiet',href:'#/usage'},'Find the run receipt in Usage') : null);
   });
   const timing = container.querySelector('#qualified-timing');

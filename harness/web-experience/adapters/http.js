@@ -260,6 +260,13 @@ export function createHttpAdapter({base = '', fetchImpl = globalThis.fetch?.bind
       if (!['start','stop','review'].includes(action)) throw statusError(400, 'Use the controls for the fixed task.');
       return post('/api/staging/two-file/' + action, body);
     },
+    applyQualified: (id, body) => checked(post(taskPath(id) + '/apply',body), value => {
+      const commit = value?.commit;
+      return value?.state === 'applied' && value.branch === body.branch && value.baseRevision === body.baseRevision &&
+        typeof value.replayed === 'boolean' && typeof commit === 'string' &&
+        commit.length === body.baseRevision.length && /^[a-f0-9]+$/.test(commit)
+        ? null : 'the review commit does not match the confirmed destination';
+    }),
 
     revise: async (id, data) => taskRead(id, post(taskPath(id) + '/revise', data)),
     review: async (id, data) => taskRead(id, post(taskPath(id) + '/review', data)),

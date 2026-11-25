@@ -41,7 +41,10 @@ test('a fresh approved Work task produces and replays the checked two-file patch
   {skip:!enabled,timeout:270000},async t=>{
     const env=process.env,root=env.TEMP,id=env.CYDEWORKS_PROOF_RUN;
     assert.match(id,/^[a-f0-9]{12}$/);
-    const prefix=join(root,id+'-browser');
+    const nested=env.CYDEWORKS_FIXTURE_LAYOUT==='nested',suffix=nested?'-nested':'';
+    const title=nested?'Repair package measurements':'Repair measurement limits';
+    const files=['limits.py','measurement.py'].map(name=>nested?'src/'+name:name);
+    const prefix=join(root,id+'-browser'+suffix);
     const {chromium}=createRequire(import.meta.url)(env.CYDEWORKS_BROWSER_DRIVER);
     const profile=await mkdtemp(join(root,id+'-edge-'));
     const key=randomBytes(32).toString('hex');
@@ -67,8 +70,8 @@ test('a fresh approved Work task produces and replays the checked two-file patch
         await access.setInputFiles({name:'staging.key',mimeType:'text/plain',buffer:Buffer.from(key)});
         await page.getByRole('button',{name:'Unlock workspace',exact:true}).click();
         await page.locator('nav[aria-label="Sections"] a[href="#/work"]').click();
-        await page.getByRole('link',{name:/^Repair measurement limits/}).click();
-        await page.getByRole('heading',{name:'Repair measurement limits',exact:true}).waitFor({timeout:10000});
+        await page.getByRole('link',{name:new RegExp('^'+title)}).click();
+        await page.getByRole('heading',{name:title,exact:true}).waitFor({timeout:10000});
       };
       const url=()=>preview.origin+'/api/staging/two-file';
       const status=async()=>{const r=await browser.request.get(url());assert.equal(r.status(),200);return r.json();};
@@ -97,10 +100,10 @@ test('a fresh approved Work task produces and replays the checked two-file patch
       await checkedPatch().waitFor({state:'visible'});
       assert.equal(completed.passedCases,12);assert.equal(completed.baseUnchanged,true);
       assert.equal(sha(completed.patch),completed.patchSha256);
-      assert.deepEqual(scope.files.map(f=>f.name),['limits.py','measurement.py']);
+      assert.deepEqual(scope.files.map(f=>f.name),files);
       const reviewPanel=page.locator('section.panel').filter({has:page.getByRole('heading',{name:'Review the checked patch',exact:true})});
       const affected=reviewPanel.locator('dt').filter({hasText:/^Affected files$/}).locator('xpath=following-sibling::dd[1]');
-      assert.deepEqual(await affected.locator('code').allTextContents(),['limits.py','measurement.py']);
+      assert.deepEqual(await affected.locator('code').allTextContents(),files);
       await reviewPanel.getByText(scope.baseRevision,{exact:true}).waitFor();
       await reviewPanel.getByText('Verified on a disposable copy',{exact:true}).waitFor();
       await reviewPanel.getByText('12 of 12 passed',{exact:true}).waitFor();
@@ -129,7 +132,7 @@ test('a fresh approved Work task produces and replays the checked two-file patch
       const artifactUrl=()=>taskUrl()+'/artifact?'+artifactQuery;
       const other=await browser.newPage();
       await other.goto(page.url());
-      await other.getByRole('heading',{name:'Repair measurement limits',exact:true}).waitFor();
+      await other.getByRole('heading',{name:title,exact:true}).waitFor();
       let deniedSaves=0;
       const countDeniedSave=()=>{deniedSaves++;};
       page.on('download',countDeniedSave);
@@ -161,6 +164,15 @@ test('a fresh approved Work task produces and replays the checked two-file patch
       assert.equal(downloaded.suggestedFilename(),'measurement-limits.patch');
       const patch=await readFile(await downloaded.path());
       assert.equal(sha(patch),completed.patchSha256);
+      assert.equal((await status()).apply?.state,'ready');
+      await page.getByRole('button',{name:'Apply to local review branch',exact:true}).click();
+      await page.getByRole('dialog',{name:'Apply to a local review branch?'}).getByRole('button',{name:'Create review branch',exact:true}).click();
+      await page.getByRole('heading',{name:'Applied to a local review branch',exact:true}).waitFor({timeout:20000});
+      const applied=(await status()).apply;
+      assert.equal(applied.state,'applied');
+      assert.equal(applied.branch,'cydeworks/review/'+scope.taskId);
+      assert.match(applied.commit,/^[a-f0-9]{40}$/);
+      for(const f of scope.files)assert.equal(sha(await readFile(join(prefix+'-base',f.name))),f.sha256);
       await writeFile(prefix+'-download.patch',patch,{flag:'wx'});
       await page.screenshot({path:prefix+'-result.png',fullPage:true});
       await preview.close();preview=await startPreview(key);origins.add(preview.origin);
@@ -168,13 +180,14 @@ test('a fresh approved Work task produces and replays the checked two-file patch
       assert.equal((await post('start',approval)).status(),200);
       const replay=await status();assert.equal(replay.phase,'completed');
       assert.equal(replay.patch,completed.patch);assert.equal(replay.decision,'accepted');
+      assert.deepEqual(replay.apply,applied);
       const rows=(await readFile(prefix+'.jsonl','utf8')).trim().split('\n').map(line=>JSON.parse(line));
       const count=state=>rows.filter(row=>row.state===state).length;
       assert.equal(count('launching'),1);assert.equal(count('model-intent'),1);
       assert.equal(count('proposal'),1);assert.equal(count('result-prepared'),1);assert.equal(foreign.length,0);
       t.diagnostic(JSON.stringify({browser:'Edge',newRequest:scope.requestId,files:scope.files.map(f=>f.name),checks:12,
         patchSha256:completed.patchSha256,workerLaunches:count('launching'),modelIntents:count('model-intent'),
-        downloaded:true,serviceRestartReplay:true,baseUnchanged:true,receiptVerified:true,externalPageRequests:foreign.length}));
+        downloaded:true,serviceRestartReplay:true,baseUnchanged:true,receiptVerified:true,applyCommit:applied.commit,externalPageRequests:foreign.length}));
       const stopId=sha(id+'-browser-stop').slice(0,12);
       await preview.close();preview=await startPreview(key,stopId);origins.add(preview.origin);
       await openPage();
@@ -196,11 +209,11 @@ test('a fresh approved Work task produces and replays the checked two-file patch
       await page.getByText(/^(Worker stopped|Recovery required|Checked patch available)$/).waitFor({timeout:35000});
       assert.equal((await status()).phase,'stopped');
       assert.equal(await observeSlot(false,10000),busySlot);
-      const stoppedRows=(await readFile(join(root,stopId+'-browser.jsonl'),'utf8')).trim().split('\n').map(line=>JSON.parse(line));
+      const stoppedRows=(await readFile(join(root,stopId+'-browser'+suffix+'.jsonl'),'utf8')).trim().split('\n').map(line=>JSON.parse(line));
       assert.equal(stoppedRows.filter(row=>row.state==='model-intent').length,1);
       const stop=stoppedRows.at(-1);
       assert.equal(stop.state,'interrupted');assert.equal(stop.cleanup,'verified');assert.equal(stop.modelOutcome,'unknown');
       assert.equal(await checkedPatch().count(),0);assert.equal(foreign.length,0);
-      t.diagnostic(JSON.stringify({browserStop:true,requestId:'browser-'+stopId,slotIdle:true,cleanup:stop.cleanup,modelOutcome:stop.modelOutcome}));
+      t.diagnostic(JSON.stringify({browserStop:true,requestId:'browser-'+stopId+suffix,slotIdle:true,cleanup:stop.cleanup,modelOutcome:stop.modelOutcome}));
     } finally {try{await browser?.close();}finally{await preview.close();}}
   });

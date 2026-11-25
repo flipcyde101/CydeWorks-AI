@@ -18,4 +18,12 @@ The [Dell qualification runbook](../../work/qualification-evidence-20261123/REPE
 
 The normal service keeps this route disabled. A qualified host launcher supplies the pinned runtime, its owned process identity, disposable D: workspace and verifier to the staging service. It sets `BFE_STAGING_RUNNER=qualified-qwen-two-file` and `BFE_TEST_MEMORY=1`. The stage uses the existing CydeWorks session, origin checks, one-shot request registry, inference broker and checked-patch implementation. A request to repeat an interrupted attempt stays held.
 
+## Nested fixture and local Apply
+
+Set `CYDEWORKS_FIXTURE_LAYOUT=nested` in the qualified launcher environment to open **Repair package measurements**. The two approved changes are `src/limits.py` and `src/measurement.py`. The verifier receives the same two logical source files in isolation. The host maps the checked bytes back to the nested paths and preserves the pinned `README.md`. The default layout remains flat.
+
+After accepting the checked patch, choose **Apply to local review branch**. The confirmation shows the protected Git base, branch and patch hash. The service rechecks the recorded acceptance, reproduces the approved bytes in a private Git index and creates one commit with the selected base as its parent. The branch lives in the disposable fixture repository. The base checkout and its index stay untouched.
+
+The saved Apply record identifies the expected commit. If a branch update is interrupted before publication, **Resume Apply** requires a new confirmation for the same identity. If the response is lost after publication, reopening Work finds the saved commit. A conflicting branch holds Apply for inspection. The browser qualification driver checks persistence across a service restart.
+
 The Dell test drives the installed Microsoft Edge with Playwright Core 1.60.0 from the existing T3 Code inspection checkout. The local worker uses the upstream OpenCode executable and llama.cpp server already pinned by the qualified launcher.

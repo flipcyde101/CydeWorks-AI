@@ -591,6 +591,12 @@ const actions = {
     state.task = fresh(epoch, await adapter.getTask(target));
     await refreshList();
   }),
+  applyQualified: (target, body) => act(async epoch => {
+    if (state.task?.id !== target || state.task.status !== 'accepted' || state.connection !== 'connected') return;
+    const result = fresh(epoch, await adapter.applyQualified(target,body));
+    state.task = fresh(epoch, await adapter.getTask(target));
+    setNotice('info',result.replayed ? 'The local review branch already contains the checked patch.' : 'Created the local review branch.');
+  }),
   downloadQualified: () => act(async epoch => {
     const task = state.task;
     if (!task?.qualified || task.status !== 'accepted') return;

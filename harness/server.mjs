@@ -29,6 +29,7 @@ import {artifactDownloadRequest,acceptedArtifactDownload} from './artifact-downl
 import {presentSubmittedCost,reviewSubmittedHandoff} from './contributor-api.mjs';
 import {loadBrowserAssets} from './browser-assets.mjs';
 import {summarizeReceiptExports} from './receipt-analytics.mjs';
+import {authorizeQualifiedApply,projectQualifiedWork} from './qualified-work.mjs';
 
 const root = dirname(fileURLToPath(import.meta.url));
 const serverRevision=createHash('sha256').update(await readFile(fileURLToPath(import.meta.url))).digest('hex');
@@ -61,13 +62,13 @@ if (database !== ':memory:') {
 if (!/^[a-f0-9]{64}$/.test(key ?? '')) throw Error('The workspace access key is invalid.');
 const twoFile=process.env.BFE_STAGING_RUNNER==='qualified-qwen-two-file'
   ? (await import('./two-file-staging.mjs')).createTwoFileStaging() : null;
-const projectFixedTask=twoFile?.taskId && uiMode==='experience'?(await import('./qualified-work.mjs')).projectQualifiedWork:null;
-const fixedTask=()=>projectFixedTask?projectFixedTask(twoFile.status()):null;
+const hasFixedTask=Boolean(twoFile?.taskId && uiMode==='experience');
+const fixedTask=()=>hasFixedTask?projectQualifiedWork(twoFile.status()):null;
 if(twoFile) {
   for(const [route,file,type] of [['/two-file','index.html','text/html'],['/two-file.js','page.js','text/javascript'],['/two-file.css','style.css','text/css']])
     assets.set(route,{data:await readFile(resolve(root,'staging-web',file)),type});
   const entry=assets.get('/');
-  if(!projectFixedTask) {
+  if(!hasFixedTask) {
     const link='<nav aria-label="Staging workspace"><a href="/two-file">Open the two-file coding task</a></nav>';
     entry.data=Buffer.from(entry.data.toString('utf8').replace(/<body(?:\s[^>]*)?>/i,opening=>opening+link));
   }
@@ -572,10 +573,16 @@ const server=http.createServer(async (req,res) => {
       const created=createDraft(await authenticatedBody());
       return send(created.status,view(created.task));
     }
-    const match=/^\/api\/tasks\/([a-f0-9-]{36})(?:\/(scope|run|cancel|review|revise|export|receipt|artifact|terminal|removal-preview|remove|copy-draft|archive|restore))?$/.exec(path);
+    const match=/^\/api\/tasks\/([a-f0-9-]{36})(?:\/(scope|run|cancel|review|revise|export|receipt|artifact|terminal|removal-preview|remove|copy-draft|archive|restore|apply))?$/.exec(path);
     if (!match) fail(404,'Route not found.');
     const [,id,action]=match;
-    if(projectFixedTask && id===twoFile.taskId) {
+    if(action==='apply') {
+      if(!hasFixedTask || id!==twoFile.taskId || !twoFile.apply) fail(404,'This task has no local Apply destination.');
+      if(req.method!=='POST') fail(405,'Use POST to apply the accepted patch.');
+      const data=await authenticatedBody();
+      return send(200,twoFile.apply(authorizeQualifiedApply(fixedTask(),data)));
+    }
+    if(hasFixedTask && id===twoFile.taskId) {
       const task=fixedTask();
       if(req.method==='GET' && !action)return send(200,task);
       if(req.method==='GET' && action==='receipt')return send(200,exportReceipt(task,{timebase:url.searchParams.get('timebase')??undefined}));

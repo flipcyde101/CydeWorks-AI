@@ -5,7 +5,7 @@ import {approvedTwoFileScope,requestLocalProposal} from '../research/isolated-ru
 import {ownedModelRoute} from '../research/isolated-runner-20261118/owned-model-connection.mjs';
 import {createOpenCodeStopWslAdapter,LOCAL_QWEN_PROFILE} from '../research/isolated-runner-20261118/opencode-stop-wsl.mjs';
 import {checkOwnedProposal} from '../research/isolated-runner-20261118/owned-proposal-check.mjs';
-import {createFixtureBase} from '../research/isolated-runner-20261118/verified-patch.mjs';
+import {applyFixturePatch,createFixtureBase,fixtureApplyStatus,fixtureReviewBranch,fixtureSourcePaths} from '../research/isolated-runner-20261118/verified-patch.mjs';
 import {projectCheckedPatchReview,qualifiedTaskId} from './qualified-work.mjs';
 import {openClaimRegistry} from '../research/isolated-runner-20261118/durable-request-claims.mjs';
 import {inspectOwnedFixture,reserveOwnedFixture} from '../research/isolated-runner-20261118/owned-fixture-claim.mjs';
@@ -49,7 +49,9 @@ export function createTwoFileStaging(env=process.env) {
     modelSha256:env.CYDEWORKS_MODEL_SHA,serverSha256:env.CYDEWORKS_SERVER_SHA};
   if(Object.entries(pins).some(([key,value])=>identity[key]!==value)) throw Error('The staged runtime differs from the qualified build.');
   const snapshot=approvedTwoFileScope(),route=ownedModelRoute(identity);
-  const prefix=join(scratch,runKey+'-browser'),baseRepoDir=prefix+'-base';
+  const layout=env.CYDEWORKS_FIXTURE_LAYOUT??'flat',sourcePaths=fixtureSourcePaths(layout);
+  const suffix=layout==='nested'?'-nested':'';
+  const prefix=join(scratch,runKey+'-browser'+suffix),baseRepoDir=prefix+'-base';
   const registryPath=prefix+'-requests.sqlite',journalPath=prefix+'.jsonl';
   const revisionFile=prefix+'.revision';
   let baseRevision;
@@ -57,16 +59,17 @@ export function createTwoFileStaging(env=process.env) {
     baseRevision=readFileSync(revisionFile,'utf8');
     if(!/^[a-f0-9]{40}$/.test(baseRevision) || !existsSync(registryPath)) throw Error('The staging base needs recovery.');
   } else {
-    baseRevision=createFixtureBase(baseRepoDir,snapshot.original);
+    baseRevision=createFixtureBase(baseRepoDir,snapshot.original,layout);
     openClaimRegistry(registryPath,{initialize:true}).close();
     writeFileSync(revisionFile,baseRevision,{flag:'wx',flush:true});
   }
-  const requestId='browser-'+runKey;
-  const taskId=qualifiedTaskId(requestId),decisionFile=prefix+'.review.json';
-  const input={registryPath,journalPath,requestId,snapshot,route,baseRevision};
+  const requestId='browser-'+runKey+suffix;
+  const taskId=qualifiedTaskId(requestId),decisionFile=prefix+'.review.json',recordFile=prefix+'.apply.json';
+  const applyTarget={taskId,baseRepoDir,baseRevision,recordFile};
+  const input={registryPath,journalPath,requestId,snapshot,route,baseRevision,layout};
   const approval=digest(JSON.stringify([requestId,snapshot.promptDigest,baseRevision,identity,LOCAL_QWEN_PROFILE]));
-  const details={taskId,requestId,approval,baseRevision,request:snapshot.request,
-    files:Object.entries(snapshot.original).map(([name,source])=>({name,source,sha256:snapshot.fileDigests[name]})),
+  const details={taskId,requestId,approval,baseRevision,request:snapshot.request,layout,
+    files:Object.entries(snapshot.original).map(([name,source])=>({name:sourcePaths[name],source,sha256:snapshot.fileDigests[name]})),
     route:'OpenCode 1.18.34 / local Qwen3-4B Q4_K_M',modelSha256:pins.modelSha256};
   let active=null;
   function changePhase(job,phase) {
@@ -80,11 +83,14 @@ export function createTwoFileStaging(env=process.env) {
     if(existing?.outcome==='completed') {
       const {checked,patch}=existing.result;
       const review=readReview(checked.patchSha256);
+      const apply=review?.decision==='accepted'
+        ? fixtureApplyStatus({...applyTarget,patchSha256:checked.patchSha256,reviewedAt:review.reviewedAt})
+        : undefined;
       return {...details,phase:'completed',generation:null,patch,patchSha256:checked.patchSha256,
         ...(review?.unavailable?{reviewUnavailable:true,reason:'The saved review needs recovery.'}:{}),
         passedCases:checked.verification.passedCases,baseUnchanged:checked.baseUnchanged,
         patchReview:projectCheckedPatchReview(checked),
-        startedAt:existing.startedAt,terminal:existing.terminal,decision:review?.decision??null,reviewedAt:review?.reviewedAt??null};
+        startedAt:existing.startedAt,terminal:existing.terminal,decision:review?.decision??null,reviewedAt:review?.reviewedAt??null,apply};
     }
     if(existing) {
       const stopped=existing.outcome==='stopped';
@@ -115,7 +121,7 @@ export function createTwoFileStaging(env=process.env) {
         throw Error('Worker cleanup or inference settlement is incomplete.');
       const {checked,patch}=await checkOwnedProposal({python:env.CYDEWORKS_VERIFIER_PYTHON,scope:reservation.verification,
         claimId:reservation.journal.id,nonce:reservation.nonce,candidateFiles:proposal.candidate,original:snapshot.original,
-        baseRepoDir,scratchRoot:scratch,signal});
+        baseRepoDir,scratchRoot:scratch,signal,layout});
       reservation.publish(checked,signal,patch);
     } catch {
       if(worker && !cleanup) {
@@ -152,7 +158,8 @@ export function createTwoFileStaging(env=process.env) {
     try {
       const recorded=JSON.parse(readFileSync(decisionFile,'utf8'));
       if(recorded?.requestId!==requestId || recorded.patchSha256!==patchSha256 ||
-          !['accepted','rejected'].includes(recorded.decision) || !Number.isSafeInteger(recorded.reviewedAt))
+          !['accepted','rejected'].includes(recorded.decision) || !Number.isSafeInteger(recorded.reviewedAt) ||
+          recorded.reviewedAt<0 || recorded.reviewedAt>8640000000000000)
         return {unavailable:true};
       return recorded;
     } catch(error) {
@@ -186,5 +193,21 @@ export function createTwoFileStaging(env=process.env) {
       reject(409,'Accept this checked patch before downloading.');
     return result.patch;
   }
-  return {taskId,status,act,review,download,runtimeSourcePaths:runnerSourcePaths,isActive:()=>!!active,close:()=>active?.control.abort()};
+
+  function apply(binding) {
+    const existing=inspectOwnedFixture(input);
+    if(active || existing?.outcome!=='completed' || binding.baseRevision!==baseRevision ||
+        binding.branch!==fixtureReviewBranch(taskId) || binding.artifactHash!==existing.result.checked.patchSha256)
+      reject(409,'The accepted patch or local destination changed. Refresh Work.');
+    const {checked,patch}=existing.result;
+    const review=readReview(checked.patchSha256);
+    if(review?.decision!=='accepted') reject(409,'Accept the checked patch before applying it.');
+    try {
+      return applyFixturePatch({...applyTarget,layout,checked,patch,scratchRoot:scratch,
+        patchSha256:checked.patchSha256,reviewedAt:review.reviewedAt});
+    } catch {
+      reject(409,'The review branch could not be created or verified. Refresh Work to check the saved state.');
+    }
+  }
+  return {taskId,status,act,review,download,apply,runtimeSourcePaths:runnerSourcePaths,isActive:()=>!!active,close:()=>active?.control.abort()};
 }

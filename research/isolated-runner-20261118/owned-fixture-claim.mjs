@@ -29,7 +29,7 @@ function stableRoute({modelSha256,serverSha256,workerSha256}) {
   return identity;
 }
 
-function replayResult(journalPath, reservation, verification) {
+function replayResult(journalPath, reservation, verification, layout) {
   const checkpoint=readFixtureCheckpoint(journalPath,reservation.claim.nonce);
   const state=checkpoint?reconcileClaim(journalPath,checkpoint):null;
   const startedAt=state?.rows?.find(row=>row.state==='timing')?.startedAt;
@@ -42,7 +42,7 @@ function replayResult(journalPath, reservation, verification) {
       if (prepared.state==='result-prepared' && prepared.artifactDigest===digest(saved) &&
           checked.claimId===checkpoint.id && checked.scopeHash===verification.scopeHash &&
           checked.verification.invocationNonce===checkpoint.nonce &&
-          validatePatchAllowlist(patch)===reservation.claim.resultHash &&
+          validatePatchAllowlist(patch,layout)===reservation.claim.resultHash &&
           checked.patchSha256===reservation.claim.resultHash) {
         result=saved;
         terminal={cleanup:'verified',modelOutcome:'settled',finishedAt:prepared.finishedAt??null};
@@ -81,12 +81,12 @@ export function inspectOwnedFixture(input) {
   const registry=openClaimRegistry(input.registryPath);
   try {
     const prior=registry.inspect({requestId:input.requestId,scope});
-    return prior.found ? replayResult(input.journalPath,prior,scope.verification) : null;
+    return prior.found ? replayResult(input.journalPath,prior,scope.verification,input.layout) : null;
   } finally {registry.close();}
 }
 
 // Exclusive journal creation also fences uncertain storage.
-export function reserveOwnedFixture({registryPath,journalPath,requestId,snapshot,route,baseRevision}) {
+export function reserveOwnedFixture({registryPath,journalPath,requestId,snapshot,route,baseRevision,layout}) {
   const scope=fixtureScope({requestId,snapshot,route,baseRevision});
   const {verification}=scope;
   const registry=openClaimRegistry(registryPath);
@@ -104,7 +104,7 @@ export function reserveOwnedFixture({registryPath,journalPath,requestId,snapshot
     }
     if(reservation.outcome==='existing') {
       registry.close();
-      return replayResult(journalPath,reservation,verification);
+      return replayResult(journalPath,reservation,verification,layout);
     }
     const owner={...base,ownerToken:reservation.ownerToken};
     journal=claimRun(journalPath,scope);
@@ -136,7 +136,7 @@ export function reserveOwnedFixture({registryPath,journalPath,requestId,snapshot
             checked.verification?.invocationNonce!==nonce || checked.verification.passedCases!==FIXED_CASES.length ||
             !checked.verification.provenanceAuthenticated || !checked.baseUnchanged)
           throw Error('Verified result does not belong to this request.');
-        if (validatePatchAllowlist(patch)!==checked.patchSha256) throw Error('Checked patch bytes changed.');
+        if (validatePatchAllowlist(patch,layout)!==checked.patchSha256) throw Error('Checked patch bytes changed.');
         const result={checked,patch};
         storeOnce(journalPath+'.result',result);
         signal.throwIfAborted();

@@ -3,7 +3,7 @@ import {createHash} from 'node:crypto';
 import {cp, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import test from 'node:test';
-import {projectCheckedPatchReview, projectQualifiedWork, qualifiedTaskId} from './qualified-work.mjs';
+import {authorizeQualifiedApply, projectCheckedPatchReview, projectQualifiedWork, qualifiedTaskId} from './qualified-work.mjs';
 import {terminalWorkspace} from './test-support/terminal-workspace.mjs';
 import {validateReceiptExport} from './receipt-contract.mjs';
 import {createHttpAdapter} from './web-experience/adapters/http.js';
@@ -108,7 +108,25 @@ test('checked patch review does not report unsupported protected results', () =>
   }
 });
 
-test('ordinary Work projects a fixed task and receipt from the staging result', {timeout:15000}, async t => {
+test('Apply binds confirmation to the accepted attempt, artifact, base and address', () => {
+  const branch='cydeworks/review/'+qualifiedTaskId('apply-contract');
+  const apply={branch,state:'ready'};
+  const task={version:3,status:'accepted',attempts:[{id:'accepted-attempt'}],
+    qualified:{patchSha256:'a'.repeat(64),baseRevision:'b'.repeat(40),apply}};
+  const input={confirmed:true,version:3,attemptId:'accepted-attempt',artifactHash:'a'.repeat(64),baseRevision:'b'.repeat(40),branch};
+  assert.deepEqual(authorizeQualifiedApply(task,input),{artifactHash:input.artifactHash,baseRevision:input.baseRevision,branch});
+  for(const body of [null,[],{...input,confirmed:1},{...input,path:'anything'},{...input,command:'anything'}])
+    assert.throws(()=>authorizeQualifiedApply(task,body),{status:400});
+  for(const body of [{...input,version:2},{...input,version:'3'},{...input,attemptId:'earlier'},
+    {...input,artifactHash:'z'.repeat(64)},{...input,baseRevision:'1'.repeat(40)},{...input,branch:'main'}])
+    assert.throws(()=>authorizeQualifiedApply(task,body),{status:409});
+  assert.throws(()=>authorizeQualifiedApply({...task,status:'review'},input),{status:409});
+  assert.throws(()=>authorizeQualifiedApply({...task,status:'rejected'},input),{status:409});
+  assert.throws(()=>authorizeQualifiedApply({...task,qualified:{...task.qualified,apply:{...apply,state:'blocked'}}},input),{status:409});
+  assert.throws(()=>authorizeQualifiedApply({...task,qualified:{...task.qualified,apply:null}},input),{status:409});
+});
+
+test('ordinary Work projects a fixed task, local Apply and receipt from the staging result', {timeout:20000}, async t => {
   const prior = process.env.BFE_STAGING_RUNNER;
   process.env.BFE_STAGING_RUNNER = 'qualified-qwen-two-file';
   let workspace;
@@ -131,18 +149,26 @@ export function createTwoFileStaging(){
     patchedFiles:['limits.py','measurement.py'],reproducedFromDisposableBase:true,baseUnchanged:true,
     verification:{provenanceAuthenticated:true,passed:true,passedCases:12,totalCases:12},
   });
-  let phase='ready',decision=null,starts=0;
+  const branch='cydeworks/review/'+taskId,baseRevision='1'.repeat(40),commit='3'.repeat(40);
+  let phase='ready',decision=null,starts=0,applied=false;
   function status() { return {taskId,requestId,approval:'scope', phase, decision, generation:'current', starts,
-    baseRevision:'1'.repeat(40), modelSha256:'2'.repeat(64),
+    baseRevision, modelSha256:'2'.repeat(64),
     request:'Normalize measurements.', route:'Synthetic stage', files:[{name:'limits.py',sha256:'e'.repeat(64),source:'fixture'},{name:'measurement.py',sha256:'f'.repeat(64),source:'fixture'}],
     patch:phase==='completed'?patch:undefined,patchSha256,passedCases:12,baseUnchanged:true,
     patchReview:phase==='completed'?patchReview:undefined,
+    apply:decision==='accepted'?(applied?{branch,state:'applied',commit}:{branch,state:'ready'}):undefined,
     startedAt:phase==='ready'?null:1700000000000,
     terminal:phase==='completed'?{cleanup:'verified',modelOutcome:'settled',finishedAt:1700000003000}:null}; }
   return {taskId,status,isActive:()=>false,
     act(){ if(phase==='ready'){phase='completed';starts++;} return status(); },
     review(body){ if(body.requestId!==requestId||body.patchSha256!==patchSha256)throw Object.assign(Error('Changed candidate'),{status:409});decision=body.decision;return status();},
-    download(body){if(body.patchSha256!==patchSha256)throw Error('changed candidate');return patch;}
+    download(body){if(body.patchSha256!==patchSha256)throw Error('changed candidate');return patch;},
+    apply({branch:destination,artifactHash,baseRevision:base}){
+      if(destination!==branch||artifactHash!==patchSha256||base!==baseRevision||decision!=='accepted')throw Error('changed Apply target');
+      const replayed=applied;
+      applied=true;
+      return {state:'applied',branch,baseRevision,commit,replayed};
+    }
   };
 }
 `);
@@ -181,6 +207,12 @@ export function createTwoFileStaging(){
   assert.equal((await request(path+'/run',{})).status,409);
   const review={requestId:reviewing.qualified.requestId,patchSha256:reviewing.qualified.patchSha256,decision:'accepted'};
   const download={requestId:review.requestId,patchSha256:review.patchSha256};
+  const branch='cydeworks/review/'+fixed.id,applyPath=path+'/apply';
+  const applyBody={confirmed:true,branch,baseRevision:reviewing.qualified.baseRevision,artifactHash:review.patchSha256,
+    attemptId:reviewing.attempts[0].id,version:reviewing.version};
+  assert.equal((await request(applyPath,applyBody)).status,409);
+  assert.equal((await request(workspace.path+'/apply',applyBody)).status,404);
+  assert.equal((await request(applyPath)).status,405);
   assert.equal((await request('/api/staging/two-file/download',download)).status,409);
   assert.equal((await request('/api/staging/two-file/review', {...review,patchSha256:'0'.repeat(64)})).status,409);
   assert.equal((await request('/api/staging/two-file/review',review)).status,200);
@@ -194,6 +226,19 @@ export function createTwoFileStaging(){
   assert.equal(record.evidence.attempts[0].checks.passed,12);
   assert.doesNotMatch(JSON.stringify(record),/limit = 8|scale = 3|fixture|Normalize measurements/i);
   const accepted=await (await request(path)).json();
+  assert.deepEqual(accepted.qualified.apply,{branch,state:'ready'});
+  const confirmApply={...applyBody,version:accepted.version};
+  assert.equal((await request(applyPath,confirmApply,{authenticated:false})).status,401);
+  assert.equal((await request(applyPath,confirmApply,{originHeader:'https://example.invalid'})).status,403);
+  assert.equal((await request(applyPath,{...confirmApply,confirmed:false})).status,400);
+  assert.equal((await request(applyPath,{...confirmApply,baseRevision:'0'.repeat(40)})).status,409);
+  assert.equal((await request(applyPath,applyBody)).status,409);
+  const applied=await adapter.applyQualified(fixed.id,confirmApply);
+  assert.equal(applied.replayed,false);
+  assert.equal(applied.commit,'3'.repeat(40));
+  const reloaded=await adapter.getTask(fixed.id);
+  assert.deepEqual(reloaded.qualified.apply,{branch,state:'applied',commit:applied.commit});
+  assert.deepEqual(await adapter.applyQualified(fixed.id,confirmApply),{...applied,replayed:true});
   const key=new URLSearchParams({version:String(accepted.version),attemptId:accepted.attempts[0].id,artifactHash:accepted.qualified.patchSha256,format:'patch'});
   const file=await request(path+'/artifact?'+key);
   assert.equal(file.status,200);
@@ -202,5 +247,6 @@ export function createTwoFileStaging(){
   assert.equal(createHash('sha256').update(returned).digest('hex'),accepted.qualified.patchSha256);
   assert.equal(file.headers.get('x-artifact-sha256'),accepted.qualified.patchSha256);
   assert.equal((await request('/api/session/lock',{})).status,200);
+  assert.equal((await request(applyPath,confirmApply)).status,401);
   assert.equal((await request(path+'/receipt')).status,401);
 });
