@@ -178,10 +178,11 @@ function observedAdapter(target) {
 }
 
 async function refreshRunningTask(task) {
-  const attempt=task.attempts.at(-1);
   const live=task.live;
-  if(!adapter.terminalLive||!live?.control||(attempt?.provider!=='opencode'&&live.control.inputMode!=='scoped')||
-      state.connection!=='connected'||state.needsReconcile) return adapter.getTask(task.id);
+  if(!adapter.terminalLive||!live?.control||state.connection!=='connected'||state.needsReconcile)
+    return adapter.getTask(task.id);
+  const attempt=Array.isArray(task.attempts)?task.attempts.at(-1):undefined;
+  if(attempt?.provider!=='opencode'&&live.control.inputMode!=='scoped') return adapter.getTask(task.id);
   const lines=live.terminal??[];
   const sample=await adapter.terminalLive(task.id,live.control.attemptId,lines.at(-1)?.seq??0);
   if(!sample.live||sample.version!==task.version)return adapter.getTask(task.id);
