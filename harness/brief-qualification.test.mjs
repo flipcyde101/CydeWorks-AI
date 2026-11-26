@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
 import { briefQualificationInputs, scoreBriefQualification } from './brief-qualification.mjs';
+import { BRIEF_EVALUATION_LIMITS } from './brief-evaluation.mjs';
 import {
   buildHoldoutSyntheticBriefMap,
   buildTrackedSyntheticBriefMap,
@@ -22,4 +25,32 @@ test('qualification exports model inputs separately from the 20 plus 5 evidence 
     ['caseId', 'structurallyUsable', 'detectedPatternCount', 'unsupportedClaimCount']);
   delete outputs.holdout[inputs.holdout[0].caseId];
   assert.throws(() => scoreBriefQualification(outputs), /missing explicit case briefs/);
+});
+
+test('qualification CLI reads valid JSON up to its limit and rejects invalid input', () => {
+  const path = fileURLToPath(new URL('./brief-qualification.mjs', import.meta.url));
+  const run = (args, input) => spawnSync(process.execPath, [path, ...args], {
+    input, encoding: 'utf8', timeout: 4000,
+  });
+  const inputResult = run(['inputs']);
+  assert.equal(inputResult.status, 0);
+  assert.deepEqual(JSON.parse(inputResult.stdout), briefQualificationInputs());
+  assert.ok(inputResult.stdout.endsWith('\n'));
+  assert.equal(run(['inputs', 'unexpected']).status, 2);
+  assert.equal(run(['unknown']).status, 2);
+
+  const outputs = { tracked: buildTrackedSyntheticBriefMap(), holdout: buildHoldoutSyntheticBriefMap() };
+  const json = JSON.stringify(outputs);
+  const limit = 25 * BRIEF_EVALUATION_LIMITS.maxBriefTextBytes * 6 + 4096;
+  const exact = json.padEnd(limit, ' ');
+  const scored = run(['score'], exact);
+  assert.equal(scored.status, 0);
+  assert.deepEqual(JSON.parse(scored.stdout), scoreBriefQualification(outputs));
+  assert.equal(run(['score'], exact + ' ').status, 1);
+  outputs.tracked[briefQualificationInputs().tracked[0].caseId] = { briefText: 'UTF8_TEST_MARKER' };
+  const [before, after] = JSON.stringify(outputs).split('UTF8_TEST_MARKER');
+  const invalidUtf8 = Buffer.concat([Buffer.from(before), Buffer.from([0xff]), Buffer.from(after)]);
+  const invalidResult = run(['score'], invalidUtf8);
+  assert.equal(invalidResult.status, 1);
+  assert.equal(invalidResult.stdout, '');
 });

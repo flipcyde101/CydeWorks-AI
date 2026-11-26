@@ -117,6 +117,11 @@ test('account reservations and late charges stay on the approved account without
     for(const accountRef of ['route-a','route-b']) {
       ledger.createBudget({id:accountRef,currency:'USD',capMicros:100,accountRef});
     }
+    assert.equal(ledger.createBudget({id:'route-a',currency:'USD',capMicros:100,accountRef:'route-a'}).duplicate,true);
+    assert.throws(()=>ledger.createBudget({id:'route-a',currency:'EUR',capMicros:100,accountRef:'route-a'}),
+      /budget version conflict/i);
+    assert.throws(()=>ledger.createBudget({id:'route-a',currency:'USD',capMicros:99,accountRef:'route-a'}),
+      /budget version conflict/i);
     const reserve=(id,accountRef,budget=accountRef)=>ledger.reserve({
       id,attemptId:'attempt-'+id,currency:'USD',maxMicros:40,budgets:[budget],accountRef,
     });

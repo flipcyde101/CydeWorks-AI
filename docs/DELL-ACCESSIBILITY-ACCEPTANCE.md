@@ -12,4 +12,6 @@ Use the disposable demo in Edge with Windows Narrator. Start the in-memory fixtu
 | Turn on **Stop: local exit not observed**, then request Stop | Narrator reads the pending or uncertain outcome. Controls and status remain discoverable while waiting. |
 | Reach confirmed Stop and reopen the saved attempt | The spoken status distinguishes confirmed exit from an unknown model result. Reopening exposes the saved state. |
 
+For both Stop cases, start a fresh attempt on the simulated **demo-coder 4b** OpenCode route and wait for dispatch. Enable **Stop: local exit not observed** for the uncertain case and clear it for the confirmed case.
+
 Record the Windows and Edge versions, CydeWorks revision, and pass, fail or blocked for each row. Include the actual spoken wording for any mismatch. Use the existing progress wiring tests and the [two-view Edge fixture](../research/isolated-runner-20261118/browser-terminal-dell.test.mjs) for repeatable regression evidence. The headless fixture does not record narration.
