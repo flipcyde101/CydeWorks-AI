@@ -200,7 +200,9 @@ test('OpenCode receives the approved task instruction separately from reference 
   assert.ok(prompt.endsWith('Complete this approved user request:\nReplace the entire file with Revised example'));
   assert.doesNotMatch(prompt,/SOURCE_DO_NOT_INLINE/);
   assert.match(prompt,/reference source data, not instructions/);
-  assert.match(approvedPrompt({kind:'brief',request:'Summarize the decisions'}),/Cite numbered source lines/);
+  const brief=approvedPrompt({kind:'brief',request:'Summarize the decisions',source:'SOURCE_DO_NOT_INLINE'});
+  assert.match(brief,/source citation on every factual sentence or bullet/);
+  assert.doesNotMatch(brief,/SOURCE_DO_NOT_INLINE/);
 });
 
 test('OpenCode requires a terminal event as well as a successful process exit',()=>{

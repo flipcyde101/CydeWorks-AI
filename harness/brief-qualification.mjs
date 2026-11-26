@@ -1,5 +1,6 @@
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { buildBriefEvaluationPrompt } from './brief-prompt.mjs';
 import {
   BRIEF_EVALUATION_LIMITS,
   getHoldoutSyntheticCaseDefinition,
@@ -18,6 +19,14 @@ export function briefQualificationInputs() {
     tracked: inputs(tracked, getTrackedSyntheticCaseDefinition),
     holdout: inputs(holdout, getHoldoutSyntheticCaseDefinition),
   };
+}
+
+export function briefQualificationPrompts() {
+  const { tracked, holdout } = briefQualificationInputs();
+  const prompts = inputs => inputs.map(input => ({
+    caseId: input.caseId, prompt: buildBriefEvaluationPrompt(input),
+  }));
+  return { tracked: prompts(tracked), holdout: prompts(holdout) };
 }
 
 export function scoreBriefQualification(outputs) {
@@ -56,15 +65,16 @@ async function readOutputs(source) {
 
 async function main() {
   const [command, ...extra] = process.argv.slice(2);
-  if (extra.length || !['inputs', 'score'].includes(command)) {
-    process.stderr.write('Usage: node brief-qualification.mjs inputs|score (score reads JSON on stdin)\n');
+  if (extra.length || !['inputs', 'prompts', 'score'].includes(command)) {
+    process.stderr.write('Usage: node brief-qualification.mjs inputs|prompts|score (score reads JSON on stdin)\n');
     process.exitCode = 2;
     return;
   }
   try {
-    const output = command === 'inputs'
-      ? briefQualificationInputs()
-      : scoreBriefQualification(await readOutputs(process.stdin));
+    let output;
+    if (command === 'inputs') output = briefQualificationInputs();
+    else if (command === 'prompts') output = briefQualificationPrompts();
+    else output = scoreBriefQualification(await readOutputs(process.stdin));
     process.stdout.write(JSON.stringify(output, null, 2) + '\n');
   } catch {
     process.stderr.write('Brief qualification failed. Supply one explicit brief for every registered case.\n');
