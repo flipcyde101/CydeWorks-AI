@@ -801,13 +801,22 @@ test('checked workspace recovery restores exact selected patch bytes and receipt
     assert.deepEqual(await readFile(join(sourceDir,'workspace.sqlite')),source);
   }
   const unrelated=projectQualifiedWork({...stage,taskId:qualifiedTaskId('different-task')});
-  const unrelatedReceipt=Buffer.from(JSON.stringify(exportReceipt(unrelated)));
-  const rewrittenManifest=Buffer.from(JSON.stringify({
-    ...JSON.parse(reopened.manifest),receiptBytes:unrelatedReceipt.length,receiptSha256:sha256(unrelatedReceipt),
-  })+'\n');
-  await assert.rejects(restoreCheckedWorkspaceRecovery({
-    ...reopened,manifest:rewrittenManifest,receipt:unrelatedReceipt,
-  },sha256(rewrittenManifest)),{code:'BACKUP_CORRUPTED'});
+  const incomplete=exportReceipt(task);
+  incomplete.run.attemptsComplete=false;
+  const conflicting=exportReceipt(task);
+  conflicting.evidence.acceptance.state='not-accepted';
+  const wrongStatus=exportReceipt(task);
+  wrongStatus.evidence.attempts[0].recordedStatus='rejected';
+  for (const invalidReceipt of [exportReceipt(unrelated),incomplete,conflicting,wrongStatus]) {
+    const receipt=Buffer.from(JSON.stringify(invalidReceipt));
+    const manifest=Buffer.from(JSON.stringify({
+      ...JSON.parse(reopened.manifest),receiptBytes:receipt.length,receiptSha256:sha256(receipt),
+    })+'\n');
+    await assert.rejects(restoreCheckedWorkspaceRecovery({
+      ...reopened,manifest,receipt,
+    },sha256(manifest)),{code:'BACKUP_CORRUPTED'});
+  }
+  assert.deepEqual(restored.artifact.receiptBytes,reopened.receipt);
 
   for (const invalid of [{taskId:'x'},{attemptId:'x'},{version:-1},{artifactHash:'x'}]) {
     await assert.rejects(createCheckedWorkspaceRecovery({
@@ -821,6 +830,7 @@ test('checked workspace recovery restores exact selected patch bytes and receipt
     {phase:'held'}, {decision:'rejected'}, {baseRevision:{toString:()=>stage.baseRevision}},
     {baseRevision:'x'}, {patchSha256:'f'.repeat(64)},
     {patchReview:{...stage.patchReview,reproduction:'unavailable'}},
+    {passedCases:65,patchReview:{...stage.patchReview,protectedChecks:{passed:65,total:65}}},
   ]) {
     await assert.rejects(createCheckedWorkspaceRecovery({
       sourceDir,selection,staging:{...staging,status:()=>({...stage,...invalid})},
@@ -835,6 +845,23 @@ test('checked workspace recovery restores exact selected patch bytes and receipt
     }},
   }),{code:'CHECKED_PATCH_UNAVAILABLE'});
   assert.equal(statusCalls,2);
+  let residualPath;
+  t.after(async()=>{
+    if (residualPath) await rm(residualPath,{recursive:true,force:true});
+  });
+  await assert.rejects(createCheckedWorkspaceRecovery({
+    sourceDir,selection,staging,_testHooks:{
+      onCleanupStage(path) {
+        residualPath=path;
+        throw Error('Synthetic staging cleanup failure');
+      },
+    },
+  }),error=>{
+    assert.equal(error.code,'STAGING_CLEANUP_FAILED');
+    assert.deepEqual(error.cleanup.residualPaths,[residualPath]);
+    assert.equal(error.cleanup.residualContent,'validated-redacted-projection-only');
+    return true;
+  });
   assert.deepEqual(await readFile(join(sourceDir,'workspace.sqlite')),source);
 });
 

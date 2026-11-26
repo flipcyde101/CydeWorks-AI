@@ -5,7 +5,7 @@ import {tmpdir} from 'node:os';
 import {dirname, isAbsolute, join, relative, resolve, sep} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {exportTask} from './export.mjs';
-import {exportReceipt} from './receipt-export.mjs';
+import {exportReceipt,RECEIPT_LIMITS} from './receipt-export.mjs';
 import {receiptAttemptId,receiptRunId} from './receipt-adapter.mjs';
 import {validateReceiptExport} from './receipt-contract.mjs';
 import {projectQualifiedWork} from './qualified-work.mjs';
@@ -1386,6 +1386,7 @@ const CHECKED_RECOVERY_FORMAT='cydeworks-checked-workspace-recovery';
 const CHECKED_PATCH_BYTES=64*1024;
 const CHECKED_RECEIPT_BYTES=32*1024;
 const CHECKED_MANIFEST_BYTES=2048;
+const MAX_PROTECTED_CHECKS=64;
 const CHECKED_BASE_REVISION=/^[a-f0-9]{40}$/;
 
 function checkedSelection(value) {
@@ -1399,6 +1400,22 @@ function checkedSelection(value) {
   return selection;
 }
 
+function isAcceptedCheckedReceipt(receipt,selection) {
+  if (!validateReceiptExport(receipt).ok||!receipt.available) return false;
+  const {run,evidence}=receipt;
+  const [attempt]=run.attempts;
+  const [observed]=evidence.attempts;
+  return run.accepted&&run.attemptsComplete&&run.attempts.length===1&&
+    run.runId===receiptRunId(selection.taskId)&&
+    attempt.attemptId===receiptAttemptId(selection.taskId,selection.attemptId)&&
+    attempt.status==='succeeded'&&attempt.outcomeKnown&&
+    evidence.task.kind==='change'&&evidence.task.status==='accepted'&&evidence.task.recordVersion===selection.version&&
+    evidence.acceptance.state==='accepted'&&evidence.attemptList.complete&&
+    observed.recordedStatus==='accepted'&&observed.executionPhase==='settled'&&
+    observed.checks?.passed>0&&observed.checks.passed<=MAX_PROTECTED_CHECKS&&observed.checks.failed===0&&
+    JSON.stringify(receipt.limits)===JSON.stringify(RECEIPT_LIMITS);
+}
+
 function captureCheckedPatch(staging,selection) {
   const stage=staging.status();
   const proof=stage?.patchReview;
@@ -1406,6 +1423,7 @@ function captureCheckedPatch(staging,selection) {
       typeof stage.baseRevision!=='string'||!CHECKED_BASE_REVISION.test(stage.baseRevision)||
       stage.patchSha256!==selection.artifactHash||proof?.reproduction!=='verified'||
       !isCount(proof.protectedChecks?.total)||proof.protectedChecks.total<1||
+      proof.protectedChecks.total>MAX_PROTECTED_CHECKS||
       proof.protectedChecks.passed!==proof.protectedChecks.total||stage.passedCases!==proof.protectedChecks.total) {
     fail('CHECKED_PATCH_UNAVAILABLE','The selected checked patch is no longer accepted and verified.');
   }
@@ -1419,7 +1437,7 @@ function captureCheckedPatch(staging,selection) {
     fail('CHECKED_PATCH_UNAVAILABLE','The accepted patch bytes could not be verified.');
   }
   const receipt=exportReceipt(task);
-  if (!receipt.available||!receipt.run.accepted) {
+  if (!isAcceptedCheckedReceipt(receipt,selection)) {
     fail('CHECKED_PATCH_UNAVAILABLE','The accepted attempt receipt could not be verified.');
   }
   const receiptBytes=Buffer.from(JSON.stringify(receipt));
@@ -1444,10 +1462,16 @@ function assertSeparateCheckedTask(summary,taskId) {
 
 // The caller supplies the local checked staging controller and a selection made
 // from its accepted task. Raw workspace files are never included.
-export async function createCheckedWorkspaceRecovery({sourceDir,staging,selection,now}={}) {
+export async function createCheckedWorkspaceRecovery({sourceDir,staging,selection,now,_testHooks={}}={}) {
   const selected=checkedSelection(selection);
   const before=captureCheckedPatch(staging,selected);
-  const workspace=await createWorkspaceBackup({sourceDir,now,publish:false});
+  const workspace=await createWorkspaceBackup({
+    sourceDir,now,publish:false,_testHooks:{onCleanupStage:_testHooks.onCleanupStage},
+  });
+  if (!workspace.cleanup.ok) {
+    fail('STAGING_CLEANUP_FAILED','Checked recovery stopped because private staging cleanup failed.',
+      null,{cleanup:workspace.cleanup});
+  }
   const after=captureCheckedPatch(staging,selected);
   if (before.baseRevision!==after.baseRevision||!before.patch.equals(after.patch)||!before.receipt.equals(after.receipt)) {
     fail('CHECKED_PATCH_UNAVAILABLE','The accepted patch or receipt changed during backup.');
@@ -1490,17 +1514,14 @@ export async function restoreCheckedWorkspaceRecovery(archive,expectedManifestSh
   const canonical=checkedRecoveryManifest(selection,baseRevision,manifestBound.sha256,patch,receipt);
   if (!manifest.equals(canonical)||selection.artifactHash!==sha256Hex(patch)||
       typeof baseRevision!=='string'||!CHECKED_BASE_REVISION.test(baseRevision)||
-      !validateReceiptExport(receiptRecord).ok||!receiptRecord.available||!receiptRecord.run.accepted||
-      receiptRecord.run.runId!==receiptRunId(selection.taskId)||receiptRecord.run.attempts.length!==1||
-      receiptRecord.run.attempts[0].attemptId!==receiptAttemptId(selection.taskId,selection.attemptId)||
-      receiptRecord.evidence.task.recordVersion!==selection.version) {
+      !receipt.equals(Buffer.from(JSON.stringify(receiptRecord)))||!isAcceptedCheckedReceipt(receiptRecord,selection)) {
     fail('BACKUP_CORRUPTED','Checked recovery patch, receipt or workspace binding is invalid.');
   }
   const verified=await verifyArchiveComponents(manifestBound,digest,()=>dbBound);
   assertSeparateCheckedTask(verified.verifiedDb.summary,selection.taskId);
   return {
     workspace:await restoreVerifiedWorkspace(verified),
-    artifact:{selection,baseRevision,patch,receipt:receiptRecord},
+    artifact:{selection,baseRevision,patch,receipt:receiptRecord,receiptBytes:receipt},
   };
 }
 

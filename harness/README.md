@@ -74,7 +74,7 @@ The first candidates are Google Antigravity CLI for eligible Google AI personal 
 
 For a selected, accepted two-file patch, `createCheckedWorkspaceRecovery({sourceDir, staging, selection})` takes an existing local checked staging controller and the task ID, version, attempt ID, and artifact hash from the review. It checks the accepted artifact before and after the SQLite snapshot and returns the archive components and their manifest digest. The patch is private source data. Store the components only in a private location, and retain the original manifest digest separately for verification.
 
-`restoreCheckedWorkspaceRecovery(archive, originalManifestSha256)` returns newly rebuilt SQLite bytes, the exact patch bytes, the original base revision, and the bound receipt. It grants no execution, Apply, or approval authority. The manifest detects inconsistent components, and its trusted original digest detects later replacement. It carries no signature. Run this workflow only against a disposable, exclusively controlled workspace until Windows staging ACLs and live recovery are qualified.
+`restoreCheckedWorkspaceRecovery(archive, originalManifestSha256)` returns newly rebuilt SQLite bytes, the exact patch and receipt bytes, and the original base revision. It grants no execution, Apply, or approval authority. The manifest detects inconsistent components, and its trusted original digest detects later replacement. It carries no signature. Run this workflow only against a disposable, exclusively controlled workspace until Windows staging ACLs and live recovery are qualified.
 
 ## License
 
