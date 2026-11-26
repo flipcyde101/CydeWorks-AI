@@ -185,11 +185,13 @@ export class UsageLedger {
       return {claimed:true,state:'dispatching'};
     });
   }
-  markCancellation(id) {
+  markCancellation(id, scope) {
     identifier(id,'reservation id');
+    const {accountRef}=optionalAccount(scope);
     return this.transaction(()=>{
-      const row=this.db.prepare('SELECT state FROM ledger_reservations WHERE id=?').get(id);
+      const row=this.db.prepare('SELECT state,body FROM ledger_reservations WHERE id=?').get(id);
       if(!row)throw Error('Reservation not found.');
+      if(JSON.parse(row.body).accountRef!==accountRef)throw Error('Cancellation account conflict.');
       if(['reserved','dispatching'].includes(row.state))
         this.db.prepare("UPDATE ledger_reservations SET state='cancellation-unsettled' WHERE id=?").run(id);
       return {state:['reserved','dispatching'].includes(row.state)?'cancellation-unsettled':row.state};
@@ -197,7 +199,7 @@ export class UsageLedger {
   }
   releaseUndispatched(input) {
     const event={eventId:identifier(input?.eventId,'event id'),reservationId:identifier(input?.reservationId,'reservation id'),
-      reason:input?.reason};
+      reason:input?.reason,...optionalAccount(input)};
     if(event.reason!=='cancelled-before-dispatch')throw Error('Invalid release reason.');
     const body=payload(event);
     return this.transaction(()=>{
@@ -206,8 +208,9 @@ export class UsageLedger {
         if(previous.body!==body)throw Error('Release event id conflict.');
         return {duplicate:true};
       }
-      const row=this.db.prepare('SELECT state,dispatch_claimed FROM ledger_reservations WHERE id=?').get(event.reservationId);
+      const row=this.db.prepare('SELECT state,dispatch_claimed,body FROM ledger_reservations WHERE id=?').get(event.reservationId);
       if(!row)throw Error('Reservation not found.');
+      if(JSON.parse(row.body).accountRef!==event.accountRef)throw Error('Release account conflict.');
       if(row.dispatch_claimed!==0||!['reserved','cancellation-unsettled'].includes(row.state))
         throw Error('Release is only allowed before dispatch.');
       this.db.prepare('INSERT INTO ledger_release_events VALUES (?,?,?)').run(event.eventId,event.reservationId,body);
