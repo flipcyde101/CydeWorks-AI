@@ -7,7 +7,6 @@ import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {exportReceipt} from './receipt-export.mjs';
 import {projectCheckedPatchReview, projectQualifiedWork, qualifiedTaskId} from './qualified-work.mjs';
-import * as workspaceBackup from './workspace-backup.mjs';
 import {
   BACKUP_FORMAT,
   BACKUP_MODE,
@@ -15,8 +14,10 @@ import {
   BackupError,
   assertSafeRelativePath,
   classifyWorkspaceFile,
+  createCheckedWorkspaceRecovery,
   createWorkspaceBackup,
   inventoryWorkspace,
+  restoreCheckedWorkspaceRecovery,
   restoreWorkspaceBackup,
   restoreWorkspaceBackupBytes,
   verifyWorkspaceBackup,
@@ -763,8 +764,7 @@ test('checked workspace recovery restores exact selected patch bytes and receipt
       return patch.toString('utf8');
     },
   };
-  assert.equal(typeof workspaceBackup.createCheckedWorkspaceRecovery,'function');
-  const recovery=await workspaceBackup.createCheckedWorkspaceRecovery({
+  const recovery=await createCheckedWorkspaceRecovery({
     sourceDir,staging,selection,now:()=>SYNTHETIC_TIME,
   });
   assert.equal(reads,2,'verify the same checked patch on both sides of the SQLite snapshot');
@@ -780,7 +780,7 @@ test('checked workspace recovery restores exact selected patch bytes and receipt
     await writeFile(path,recovery.archive[key],{flag:'wx'});
     reopened[key]=await readFile(path);
   }
-  const restored=await workspaceBackup.restoreCheckedWorkspaceRecovery(reopened,recovery.manifestSha256);
+  const restored=await restoreCheckedWorkspaceRecovery(reopened,recovery.manifestSha256);
   assert.deepEqual(restored.workspace.database.summary,created.manifest.database.summary);
   assert.deepEqual(restored.artifact.selection,selection);
   assert.equal(restored.artifact.baseRevision,stage.baseRevision);
@@ -797,7 +797,7 @@ test('checked workspace recovery restores exact selected patch bytes and receipt
     {...reopened,manifest:Buffer.from('{}')},
   ];
   for (const invalid of invalidArchives) {
-    await assert.rejects(workspaceBackup.restoreCheckedWorkspaceRecovery(invalid,recovery.manifestSha256));
+    await assert.rejects(restoreCheckedWorkspaceRecovery(invalid,recovery.manifestSha256));
     assert.deepEqual(await readFile(join(sourceDir,'workspace.sqlite')),source);
   }
   const unrelated=projectQualifiedWork({...stage,taskId:qualifiedTaskId('different-task')});
@@ -805,20 +805,30 @@ test('checked workspace recovery restores exact selected patch bytes and receipt
   const rewrittenManifest=Buffer.from(JSON.stringify({
     ...JSON.parse(reopened.manifest),receiptBytes:unrelatedReceipt.length,receiptSha256:sha256(unrelatedReceipt),
   })+'\n');
-  await assert.rejects(workspaceBackup.restoreCheckedWorkspaceRecovery({
+  await assert.rejects(restoreCheckedWorkspaceRecovery({
     ...reopened,manifest:rewrittenManifest,receipt:unrelatedReceipt,
   },sha256(rewrittenManifest)),{code:'BACKUP_CORRUPTED'});
 
-  await assert.rejects(workspaceBackup.createCheckedWorkspaceRecovery({
+  for (const invalid of [{taskId:'x'},{attemptId:'x'},{version:-1},{artifactHash:'x'}]) {
+    await assert.rejects(createCheckedWorkspaceRecovery({
+      sourceDir,staging,selection:{...selection,...invalid},
+    }),{code:'BACKUP_CORRUPTED',message:'Invalid checked artifact selection.'});
+  }
+  await assert.rejects(createCheckedWorkspaceRecovery({
     sourceDir,staging,selection:{...selection,version:selection.version-1},
-  }));
-  assert.equal(reads,2);
-  await assert.rejects(workspaceBackup.createCheckedWorkspaceRecovery({
-    sourceDir,selection,staging:{...staging,status:()=>({...stage,decision:'rejected'})},
-  }));
+  }),{code:'CHECKED_PATCH_UNAVAILABLE'});
+  for (const invalid of [
+    {phase:'held'}, {decision:'rejected'}, {baseRevision:{toString:()=>stage.baseRevision}},
+    {baseRevision:'x'}, {patchSha256:'f'.repeat(64)},
+    {patchReview:{...stage.patchReview,reproduction:'unavailable'}},
+  ]) {
+    await assert.rejects(createCheckedWorkspaceRecovery({
+      sourceDir,selection,staging:{...staging,status:()=>({...stage,...invalid})},
+    }),{code:'CHECKED_PATCH_UNAVAILABLE'});
+  }
   assert.equal(reads,2);
   let statusCalls=0;
-  await assert.rejects(workspaceBackup.createCheckedWorkspaceRecovery({
+  await assert.rejects(createCheckedWorkspaceRecovery({
     sourceDir,selection,staging:{...staging,status:()=>{
       statusCalls++;
       return statusCalls===1?stage:{...stage,decision:'rejected'};
