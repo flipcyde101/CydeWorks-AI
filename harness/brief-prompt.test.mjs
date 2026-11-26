@@ -42,6 +42,24 @@ test('selected evidence preserves exact wording and limits model output to suppl
   }),/evidence/i);
 });
 
+test('evidence qualification enforces input and sentence limits without truncating approved notes',()=>{
+  const prepare=(taskText,sourceText)=>briefPrompt.buildEvidenceSelectionPrompt({taskText,sourceText});
+  assert.equal(prepare('T'.repeat(3000),'[1] Evidence.').evidence.length,1);
+  for(const invalid of [null,'   ','T'.repeat(3001)])
+    assert.throws(()=>prepare(invalid,'[1] Evidence.'),{message:'Invalid evidence selection input.'});
+  const source='[1] Evidence.'.padEnd(20_000,' ');
+  assert.equal(prepare('Summarize',source).evidence.length,1);
+  for(const invalid of [null,source+' '])
+    assert.throws(()=>prepare('Summarize',invalid),{message:'Invalid evidence selection input.'});
+  for(const invalid of ['Unnumbered','Uncited preface.\n[1] Evidence.'])
+    assert.throws(()=>prepare('Summarize',invalid),{message:'Evidence selection requires unique numbered source notes.'});
+  const many='[1] '+'Evidence sentence. '.repeat(120);
+  assert.equal(prepare('Summarize',many).evidence.length,120);
+  assert.throws(()=>prepare('Summarize',many+'Another sentence.'),{message:'Evidence exceeds the selection limit.'});
+  assert.equal(prepare('Summarize','[1] '+'E'.repeat(599)+'.').evidence[0].text.length,600);
+  assert.throws(()=>prepare('Summarize','[1] '+'E'.repeat(600)+'.'),{message:'Evidence exceeds the selection limit.'});
+});
+
 test('structured briefs must select actual source IDs for every point',()=>{
   const {responseFormat,sourceIds}=buildStructuredBriefEvaluation({
     taskText:'Report status',sourceText:'[2] Meeting on Friday.\n[5] Approval is pending.',
