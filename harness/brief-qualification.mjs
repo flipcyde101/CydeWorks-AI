@@ -1,0 +1,75 @@
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import {
+  BRIEF_EVALUATION_LIMITS,
+  getHoldoutSyntheticCaseDefinition,
+  getTrackedSyntheticCaseDefinition,
+  listSyntheticSuites,
+  runTwentyPlusFiveEvaluation,
+} from './brief-evaluation.mjs';
+
+export function briefQualificationInputs() {
+  const { tracked, holdout } = listSyntheticSuites();
+  const inputs = (suite, definition) => suite.caseIds.map(caseId => {
+    const { taskText, sourceText } = definition(caseId);
+    return { caseId, taskText, sourceText };
+  });
+  return {
+    tracked: inputs(tracked, getTrackedSyntheticCaseDefinition),
+    holdout: inputs(holdout, getHoldoutSyntheticCaseDefinition),
+  };
+}
+
+export function scoreBriefQualification(outputs) {
+  const report = runTwentyPlusFiveEvaluation(outputs);
+  const summarize = suite => ({
+    summary: suite.summary,
+    cases: suite.cases.map(item => ({
+      caseId: item.caseId,
+      structurallyUsable: item.rubric.usability.usableWithMinorEdits,
+      detectedPatternCount: item.detectedPatternScan.detectedPatternHitCount,
+      unsupportedClaimCount: item.unsupportedClaims.length,
+    })),
+  });
+  return {
+    format: report.format,
+    version: report.version,
+    tracked: summarize(report.tracked),
+    holdout: summarize(report.holdout),
+    humanReviewNote: report.humanReviewNote,
+  };
+}
+
+async function readOutputs(source) {
+  const { tracked, holdout } = listSyntheticSuites();
+  // Allow six JSON bytes for each input byte plus space for keys and formatting.
+  const maxBytes = (tracked.count + holdout.count) * BRIEF_EVALUATION_LIMITS.maxBriefTextBytes * 6 + 4096;
+  let bytes = 0;
+  const chunks = [];
+  for await (const chunk of source) {
+    bytes += chunk.length;
+    if (bytes > maxBytes) throw Error('Brief qualification input exceeds the size limit.');
+    chunks.push(chunk);
+  }
+  return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks)));
+}
+
+async function main() {
+  const [command, ...extra] = process.argv.slice(2);
+  if (extra.length || !['inputs', 'score'].includes(command)) {
+    process.stderr.write('Usage: node brief-qualification.mjs inputs|score (score reads JSON on stdin)\n');
+    process.exitCode = 2;
+    return;
+  }
+  try {
+    const output = command === 'inputs'
+      ? briefQualificationInputs()
+      : scoreBriefQualification(await readOutputs(process.stdin));
+    process.stdout.write(JSON.stringify(output, null, 2) + '\n');
+  } catch {
+    process.stderr.write('Brief qualification failed. Supply one explicit brief for every registered case.\n');
+    process.exitCode = 1;
+  }
+}
+
+if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) await main();
