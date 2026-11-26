@@ -713,12 +713,14 @@ function readWorkspaceDb(db,{redacted,archiveVersion}) {
     if (!isPlainObject(parsed)) fail('BACKUP_CORRUPTED','Task JSON must be an object.');
     assertNoUnsafeObjectKeys(parsed,redacted?'SECRET_LEAK_DETECTED':'UNSUPPORTED_WORKSPACE_SCHEMA');
     const record=redacted?canonicalRedactedTask(parsed,row.id,codes):projectSourceTask(row.id,parsed);
+    const event=record.events.at(-1);
     if (timeColumn==='archived_at') {
-      const event=record.events.at(-1);
       if (event?.event!=='task.archived'||event.at!==row.archived_at||event.seq!==record.version||
           ['running','review'].includes(record.status)) {
         fail(codes.value,'Archived task state does not match its final archive event.');
       }
+    } else if (withArchive&&event?.event==='task.archived') {
+      fail(codes.value,'An active task cannot end with an archive event.');
     }
     const data=JSON.stringify(record);
     if (redacted&&data!==row.data) {

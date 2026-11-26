@@ -739,6 +739,7 @@ test('a disposable rebuild preserves archived task rows and rejects duplicate ac
   await mkdir(sourceDir);
   const {db,acceptedTask,artifactHash}=await seedDisposableWorkspace(sourceDir);
   const archivedAt='2026-11-18T11:00:00.000Z';
+  const activeData=JSON.stringify(acceptedTask);
   acceptedTask.version++;
   acceptedTask.events.push({seq:acceptedTask.version,at:archivedAt,event:'task.archived'});
   const data=JSON.stringify(acceptedTask);
@@ -781,10 +782,18 @@ test('a disposable rebuild preserves archived task rows and rejects duplicate ac
 
   const source=new DatabaseSync(join(sourceDir,'workspace.sqlite'));
   try {
-    source.prepare('INSERT INTO tasks VALUES (?, ?, ?)').run(acceptedTask.id,archivedAt,data);
+    source.prepare('INSERT INTO tasks VALUES (?, ?, ?)').run(acceptedTask.id,archivedAt,activeData);
   } finally {source.close();}
   await assert.rejects(createWorkspaceBackup({sourceDir,publish:false}),
     {code:'UNSUPPORTED_WORKSPACE_SCHEMA',message:'Active and archived tasks must have distinct identifiers.'});
+
+  const misplaced=new DatabaseSync(join(sourceDir,'workspace.sqlite'));
+  try {
+    misplaced.prepare('DELETE FROM task_archive WHERE id=?').run(acceptedTask.id);
+    misplaced.prepare('UPDATE tasks SET data=? WHERE id=?').run(data,acceptedTask.id);
+  } finally {misplaced.close();}
+  await assert.rejects(createWorkspaceBackup({sourceDir,publish:false}),
+    {code:'UNSUPPORTED_WORKSPACE_SCHEMA',message:'An active task cannot end with an archive event.'});
 });
 
 // Applies a synthetic tamper and re-signs the archive so only the verifier's own checks can reject it.
