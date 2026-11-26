@@ -58,6 +58,24 @@ test('retained terminal observations have a bounded cursor across storage round 
   assert.equal(terminalReplay({id:'scope'},0).history,'unavailable');
 });
 
+test('terminal history refuses oversized lines, controls and invalid cursors',()=>{
+  const attempt={id:'scope',terminal:[]};
+  for(const message of [null,'','x'.repeat(513),'embedded\x1bcontrol','two\nlines'])
+    assert.equal(appendTerminalLine(attempt.terminal,'stamp',message),false);
+  const limit='x'.repeat(512);
+  assert.equal(appendTerminalLine(attempt.terminal,'stamp',limit),true);
+  assert.deepEqual(terminalReplay(attempt).entries,[{at:'stamp',message:limit,seq:1}]);
+  for(const cursor of [-1,0.5,'0',Number.NaN,Number.MAX_SAFE_INTEGER+1])
+    assert.throws(()=>terminalReplay(attempt,cursor),{status:400});
+  for(const seq of [undefined,-1,0,1.5]) {
+    const legacy={id:'scope',terminal:[{at:'stamp',message:'old',seq}]};
+    assert.equal(terminalReplay(legacy).history,'legacy');
+    conflict(()=>terminalReplay(legacy,1));
+  }
+  const noncontiguous={id:'scope',terminal:[{seq:1},{seq:3}]};
+  assert.equal(terminalReplay(noncontiguous).history,'legacy');
+});
+
 test('observers see ownership and generation but never a bearer token',()=>{
   const r=rig();assert.equal(r.control.snapshot().owner,'None');
   const held=r.take();
