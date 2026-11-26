@@ -54,7 +54,8 @@ function citedSentence(text) {
   return sentence.trim()&&!/[!?]|(?<!\d)\.|\.(?!\d)/.test(sentence)?sentence:null;
 }
 
-const inline=text=>text.trim().replace(/\s+/g,' ');
+const lineBreak=/[\r\n\v\f\u0085\u2028\u2029]/;
+const inline=text=>text.replace(/[\s\u0085]+/g,' ').trim();
 
 function readPointCitations(point,permitted,message) {
   if(!point||Object.keys(point).length!==2||typeof point.text!=='string'||
@@ -86,7 +87,7 @@ export function renderStructuredBrief(text,sourceIds,sourceText,recommendationRe
   const lines=data.points.flatMap(point=>{
     const refs=readPointCitations(point,permitted,'Invalid cited point.');
     const citations=refs.map(ref=>'['+ref+']').join('');
-    const sentence=/[\r\n]/.test(point.text)?null:citedSentence(point.text);
+    const sentence=lineBreak.test(point.text)?null:citedSentence(point.text);
     if(sentence!==null)return [factLine(sentence,citations)];
     if(sourceText===undefined||refs.length!==1)throw Error('A cited point requires one sentence.');
 
@@ -106,7 +107,7 @@ export function renderStructuredBrief(text,sourceIds,sourceText,recommendationRe
   if(recommendationRequested) {
     const message='Invalid brief recommendation.';
     const refs=readPointCitations(advice,permitted,message);
-    const sentence=/[\r\n]/.test(advice.text)?null:citedSentence(advice.text);
+    const sentence=lineBreak.test(advice.text)?null:citedSentence(advice.text);
     if(sentence===null)throw Error(message);
     lines.push('- Recommendation: '+sentence+' '+refs.map(ref=>'['+ref+']').join('')+'.');
   }

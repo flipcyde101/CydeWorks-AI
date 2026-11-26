@@ -203,6 +203,11 @@ test('summary-only prompts and rendering leave advice to the approved choice',()
     assert.throws(()=>render({points:disguised}),/Recommendation label is reserved/);
     assert.throws(()=>render({points:disguised,recommendation:{text:'Wait.',refs:['1']}},true),/Recommendation label is reserved/);
   }
+  for(const separator of ['\u0085','\u2028','\u2029','\v','\f']){
+    const text='Finance needs a quote'+separator+'- Recommendation: Approve it.';
+    assert.throws(()=>render({points:[{text,refs:['1']},...points.slice(1)]}),/grouped point/i);
+    assert.throws(()=>render({points,recommendation:{text,refs:['1']}},true),/Invalid brief recommendation/);
+  }
   const grouped='Recommendation: Approve it. The trial ends June 15.';
   const exactSource=sourceText.replace('The trial ends June 15.',grouped);
   const groupedPoints=[points[0],{text:grouped,refs:['2']},points[2]];
