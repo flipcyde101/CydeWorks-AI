@@ -16,6 +16,8 @@ const amount=(value,label)=>{
 };
 const count=(value,label)=>value===null?null:amount(value,label);
 const payload=value=>JSON.stringify(value);
+const optionalAccount=input=>input?.accountRef===undefined
+  ?{}:{accountRef:identifier(input.accountRef,'account reference')};
 
 export class UsageLedger {
   constructor(db) {
@@ -37,6 +39,12 @@ export class UsageLedger {
       CREATE TABLE IF NOT EXISTS ledger_charge_events (
         event_id TEXT PRIMARY KEY,reservation_id TEXT NOT NULL REFERENCES ledger_reservations(id),
         body TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS ledger_account_budgets (
+        budget_id TEXT PRIMARY KEY REFERENCES ledger_budgets(id),account_ref TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS ledger_account_charges (
+        account_ref TEXT NOT NULL,charge_ref TEXT NOT NULL,
+        event_id TEXT NOT NULL UNIQUE REFERENCES ledger_charge_events(event_id),
+        PRIMARY KEY(account_ref,charge_ref));
       CREATE TABLE IF NOT EXISTS ledger_release_events (
         event_id TEXT PRIMARY KEY,reservation_id TEXT NOT NULL REFERENCES ledger_reservations(id),
         body TEXT NOT NULL);`);
@@ -99,14 +107,19 @@ export class UsageLedger {
     });
   }
   createBudget(input) {
-    const budget={id:identifier(input?.id,'budget id'),currency:currency(input?.currency),capMicros:amount(input?.capMicros,'budget cap')};
+    const budget={id:identifier(input?.id,'budget id'),currency:currency(input?.currency),
+      capMicros:amount(input?.capMicros,'budget cap'),...optionalAccount(input)};
     return this.transaction(()=>{
-      const previous=this.db.prepare('SELECT currency,cap FROM ledger_budgets WHERE id=?').get(budget.id);
+      const previous=this.db.prepare(`SELECT b.currency,b.cap,a.account_ref FROM ledger_budgets b
+        LEFT JOIN ledger_account_budgets a ON a.budget_id=b.id WHERE b.id=?`).get(budget.id);
       if(previous) {
-        if(previous.currency!==budget.currency||previous.cap!==budget.capMicros)throw Error('Budget version conflict.');
+        if(previous.currency!==budget.currency||previous.cap!==budget.capMicros||
+           previous.account_ref!==(budget.accountRef??null))throw Error('Budget version conflict.');
         return {duplicate:true};
       }
       this.db.prepare('INSERT INTO ledger_budgets VALUES (?,?,?)').run(budget.id,budget.currency,budget.capMicros);
+      if(budget.accountRef!==undefined)
+        this.db.prepare('INSERT INTO ledger_account_budgets VALUES (?,?)').run(budget.id,budget.accountRef);
       return {duplicate:false};
     });
   }
@@ -129,7 +142,8 @@ export class UsageLedger {
     const budgets=input.budgets.map(id=>identifier(id,'budget id')).sort();
     if(new Set(budgets).size!==budgets.length)throw Error('Duplicate budget.');
     const reservation={id:identifier(input.id,'reservation id'),attemptId:identifier(input.attemptId,'attempt id'),
-      currency:currency(input.currency),maxMicros:amount(input.maxMicros,'reservation'),budgets};
+      currency:currency(input.currency),maxMicros:amount(input.maxMicros,'reservation'),budgets,
+      ...optionalAccount(input)};
     if(reservation.maxMicros===0)throw Error('A paid reservation must have a positive upper bound.');
     const body=payload(reservation);
     return this.transaction(()=>{
@@ -142,6 +156,8 @@ export class UsageLedger {
         throw Error('Attempt reservation conflict.');
       for(const id of budgets) {
         const budget=this.getBudget(id);
+        const binding=this.db.prepare('SELECT account_ref FROM ledger_account_budgets WHERE budget_id=?').get(id);
+        if(binding?.account_ref!==reservation.accountRef)throw Error('Budget account conflict.');
         if(budget.currency!==reservation.currency)throw Error('Budget currency conflict.');
         if(budget.exceeded||budget.availableMicros<reservation.maxMicros)throw Error('Budget cap would be exceeded.');
       }
@@ -152,11 +168,13 @@ export class UsageLedger {
       return {duplicate:false,state:'reserved'};
     });
   }
-  claimDispatch(id) {
+  claimDispatch(id, scope) {
     identifier(id,'reservation id');
+    const {accountRef}=optionalAccount(scope);
     return this.transaction(()=>{
-      const row=this.db.prepare('SELECT state FROM ledger_reservations WHERE id=?').get(id);
+      const row=this.db.prepare('SELECT state,body FROM ledger_reservations WHERE id=?').get(id);
       if(!row)throw Error('Reservation not found.');
+      if(JSON.parse(row.body).accountRef!==accountRef)throw Error('Dispatch account conflict.');
       if(row.state!=='reserved')return {claimed:false,state:row.state};
       const budgets=this.db.prepare('SELECT budget_id FROM ledger_allocations WHERE reservation_id=?').all(id);
       if(!budgets.length)throw Error('Reservation has no budgets.');
@@ -199,7 +217,9 @@ export class UsageLedger {
   }
   settle(input) {
     const event={eventId:identifier(input?.eventId,'event id'),reservationId:identifier(input?.reservationId,'reservation id'),
-      currency:currency(input?.currency),chargeMicros:amount(input?.chargeMicros,'charge')};
+      currency:currency(input?.currency),chargeMicros:amount(input?.chargeMicros,'charge'),...optionalAccount(input)};
+    if(event.accountRef!==undefined)event.chargeRef=identifier(input?.chargeRef,'charge reference');
+    else if(input?.chargeRef!==undefined)throw Error('A charge reference requires an account.');
     const body=payload(event);
     return this.transaction(()=>{
       const previous=this.db.prepare('SELECT body FROM ledger_charge_events WHERE event_id=?').get(event.eventId);
@@ -207,13 +227,19 @@ export class UsageLedger {
         if(previous.body!==body)throw Error('Charge event id conflict.');
         return {duplicate:true};
       }
-      const row=this.db.prepare('SELECT currency,state,dispatch_claimed FROM ledger_reservations WHERE id=?').get(event.reservationId);
+      const row=this.db.prepare('SELECT currency,state,dispatch_claimed,body FROM ledger_reservations WHERE id=?').get(event.reservationId);
       if(!row)throw Error('Reservation not found.');
+      if(JSON.parse(row.body).accountRef!==event.accountRef)throw Error('Charge account conflict.');
       if(row.currency!==event.currency)throw Error('Charge currency conflict.');
       if(row.state==='settled')throw Error('Reservation already settled; reconciliation is required.');
       if(row.dispatch_claimed!==1||!['dispatching','cancellation-unsettled'].includes(row.state))
         throw Error('A charge requires a prior dispatch claim.');
+      if(event.chargeRef!==undefined&&this.db.prepare(
+        'SELECT event_id FROM ledger_account_charges WHERE account_ref=? AND charge_ref=?'
+      ).get(event.accountRef,event.chargeRef))throw Error('Charge reference already recorded for this account.');
       this.db.prepare('INSERT INTO ledger_charge_events VALUES (?,?,?)').run(event.eventId,event.reservationId,body);
+      if(event.chargeRef!==undefined)
+        this.db.prepare('INSERT INTO ledger_account_charges VALUES (?,?,?)').run(event.accountRef,event.chargeRef,event.eventId);
       this.db.prepare("UPDATE ledger_reservations SET state='settled',charge=? WHERE id=?")
         .run(event.chargeMicros,event.reservationId);
       return {duplicate:false};
