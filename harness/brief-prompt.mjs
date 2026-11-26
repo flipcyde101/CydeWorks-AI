@@ -45,7 +45,8 @@ export function renderStructuredBrief(text,sourceIds) {
        !Array.isArray(point.refs)||!point.refs.length||point.refs.length>3||
        !point.refs.every(ref=>permitted.has(ref)))throw Error('Invalid cited point.');
     const sentence=point.text.trim().replace(/[.!?]$/,'');
-    if(!sentence.trim()||/[.!?]\s/.test(sentence))throw Error('A cited point requires one sentence.');
+    const withoutAbbreviations=sentence.replace(/\b(?:[ap]\.m|e\.g|i\.e)\.(?=\s+[a-z])/g,'time');
+    if(!sentence.trim()||/[.!?]\s/.test(withoutAbbreviations))throw Error('A cited point requires one sentence.');
     const refs=[...new Set(point.refs)].map(ref=>'['+ref+']').join('');
     return '- '+sentence+' '+refs+'.';
   }).join('\n');
