@@ -87,7 +87,11 @@ test('run context resolves only the exact reviewed project, task, scope and appr
     { entryIds: [] }, { entryIds: ['mem-style', 'missing'] }, { expectedBindingDigest: 'c'.repeat(64) },
   ]) assert.throws(() => lib.resolveRunContext({ ...approved, ...change }), /context/i);
   assert.throws(() => lib.resolveRunContext({ ...request, promptText: reviewed.promptText }), /context/i);
-  assert.throws(() => lib.previewRunContext({ ...request, scopeHash: null }), /scope hash/i);
+  for (const invalid of [null, 'not-a-sha256']) {
+    assert.throws(() => lib.previewRunContext({ ...request, scopeHash: invalid }), /scope hash/i);
+    assert.throws(() => lib.resolveRunContext({ ...approved, expectedBindingDigest: invalid }),
+      { message: 'A reviewed run context digest is required.' });
+  }
 
   lib.approveEntry({ ...approval, expiresAt: clock.clock() + 10 });
   assert.throws(() => lib.resolveRunContext(approved), /stale/i);
