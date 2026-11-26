@@ -1161,7 +1161,7 @@ export async function createWorkspaceBackup({
 
     const dbBound=await readBoundFile(stagedRedactedPath,null,'staged redacted database');
     validateSqliteHeaderBytes(dbBound.bytes,'staged redacted database',{requireDeleteJournal:true});
-    const redacted=readDatabaseFile(stagedRedactedPath,{redacted:true});
+    const redacted=readArchiveDatabaseBytes(dbBound.bytes);
     const expected={
       tables:Object.fromEntries(Object.keys(SUPPORTED_TABLES).sort().map(name=>[name,projected.tables[name]])),
       tableDigests:projected.tableDigests,

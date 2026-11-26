@@ -5,6 +5,7 @@ import {cp, mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile} fro
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
+import {exportReceipt} from './receipt-export.mjs';
 import {
   BACKUP_FORMAT,
   BACKUP_MODE,
@@ -686,7 +687,6 @@ test('redacted bytes verify and rebuild a disposable database with the same rece
   assert.equal(summary.taskCount,2);
   assert.deepEqual(summary,verified.database.summary);
   assert.deepEqual(summary.acceptedArtifactHashes[ACCEPTED_ID],[sha256('SYNTHETIC_PRIVATE_ARTIFACT')]);
-  assert.match(summary.receiptHashes[ACCEPTED_ID],/^[a-f0-9]{64}$/);
   assert.equal(restored.restoredDatabase.bytes.includes('SYNTHETIC_PRIVATE_ARTIFACT'),false);
   assert.equal(restored.restoredDatabase.sha256,sha256(restored.restoredDatabase.bytes));
   const separate=join(root,'restored.sqlite');
@@ -714,8 +714,10 @@ test('redacted bytes verify and rebuild a disposable database with the same rece
     {code:'BACKUP_CORRUPTED',message:'Invalid redacted archive component bytes.'});
   const source=new DatabaseSync(join(sourceDir,'workspace.sqlite'),{readOnly:true});
   try {
-    assert.match(source.prepare('SELECT data FROM tasks WHERE id=?').get(ACCEPTED_ID).data,
-      /SYNTHETIC_PRIVATE_ARTIFACT/);
+    const sourceRow=source.prepare('SELECT data FROM tasks WHERE id=?').get(ACCEPTED_ID);
+    assert.match(sourceRow.data,/SYNTHETIC_PRIVATE_ARTIFACT/);
+    const receipt=exportReceipt(JSON.parse(sourceRow.data),{timebase:'run-relative'});
+    assert.equal(summary.receiptHashes[ACCEPTED_ID],sha256(JSON.stringify(receipt)));
   } finally {source.close();}
 });
 
