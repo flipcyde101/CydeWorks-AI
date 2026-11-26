@@ -126,11 +126,27 @@ test('a delayed task poll cannot replace the newer Stop response', async () => {
   view.go('#/task/fixed');
   await turn();
   const oldPoll=view.loop();
+  assert.equal(reads,2,'The poll must start its task read before the Stop action.');
   await view.actions.qualifiedAction('fixed','stop',{generation:'current'});
   assert.equal(view.state.task.qualified.phase,'stopping');
   delayed.resolve(candidate('inference'));
   await oldPoll;
   assert.equal(view.state.task.qualified.phase,'stopping');
+});
+
+test('running tasks without terminal details use the ordinary task poll', async () => {
+  let reads=0, terminalReads=0;
+  const task={id:'fixed',status:'running',version:2,qualified:{phase:'inference'}};
+  const view=await browser({
+    getTask:async()=>{reads++;return task;},
+    terminalLive:async()=>{terminalReads++;throw Error('Unexpected terminal request');},
+  });
+  view.go('#/task/fixed');
+  await turn();
+  await view.loop();
+  assert.equal(reads,2);
+  assert.equal(terminalReads,0);
+  assert.equal(view.state.connection,'connected');
 });
 
 test('a shared Lock fences Restore while the list is loading', async () => {
