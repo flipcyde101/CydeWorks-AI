@@ -668,11 +668,19 @@ const SYNTHETIC_TIME='2026-11-18T12:00:00.000Z';
 const ACCEPTED_ID='11111111-1111-4111-8111-111111111111';
 
 test('redacted bytes verify and rebuild a disposable database with the same receipt and artifact digests',async t=>{
+  const at='2026-11-18T11:00:00.000Z';
+  const acceptedEvents=[...buildSampleTasks().acceptedTask.events,
+    {seq:4,at,event:'task.archived'},{seq:5,at,event:'task.restored'}];
   const {root,sourceDir,created}=await makeValidArchive(t,'bfe-bak-bytes-',{
     artifactContent:'SYNTHETIC_PRIVATE_ARTIFACT',
+    acceptedEvents,acceptedVersion:5,
   });
   const verified=await verifyWorkspaceBackupBytes(created.archiveBytes);
   assert.equal(verified.manifestSha256,created.manifestSha256);
+  const mutable=Object.fromEntries(Object.entries(created.archiveBytes).map(([key,bytes])=>[key,Buffer.from(bytes)]));
+  const pending=verifyWorkspaceBackupBytes(mutable);
+  mutable.database.fill(0);
+  assert.equal((await pending).manifestSha256,created.manifestSha256);
   const restored=await restoreWorkspaceBackupBytes(created.archiveBytes);
   const summary=restored.database.summary;
   assert.equal(summary.taskCount,2);
@@ -686,7 +694,9 @@ test('redacted bytes verify and rebuild a disposable database with the same rece
   const db=new DatabaseSync(separate,{readOnly:true});
   try {
     const row=db.prepare('SELECT data FROM tasks WHERE id=?').get(ACCEPTED_ID);
-    assert.equal(JSON.parse(row.data).attempts[0].id,'22222222-2222-4222-8222-222222222222');
+    const task=JSON.parse(row.data);
+    assert.equal(task.attempts[0].id,'22222222-2222-4222-8222-222222222222');
+    assert.deepEqual(task.events.slice(-2),acceptedEvents.slice(-2));
   } finally {db.close();}
   const dbTainted=Buffer.from(created.archiveBytes.database);
   dbTainted[0]^=1;
@@ -694,6 +704,14 @@ test('redacted bytes verify and rebuild a disposable database with the same rece
     {code:'BACKUP_CORRUPTED'});
   await assert.rejects(verifyWorkspaceBackupBytes({...created.archiveBytes,extra:Buffer.alloc(1)}),
     {code:'BACKUP_CORRUPTED'});
+  for(const value of [undefined,'not bytes',Buffer.alloc(0)]) {
+    await assert.rejects(verifyWorkspaceBackupBytes({...created.archiveBytes,manifestSha256:value}),
+      {code:'BACKUP_CORRUPTED',message:'Invalid redacted archive component bytes.'});
+  }
+  await assert.rejects(verifyWorkspaceBackupBytes({...created.archiveBytes,manifestSha256:Buffer.alloc(1)}),
+    {code:'BACKUP_CORRUPTED',message:'Backup manifest.sha256 is malformed.'});
+  await assert.rejects(verifyWorkspaceBackupBytes({...created.archiveBytes,manifestSha256:Buffer.alloc(66)}),
+    {code:'BACKUP_CORRUPTED',message:'Invalid redacted archive component bytes.'});
   const source=new DatabaseSync(join(sourceDir,'workspace.sqlite'),{readOnly:true});
   try {
     assert.match(source.prepare('SELECT data FROM tasks WHERE id=?').get(ACCEPTED_ID).data,

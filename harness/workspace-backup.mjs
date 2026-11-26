@@ -37,6 +37,8 @@ const EXECUTION_PHASES=new Set(['claimed','dispatching','settled','interrupted',
 const SAFE_EVENT_NAMES=new Set([
   'task.created',
   'task.copied_as_draft',
+  'task.archived',
+  'task.restored',
   'scope.updated',
   'attempt.approved_and_started',
   'attempt.dispatching',
