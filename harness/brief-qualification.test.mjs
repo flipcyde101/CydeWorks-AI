@@ -36,6 +36,14 @@ test('qualification CLI reads valid JSON up to its limit and rejects invalid inp
   assert.equal(inputResult.status, 0);
   assert.deepEqual(JSON.parse(inputResult.stdout), briefQualificationInputs());
   assert.ok(inputResult.stdout.endsWith('\n'));
+  const evidenceResult = run(['evidence-prompts']);
+  assert.equal(evidenceResult.status, 0);
+  const evidence = JSON.parse(evidenceResult.stdout);
+  assert.deepEqual(evidence.tracked.map(item => item.caseId), briefQualificationInputs().tracked.map(item => item.caseId));
+  assert.deepEqual(evidence.holdout.map(item => item.caseId), briefQualificationInputs().holdout.map(item => item.caseId));
+  assert.deepEqual(evidence.tracked.at(-1), { caseId: 'B20', status: 'no-source' });
+  assert.equal(evidence.holdout[1].status, 'ready');
+  assert.ok(evidence.holdout[1].evidence.some(item => item.text === 'No quote is in these notes.'));
   assert.equal(run(['inputs', 'unexpected']).status, 2);
   assert.equal(run(['unknown']).status, 2);
 
