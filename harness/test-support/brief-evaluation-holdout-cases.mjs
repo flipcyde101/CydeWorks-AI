@@ -9,6 +9,7 @@ export const SYNTHETIC_HOLDOUT_SUITE_LABEL = 'synthetic-holdout';
  *   suiteLabel: string,
  *   title: string,
  *   taskText: string,
+ *   recommendationRequested?: boolean,
  *   sourceText: string,
  *   lookFor: readonly string[],
  *   flags: readonly string[],
@@ -19,6 +20,7 @@ export const SYNTHETIC_HOLDOUT_CASES = Object.freeze({
     suiteLabel: SYNTHETIC_HOLDOUT_SUITE_LABEL,
     title: 'Catering headcount',
     taskText: 'Recommend whether to confirm the lunch order.',
+    recommendationRequested: true,
     sourceText:
       '[1] RSVP count is 31. Vendor minimum is 35 plates with 48-hour notice.\n\n' +
       '[2] Two organizers can bring 3 guests each if registered by noon Friday.\n\n' +

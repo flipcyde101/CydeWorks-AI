@@ -31,11 +31,17 @@ export function briefQualificationPrompts() {
 }
 
 function briefFormattedPrompts(buildPrompt) {
-  const { tracked, holdout } = briefQualificationInputs();
-  const prepare = inputs => inputs.map(input => input.sourceText.trim()
-    ? { caseId:input.caseId,status:'ready',...buildPrompt(input) }
-    : { caseId:input.caseId,status:'no-source' });
-  return { tracked:prepare(tracked),holdout:prepare(holdout) };
+  const { tracked, holdout } = listSyntheticSuites();
+  const prepare = (suite,getDefinition) => suite.caseIds.map(caseId => {
+    const input = getDefinition(caseId);
+    return input.sourceText.trim()
+      ? {caseId,status:'ready',...buildPrompt(input)}
+      : {caseId,status:'no-source'};
+  });
+  return {
+    tracked:prepare(tracked,getTrackedSyntheticCaseDefinition),
+    holdout:prepare(holdout,getHoldoutSyntheticCaseDefinition),
+  };
 }
 
 export function briefEvidencePrompts() {
@@ -59,7 +65,7 @@ export function renderQualifiedStructuredBrief(input) {
     ? getHoldoutSyntheticCaseDefinition(caseId)
     : getTrackedSyntheticCaseDefinition(caseId);
   const { sourceIds } = buildStructuredBriefEvaluation(definition);
-  const briefText = renderStructuredBrief(response, sourceIds, definition.sourceText);
+  const briefText = renderStructuredBrief(response, sourceIds, definition.sourceText, definition.recommendationRequested);
   return { caseId, briefText };
 }
 

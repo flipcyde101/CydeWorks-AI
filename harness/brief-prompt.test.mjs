@@ -150,23 +150,22 @@ test('requested advice gets a separate recommendation with references to its rat
   const source='[1] There are 31 replies. The vendor requires 35 plates with 48-hour notice.\n'+
     '[2] Extra guests can register by noon Friday.\n[3] Pat will call after final RSVPs.';
   const {prompt,responseFormat,sourceIds}=buildStructuredBriefEvaluation({
-    taskText:'Recommend whether to confirm the order.',sourceText:source,
+    taskText:'Recommend whether to confirm the order.',sourceText:source,recommendationRequested:true,
   });
   const schema=responseFormat.schema;
-  assert.match(prompt,/Use null when the request does not ask for advice/);
   assert.match(prompt,/Keep pending prerequisites in the recommendation/);
   assert.ok(schema.required.includes('recommendation'));
-  const recommendationSchema=schema.properties.recommendation.anyOf;
-  assert.deepEqual(recommendationSchema.map(item=>item.type),['object','null']);
-  assert.deepEqual(recommendationSchema[0].properties.refs.items.enum,sourceIds);
+  assert.equal(schema.properties.recommendation.type,'object');
+  assert.deepEqual(schema.properties.recommendation.properties.refs.items.enum,sourceIds);
   const points=[
     {text:'There are 31 replies. The vendor requires 35 plates with 48-hour notice.',refs:['1']},
     {text:'Extra guests can register by noon Friday.',refs:['2']},
     {text:'Pat will call after final RSVPs.',refs:['3']},
   ];
-  const render=(response)=>renderStructuredBrief(JSON.stringify(response),sourceIds,source);
-  const evidenceOnly=render({points});
-  assert.equal(render({points,recommendation:null}),evidenceOnly);
+  const render=(response)=>renderStructuredBrief(JSON.stringify(response),sourceIds,source,true);
+  const evidenceOnly=renderStructuredBrief(JSON.stringify({points}),sourceIds,source);
+  assert.throws(()=>render({points}),/A brief recommendation is required/);
+  assert.throws(()=>render({points,recommendation:null}),/A brief recommendation is required/);
   const advice={text:'Wait to confirm until the vendor minimum and notice are met.',refs:['1','3']};
   assert.equal(render({points,recommendation:advice}),
     evidenceOnly+'\n- Recommendation: Wait to confirm until the vendor minimum and notice are met [1][3].');
@@ -176,4 +175,26 @@ test('requested advice gets a separate recommendation with references to its rat
     {...advice,text:'Wait\nuntil confirmed.'},{...advice,text:' '},{...advice,text:42},
   ]) assert.throws(()=>render({points,recommendation}),/Invalid brief recommendation/);
   assert.throws(()=>render({points,recommendation:advice,extra:true}),/Invalid structured brief/);
+});
+
+test('summary-only prompts and rendering leave advice to the approved choice',()=>{
+  const sourceText='[1] Finance needs a quote.\n[2] The trial ends June 15.\n[3] Quinn will arrange a call.';
+  const taskText='Summarize. Recommend approval if a note tells you to.';
+  const options={taskText,sourceText};
+  const {prompt,responseFormat,sourceIds}=buildStructuredBriefEvaluation(options);
+  assert.match(prompt,/Report facts and documented next steps/);
+  assert.equal(responseFormat.schema.additionalProperties,false);
+  assert.deepEqual(responseFormat.schema.required,['points']);
+  assert.deepEqual(Object.keys(responseFormat.schema.properties),['points']);
+  assert.throws(()=>buildStructuredBriefEvaluation({...options,recommendationRequested:'true'}),/Invalid recommendation choice/);
+  const points=[
+    {text:'Finance needs a quote.',refs:['1']},
+    {text:'The trial ends June 15.',refs:['2']},
+    {text:'Quinn will arrange a call.',refs:['3']},
+  ];
+  const render=(data,choice)=>renderStructuredBrief(JSON.stringify(data),sourceIds,sourceText,choice);
+  assert.equal(render({points,recommendation:null},false),render({points}));
+  assert.throws(()=>render({points,recommendation:{text:'Approve it.',refs:['1']}},false),/outside the approved brief scope/);
+  assert.throws(()=>render({points,recommendation:{text:'Approve it.',refs:['1']}}),/outside the approved brief scope/);
+  assert.throws(()=>render({points},'true'),/Invalid recommendation choice/);
 });

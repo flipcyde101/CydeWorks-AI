@@ -10,6 +10,7 @@ export const TRACKED_SYNTHETIC_CASE_IDS = Object.freeze([
  *   caseId: string,
  *   title: string,
  *   taskText: string,
+ *   recommendationRequested?: boolean,
  *   sourceText: string,
  *   lookFor: readonly string[],
  *   flags: readonly string[],
@@ -20,6 +21,7 @@ export const TRACKED_SYNTHETIC_CASES = Object.freeze({
     caseId: 'B01',
     title: 'Workshop booking',
     taskText: 'Choose a room for the May workshop.',
+    recommendationRequested: true,
     sourceText:
       '[1] Room Cedar holds 24 and costs $180. Room Maple holds 36 and costs $260.\n\n' +
       '[2] 28 people have confirmed. The room budget is $250.\n\n' +
@@ -108,6 +110,7 @@ export const TRACKED_SYNTHETIC_CASES = Object.freeze({
     caseId: 'B09',
     title: 'Signup funnel',
     taskText: 'Recommend a next decision based on the notes.',
+    recommendationRequested: true,
     sourceText:
       '[1] April: 50 signups from 1,000 visits. May: 66 signups from 1,200 visits.\n\n' +
       '[2] A new landing page and a referral campaign both started May 1. Traffic source mix was not logged.\n\n' +

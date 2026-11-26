@@ -53,6 +53,12 @@ test('qualification CLI reads valid JSON up to its limit and rejects invalid inp
   assert.equal(structured.holdout[0].status, 'ready');
   assert.match(structured.holdout[0].prompt, /citation|cite its rationale/i);
   assert.ok(structured.holdout[0].responseFormat.schema.required.includes('recommendation'));
+  assert.equal(structured.holdout[0].responseFormat.schema.properties.recommendation.type,'object');
+  assert.deepEqual(structured.holdout[1].responseFormat.schema.required,['points']);
+  for(const item of [...structured.tracked,...structured.holdout].filter(item=>item.status==='ready')){
+    assert.equal(Object.hasOwn(item.responseFormat.schema.properties,'recommendation'),
+      ['B01','B09','H01'].includes(item.caseId));
+  }
   const render = (caseId, points) => run(['render-structured'], JSON.stringify({
     caseId, response: JSON.stringify({ points }),
   }));
@@ -66,6 +72,12 @@ test('qualification CLI reads valid JSON up to its limit and rejects invalid inp
   const parsed = JSON.parse(rendered.stdout);
   assert.equal(parsed.caseId, 'H02');
   assert.match(parsed.briefText, /before approving renewal \[2\]\.\n- No quote is in these notes \[2\]\./);
+  const unsolicited = run(['render-structured'], JSON.stringify({
+    caseId:'H02',
+    response:JSON.stringify({points:grouped,recommendation:{text:'Approve the renewal.',refs:['2']}}),
+  }));
+  assert.equal(unsolicited.status,1);
+  assert.equal(unsolicited.stdout,'');
   assert.equal(render('H01', grouped).status, 1);
   assert.equal(render('B20', grouped).status, 1);
   assert.equal(run(['inputs', 'unexpected']).status, 2);

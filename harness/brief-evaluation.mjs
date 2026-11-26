@@ -422,6 +422,7 @@ function buildCaseSpec(caseRecord, suiteKind) {
     caseId: caseRecord.caseId,
     title: caseRecord.title,
     taskText: caseRecord.taskText,
+    recommendationRequested: caseRecord.recommendationRequested === true,
     sourceText: caseRecord.sourceText,
     lookFor: caseRecord.lookFor ?? [],
     flags: caseRecord.flags ?? [],
