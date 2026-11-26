@@ -111,6 +111,46 @@ test('only an undispatched reservation can use the explicit no-charge release',(
   } finally {db.close();}
 });
 
+test('account reservations and late charges stay on the approved account without double settlement',()=>{
+  const {db,ledger}=make();
+  try {
+    for(const accountRef of ['route-a','route-b']) {
+      ledger.createBudget({id:accountRef,currency:'USD',capMicros:100,accountRef});
+    }
+    const reserve=(id,accountRef,budget=accountRef)=>ledger.reserve({
+      id,attemptId:'attempt-'+id,currency:'USD',maxMicros:40,budgets:[budget],accountRef,
+    });
+    assert.throws(()=>reserve('r1','route-a','route-b'),/budget account conflict/i);
+    assert.throws(()=>reserve('r1',undefined,'route-a'),/budget account conflict/i);
+    reserve('r1','route-a');
+    assert.throws(()=>ledger.claimDispatch('r1',{accountRef:'route-b'}),/dispatch account conflict/i);
+    assert.throws(()=>ledger.claimDispatch('r1'),/dispatch account conflict/i);
+    assert.equal(ledger.claimDispatch('r1',{accountRef:'route-a'}).claimed,true);
+    ledger.markCancellation('r1');
+    const charge={eventId:'e1',reservationId:'r1',currency:'USD',chargeMicros:20,
+      accountRef:'route-a',chargeRef:'provider-charge-1'};
+    assert.throws(()=>ledger.settle({...charge,accountRef:'route-b'}),/charge account conflict/i);
+    assert.throws(()=>ledger.settle({...charge,chargeRef:undefined}),/invalid charge reference/i);
+    assert.equal(ledger.getBudget('route-a').reservedMicros,40);
+    assert.equal(ledger.getBudget('route-b').spentMicros,0);
+    assert.equal(ledger.settle(charge).duplicate,false);
+    assert.equal(ledger.settle(charge).duplicate,true);
+    assert.equal(ledger.getBudget('route-a').spentMicros,20);
+
+    const reopened=new UsageLedger(db);
+    reserve('r2','route-a');
+    reopened.claimDispatch('r2',{accountRef:'route-a'});
+    assert.throws(()=>reopened.settle({...charge,eventId:'e2',reservationId:'r2'}),/already recorded/i);
+    assert.equal(reopened.getBudget('route-a').reservedMicros,40);
+    reserve('r3','route-b');
+    reopened.claimDispatch('r3',{accountRef:'route-b'});
+    assert.equal(reopened.settle({...charge,eventId:'e3',reservationId:'r3',accountRef:'route-b'}).duplicate,false);
+    assert.equal(reopened.getBudget('route-b').spentMicros,20);
+    assert.throws(()=>reopened.createBudget({id:'route-a',currency:'USD',capMicros:100,accountRef:'route-b'}),
+      /budget version conflict/i);
+  } finally {db.close();}
+});
+
 test('two database connections cannot reserve the same budget twice', {timeout:15000},async()=>{
   const base=resolve(fileURLToPath(new URL('../work/',import.meta.url)));
   mkdirSync(base,{recursive:true});
