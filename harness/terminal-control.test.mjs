@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {createTerminalControl} from './terminal-control.mjs';
+import {appendTerminalLine, createTerminalControl, terminalReplay} from './terminal-control.mjs';
 import {terminalRequest,ownsTerminal} from './web/terminal-request.js';
 
 function rig() {
@@ -11,6 +11,52 @@ function rig() {
   return {control,take,command,set mono(value){mono=value;},set wall(value){wall=value;}};
 }
 const conflict=fn=>assert.throws(fn,error=>error.status===409);
+
+test('scoped input has one writer and the worker stays paused until an explicit Resume',()=>{
+  let time=1;
+  const calls=[];
+  const relay={
+    pause(){calls.push('pause');return true;},
+    write(input){calls.push(input);return true;},
+    resume(){calls.push('resume');return true;},
+  };
+  const control=createTerminalControl('attempt-1',{timeout:15,monotonic:()=>time,wall:()=>time,relay});
+  const command=(name,fields={})=>control.command({attemptId:'attempt-1',generation:control.snapshot().generation,command:name,...fields});
+  const first=command('take').response;
+  assert.equal(control.snapshot().paused,true);
+  assert.equal(control.snapshot().inputMode,'scoped');
+  conflict(()=>command('resume',{confirm:true}));
+  assert.throws(()=>command('input',{...first,input:'status\nstatus'}),{status:400});
+  assert.equal(command('input',{...first,input:'status'}).response.queued,true);
+  const second=command('take',{confirm:true}).response;
+  conflict(()=>command('input',{...first,input:'status'}));
+  assert.equal(command('input',{...second,input:'help'}).response.queued,true);
+  command('detach',second);
+  assert.equal(control.snapshot().paused,true);
+  conflict(()=>command('resume'));
+  command('resume',{confirm:true});
+  assert.equal(control.snapshot().paused,false);
+  const third=command('take').response;
+  time+=15;
+  conflict(()=>command('input',{...third,input:'status'}));
+  assert.equal(control.snapshot().paused,true);
+  assert.deepEqual(calls,['pause','status','help','resume','pause']);
+});
+
+test('retained terminal observations have a bounded cursor across storage round trips',()=>{
+  const attempt={id:'scope',terminal:[]};
+  for(let step=1;step<=155;step++)assert.equal(appendTerminalLine(attempt.terminal,'stamp','Step '+step),true);
+  assert.equal(appendTerminalLine(attempt.terminal,'stamp','Step 155'),false);
+  const saved=JSON.parse(JSON.stringify(attempt));
+  const replay=terminalReplay(saved,3);
+  assert.equal(replay.history,'truncated');
+  assert.equal(replay.cursor,155);
+  assert.equal(replay.entries[0].seq,6);
+  assert.equal(replay.entries.length,150);
+  assert.deepEqual(terminalReplay(saved,154).entries,[{at:'stamp',message:'Step 155',seq:155}]);
+  conflict(()=>terminalReplay(saved,156));
+  assert.equal(terminalReplay({id:'scope'},0).history,'unavailable');
+});
 
 test('observers see ownership and generation but never a bearer token',()=>{
   const r=rig();assert.equal(r.control.snapshot().owner,'None');
