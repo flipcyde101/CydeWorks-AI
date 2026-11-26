@@ -604,6 +604,7 @@ export class ProjectContextLibrary {
   #templates;
   #projectTemplateCounts;
   #approvalSequence;
+  #runContextGeneration;
   #busy;
 
   constructor({ clock = () => Date.now() } = {}) {
@@ -664,6 +665,39 @@ export class ProjectContextLibrary {
 
   previewPromptContext(input) {
     return this.#run(input, 'previewPromptContext', (data) => this.#previewPromptContext(data));
+  }
+
+  previewRunContext(input) {
+    return this.#run(input, 'run context preview', (data) => {
+      assertPlainObject(data, 'run context preview', ['projectId', 'taskId', 'scopeHash', 'entryIds']);
+      return this.#runContext(data);
+    });
+  }
+
+  // A trusted caller passes its confirmed scope and digest at dispatch.
+  // This comparison grants no runner permission by itself.
+  resolveRunContext(input) {
+    return this.#run(input, 'run context resolution', (data) => {
+      assertPlainObject(data, 'run context resolution', [
+        'projectId', 'taskId', 'scopeHash', 'entryIds', 'expectedBindingDigest',
+      ]);
+      const expected = readOwnValue(data, 'expectedBindingDigest');
+      if (typeof expected !== 'string' || !SHA256_PATTERN.test(expected)) {
+        fail('A reviewed run context digest is required.');
+      }
+      const context = this.#runContext(data);
+      if (expected !== context.bindingDigest) {
+        fail('The reviewed run context is stale.');
+      }
+      return deepFreeze({
+        projectId: context.projectId,
+        taskId: context.taskId,
+        scopeHash: context.scopeHash,
+        bindingDigest: context.bindingDigest,
+        promptSha256: context.promptSha256,
+        promptText: context.promptText,
+      });
+    });
   }
 
   createTaskTemplate(input) {
@@ -956,6 +990,28 @@ export class ProjectContextLibrary {
     assertPlainObject(input, 'previewPromptContext', ['projectId', 'entryIds']);
     const now = this.#now();
     return this.#previewPromptContextAt(input, now);
+  }
+
+  #runContext(input) {
+    const taskId = validateIdentifier(readOwnValue(input, 'taskId'), 'taskId');
+    const scopeHash = readOwnValue(input, 'scopeHash');
+    if (typeof scopeHash !== 'string' || !SHA256_PATTERN.test(scopeHash)) {
+      fail('A valid task scope hash is required for run context.');
+    }
+    const preview = this.#previewPromptContextAt(input, this.#now());
+    if (preview.included.length === 0 || preview.excluded.length !== 0) {
+      fail('The selected run context is no longer eligible. Review the complete selection again.');
+    }
+    const bindingDigest = sha256Hex(utf8Bytes(JSON.stringify([
+      'cydeworks.run-context.v1',
+      this.#runContextGeneration ??= globalThis.crypto.randomUUID(),
+      preview.projectId,
+      taskId,
+      scopeHash,
+      preview.previewDigest,
+      preview.included.map((entry) => entry.approvalId),
+    ])));
+    return deepFreeze({ ...preview, taskId, scopeHash, bindingDigest });
   }
 
   #previewPromptContextAt(input, now) {

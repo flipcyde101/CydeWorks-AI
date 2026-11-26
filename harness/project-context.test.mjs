@@ -57,6 +57,86 @@ function makeSkillInput(overrides = {}) {
   };
 }
 
+test('run context resolves only the exact reviewed project, task, scope and approval generation', () => {
+  const clock = makeClock();
+  const lib = createProjectContextLibrary({ clock: clock.clock });
+  const entry = lib.registerEntry(makeMemoryInput());
+  const approval = {
+    projectId: entry.projectId, entryId: entry.entryId, version: entry.provenance.version,
+    approvedBy: 'owner-local', expectedDigest: entry.approvalDigest,
+  };
+  lib.approveEntry(approval);
+  const request = {
+    projectId: 'proj-alpha', taskId: 'task-first', scopeHash: 'a'.repeat(64),
+    entryIds: ['mem-style'],
+  };
+  const reviewed = lib.previewRunContext(request);
+  const approved = { ...request, expectedBindingDigest: reviewed.bindingDigest };
+  const resolved = lib.resolveRunContext(approved);
+  assert.equal(resolved.promptText, reviewed.promptText);
+  assert.equal(resolved.promptSha256, reviewed.promptSha256);
+  assert.equal(resolved.bindingDigest, reviewed.bindingDigest);
+  assert.equal(Object.isFrozen(resolved), true);
+  const restoredLibrary = createProjectContextLibrary({ clock: clock.clock });
+  restoredLibrary.registerEntry(makeMemoryInput());
+  restoredLibrary.approveEntry(approval);
+  assert.equal(restoredLibrary.previewRunContext(request).promptSha256, reviewed.promptSha256);
+  assert.throws(() => restoredLibrary.resolveRunContext(approved), /stale/i);
+  for (const change of [
+    { projectId: 'proj-other' }, { taskId: 'task-second' }, { scopeHash: 'b'.repeat(64) },
+    { entryIds: [] }, { entryIds: ['mem-style', 'missing'] }, { expectedBindingDigest: 'c'.repeat(64) },
+  ]) assert.throws(() => lib.resolveRunContext({ ...approved, ...change }), /context/i);
+  assert.throws(() => lib.resolveRunContext({ ...request, promptText: reviewed.promptText }), /context/i);
+  assert.throws(() => lib.previewRunContext({ ...request, scopeHash: null }), /scope hash/i);
+
+  lib.approveEntry({ ...approval, expiresAt: clock.clock() + 10 });
+  assert.throws(() => lib.resolveRunContext(approved), /stale/i);
+  const next = lib.previewRunContext(request);
+  assert.equal(next.promptSha256, reviewed.promptSha256);
+  assert.notEqual(next.bindingDigest, reviewed.bindingDigest);
+  const bound = { ...request, expectedBindingDigest: next.bindingDigest };
+  assert.equal(lib.resolveRunContext(bound).promptText, reviewed.promptText);
+  clock.advance(10);
+  assert.throws(() => lib.resolveRunContext(bound), /no longer eligible/i);
+
+  lib.approveEntry(approval);
+  const selected = lib.previewRunContext(request);
+  lib.revokeEntry({ projectId: 'proj-alpha', entryId: 'mem-style', revokedBy: 'owner-local' });
+  assert.throws(() => lib.resolveRunContext({ ...request, expectedBindingDigest: selected.bindingDigest }),
+    /no longer eligible/i);
+});
+
+test('a revised entry holds a reviewed context selection even while a peer stays approved', () => {
+  const lib = createProjectContextLibrary({ clock: makeClock().clock });
+  const memory = lib.registerEntry(makeMemoryInput());
+  const skill = lib.registerEntry(makeSkillInput());
+  const approve = entry => lib.approveEntry({
+    projectId: entry.projectId, entryId: entry.entryId, version: entry.provenance.version,
+    approvedBy: 'owner-local', expectedDigest: entry.approvalDigest,
+  });
+  approve(memory);
+  approve(skill);
+  const request = { projectId: 'proj-alpha', taskId: 'task-first', scopeHash: 'a'.repeat(64),
+    entryIds: [memory.entryId, skill.entryId] };
+  const reviewed = lib.previewRunContext(request);
+  const approved = { ...request, expectedBindingDigest: reviewed.bindingDigest };
+  const replacement = lib.proposeEntryVersion({
+    projectId: skill.projectId, entryId: skill.entryId, content: 'Review the citations before filing the brief.',
+    provenance: {
+      selectionMode: 'explicit', sourceKind: 'owner-authored',
+      sourceRef: 'skills/brief-grounding.md', version: '2.0.0',
+    },
+  });
+  assert.equal(lib.previewPromptContext({ projectId: request.projectId, entryIds: request.entryIds }).included.length, 1);
+  assert.throws(() => lib.resolveRunContext(approved), /no longer eligible/i);
+  approve(replacement);
+  assert.throws(() => lib.resolveRunContext(approved), /stale/i);
+  const newReview = lib.previewRunContext(request);
+  assert.notEqual(newReview.promptSha256, reviewed.promptSha256);
+  assert.equal(lib.resolveRunContext({ ...request, expectedBindingDigest: newReview.bindingDigest }).promptText,
+    newReview.promptText);
+});
+
 test('exports supported entry and source kinds as frozen arrays', () => {
   assert.deepEqual(PROJECT_CONTEXT_ENTRY_KINDS, ['memory', 'skill']);
   assert.deepEqual(PROJECT_CONTEXT_SOURCE_KINDS, [
