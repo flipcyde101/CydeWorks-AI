@@ -30,12 +30,20 @@ export function briefQualificationPrompts() {
   return { tracked: prompts(tracked), holdout: prompts(holdout) };
 }
 
-export function briefEvidencePrompts() {
+function briefFormattedPrompts(buildPrompt) {
   const { tracked, holdout } = briefQualificationInputs();
   const prepare = inputs => inputs.map(input => input.sourceText.trim()
-    ? { caseId:input.caseId,status:'ready',...buildEvidenceSelectionPrompt(input) }
+    ? { caseId:input.caseId,status:'ready',...buildPrompt(input) }
     : { caseId:input.caseId,status:'no-source' });
   return { tracked:prepare(tracked),holdout:prepare(holdout) };
+}
+
+export function briefEvidencePrompts() {
+  return briefFormattedPrompts(buildEvidenceSelectionPrompt);
+}
+
+export function briefStructuredPrompts() {
+  return briefFormattedPrompts(buildStructuredBriefEvaluation);
 }
 
 export function renderQualifiedStructuredBrief(input) {
@@ -91,8 +99,8 @@ async function readOutputs(source) {
 
 async function main() {
   const [command, ...extra] = process.argv.slice(2);
-  if (extra.length || !['inputs', 'prompts', 'evidence-prompts', 'render-structured', 'score'].includes(command)) {
-    process.stderr.write('Usage: node brief-qualification.mjs inputs|prompts|evidence-prompts|render-structured|score\n');
+  if (extra.length || !['inputs','prompts','evidence-prompts','structured-prompts','render-structured','score'].includes(command)) {
+    process.stderr.write('Usage: node brief-qualification.mjs inputs|prompts|evidence-prompts|structured-prompts|render-structured|score\n');
     process.exitCode = 2;
     return;
   }
@@ -101,6 +109,7 @@ async function main() {
     if (command === 'inputs') output = briefQualificationInputs();
     else if (command === 'prompts') output = briefQualificationPrompts();
     else if (command === 'evidence-prompts') output = briefEvidencePrompts();
+    else if (command === 'structured-prompts') output = briefStructuredPrompts();
     else if (command === 'render-structured') output = renderQualifiedStructuredBrief(await readOutputs(process.stdin));
     else output = scoreBriefQualification(await readOutputs(process.stdin));
     process.stdout.write(JSON.stringify(output, null, 2) + '\n');

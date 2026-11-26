@@ -44,6 +44,15 @@ test('qualification CLI reads valid JSON up to its limit and rejects invalid inp
   assert.deepEqual(evidence.tracked.at(-1), { caseId: 'B20', status: 'no-source' });
   assert.equal(evidence.holdout[1].status, 'ready');
   assert.ok(evidence.holdout[1].evidence.some(item => item.text === 'No quote is in these notes.'));
+  const structuredResult = run(['structured-prompts']);
+  assert.equal(structuredResult.status, 0);
+  const structured = JSON.parse(structuredResult.stdout);
+  assert.deepEqual(structured.tracked.map(item => item.caseId), evidence.tracked.map(item => item.caseId));
+  assert.deepEqual(structured.holdout.map(item => item.caseId), evidence.holdout.map(item => item.caseId));
+  assert.deepEqual(structured.tracked.at(-1), { caseId: 'B20', status: 'no-source' });
+  assert.equal(structured.holdout[0].status, 'ready');
+  assert.match(structured.holdout[0].prompt, /citation|cite its rationale/i);
+  assert.ok(structured.holdout[0].responseFormat.schema.required.includes('recommendation'));
   const render = (caseId, points) => run(['render-structured'], JSON.stringify({
     caseId, response: JSON.stringify({ points }),
   }));
