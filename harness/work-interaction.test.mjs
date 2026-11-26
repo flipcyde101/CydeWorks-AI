@@ -149,6 +149,41 @@ test('running tasks without terminal details use the ordinary task poll', async 
   assert.equal(view.state.connection,'connected');
 });
 
+test('terminal polling uses the active supported stream and falls back when its view is stale', async () => {
+  const scenarios = [
+    {provider: 'opencode', inputMode: 'read-only', terminal: true, task: false},
+    {provider: 'fixture', inputMode: 'scoped', terminal: true, task: false},
+    {provider: 'fixture', inputMode: 'read-only', terminal: false, task: true},
+    {provider: 'opencode', inputMode: 'read-only', connection: 'reconnecting', terminal: false, task: true},
+    {provider: 'opencode', inputMode: 'read-only', reconcile: true, terminal: false, task: true},
+    {provider: 'opencode', inputMode: 'read-only', staleVersion: true, terminal: true, task: true},
+  ];
+  for (const scenario of scenarios) {
+    const calls = [];
+    const control = {attemptId: 'attempt-one', inputMode: scenario.inputMode};
+    const task = {id: 'fixed', status: 'running', version: 2,
+      attempts: [{provider: scenario.provider}], live: {control, terminal: [{seq: 2}]}};
+    const view = await browser({
+      getTask: async id => { calls.push(['task', id]); return task; },
+      terminalLive: async (...args) => {
+        calls.push(['terminal', ...args]);
+        return {live: {control}, version: scenario.staleVersion ? 1 : 2, entries: [{seq: 3}]};
+      },
+    });
+    view.go('#/task/fixed');
+    await turn();
+    calls.length = 0;
+    if (scenario.connection) view.state.connection = scenario.connection;
+    if (scenario.reconcile) view.state.needsReconcile = true;
+    await view.loop();
+    const expected = [];
+    if (scenario.terminal) expected.push(['terminal', 'fixed', 'attempt-one', 2]);
+    if (scenario.task) expected.push(['task', 'fixed']);
+    assert.deepEqual(calls, expected, JSON.stringify(scenario));
+    assert.equal(view.state.task.live.terminal.at(-1).seq, scenario.task ? 2 : 3);
+  }
+});
+
 test('a shared Lock fences Restore while the list is loading', async () => {
   const delayed=deferred(),reading=deferred();
   const view=await browser({
