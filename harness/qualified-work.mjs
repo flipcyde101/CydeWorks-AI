@@ -1,4 +1,5 @@
 import {createHash} from 'node:crypto';
+import {requireTwoFileModel} from './two-file-models.mjs';
 
 const hash = text => createHash('sha256').update(text).digest('hex');
 const date = value => Number.isSafeInteger(value) && value >= 0 && value <= 8640000000000000 ? new Date(value).toISOString() : null;
@@ -59,10 +60,11 @@ export function projectQualifiedWork(stage) {
   const started = date(stage.startedAt), ended = date(stage.terminal?.finishedAt);
   event('task.created',started);
   if (!ready) {
-    const model = 'qwen3-4b-local', provider = 'opencode', backend = 'llamacpp';
+    const {id:model,quantization}=requireTwoFileModel(stage.modelSha256);
+    const provider='opencode',backend='llamacpp';
     const attempt = {
       id:stableId('qualified-work-attempt',stage.requestId),model,provider,backend,status,started,ended,
-      approvedModelFingerprint:stage.modelSha256,identityKind:'pinned-file-hash',quantization:'Q4_K_M',
+      approvedModelFingerprint:stage.modelSha256,identityKind:'pinned-file-hash',quantization,
       scopeHash:hash(JSON.stringify([task.sourceHash,task.request,task.expected,task.kind,model,provider,backend,stage.modelSha256])),
       usage:null,execution:{phase:completed?'settled':stage.phase==='starting'?'claimed':'dispatching'},
       checks:completed?Array.from({length:stage.passedCases},(_,index)=>({name:'Protected case '+(index+1),pass:true})):[],

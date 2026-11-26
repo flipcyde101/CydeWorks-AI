@@ -13,7 +13,8 @@ async function stage(t) {
   const input = {
     registryPath: join(scratch, 'claims.sqlite'), journalPath: join(scratch, 'claim.jsonl'),
     requestId: 'browser-synthetic-1', snapshot: approvedTwoFileScope(), baseRevision: '1'.repeat(40),
-    route: {identity: {modelSha256: '2'.repeat(64), serverSha256: '3'.repeat(64), workerSha256: '4'.repeat(64),
+    route: {identity: {modelSha256: '7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5',
+      serverSha256: '3'.repeat(64), workerSha256: '4'.repeat(64),
       pid: 123, port: 16999, birthTicks: '1'}},
   };
   openClaimRegistry(input.registryPath, {initialize: true}).close();

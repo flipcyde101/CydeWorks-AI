@@ -32,7 +32,36 @@ test('the two-file local Qwen route requires a durable identity before opening a
 });
 
 const fakeModel = port => ({pid:11, port, birthTicks:'638000000000000000',
-  modelSha256:'a'.repeat(64),serverSha256:'b'.repeat(64),workerSha256:'c'.repeat(64)});
+  modelSha256:'7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5',
+  serverSha256:'b'.repeat(64),workerSha256:'c'.repeat(64)});
+const secondaryModelSha='cc324af070c2ecbfd324a30884d2f951a7ff756aba85cb811a6ec436933bb046';
+
+test('a protected fixture binds the second model name to its pinned digest in the durable claim',t=>{
+  const root=mkdtempSync(join(tmpdir(),'two-file-profile-'));
+  t.after(()=>rmSync(root,{recursive:true,force:true}));
+  const registryPath=join(root,'claims.sqlite'),journalPath=join(root,'claim.jsonl');
+  openClaimRegistry(registryPath,{initialize:true}).close();
+  const identity={...fakeModel(12345),modelSha256:secondaryModelSha};
+  const input={registryPath,journalPath,requestId:'second-local-model',snapshot:approvedTwoFileScope(),
+    baseRevision:'1'.repeat(40),route:{identity}};
+  const reservation=reserveOwnedFixture(input);
+  reservation.close();
+  const persisted=reconcileClaim(journalPath).rows[0].scope;
+  assert.equal(persisted.model,'qwen25-coder-1.5b');
+  assert.equal(persisted.route.modelSha256,secondaryModelSha);
+  const swap={...identity,modelSha256:'7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5'};
+  assert.throws(()=>reserveOwnedFixture({...input,route:{identity:swap}}),error=>error.code==='SCOPE_MISMATCH');
+  assert.throws(()=>reserveOwnedFixture({...input,route:{identity:{...identity,modelSha256:'0'.repeat(64)}}}),
+    /Unrecognized two-file model digest/);
+});
+
+test('an unrecognized pinned digest is refused before the relay or broker is used',async()=>{
+  const route=ownedModelRoute({...fakeModel(12345),modelSha256:'0'.repeat(64)});
+  let relayCalls=0;
+  const host={readModelMessage(){relayCalls++;}};
+  await assert.rejects(requestLocalProposal({route,host,signal:AbortSignal.timeout(100)}),/Unrecognized two-file model digest/);
+  assert.equal(relayCalls,0);
+});
 
 test('the broker rejects an invalid connection factory or request limit before accepting work', async () => {
   const destination = 'http://127.0.0.1:45123';
@@ -252,7 +281,8 @@ for(const boundary of ['before worker release','after model intent','before resu
     assert.equal(afterRestart.dispatchAuthorized,false);
     assert.equal(afterRestart.result,null);
     assert.equal(afterRestart.checkpointBound,boundary!=='before worker release');
-    assert.throws(()=>reserveOwnedFixture({...input,route:{identity:{...fakeModel(23456),modelSha256:'f'.repeat(64)}}}),error=>error.code==='SCOPE_MISMATCH');
+    assert.throws(()=>reserveOwnedFixture({...input,route:{identity:{...fakeModel(23456),modelSha256:secondaryModelSha}}}),
+      error=>error.code==='SCOPE_MISMATCH');
   });
 }
 

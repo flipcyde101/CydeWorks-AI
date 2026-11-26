@@ -2,7 +2,7 @@ import {readFileSync,writeFileSync} from 'node:fs';
 import {claimRun,digest,reconcileClaim} from './runner-lifecycle.mjs';
 import {openClaimRegistry} from './durable-request-claims.mjs';
 import {buildScope,FIXED_CASES,isVerifiedPatch,validatePatchAllowlist} from './verified-patch.mjs';
-import {modelName} from './owned-qwen.mjs';
+import {requireTwoFileModel} from '../../harness/two-file-models.mjs';
 import {LOCAL_QWEN_PROFILE} from './opencode-stop-wsl.mjs';
 
 function storeOnce(path, value) {
@@ -70,9 +70,11 @@ function replayResult(journalPath, reservation, verification, layout) {
 }
 
 function fixtureScope({requestId,snapshot,route,baseRevision}) {
+  const identity=stableRoute(route.identity);
+  const model=requireTwoFileModel(identity.modelSha256);
   const verification=buildScope({baseRevision,baseFileDigests:snapshot.fileDigests,cases:FIXED_CASES});
-  return {requestId,model:modelName,profile:LOCAL_QWEN_PROFILE,fileDigests:snapshot.fileDigests,
-    promptDigest:snapshot.promptDigest,route:stableRoute(route.identity),verification};
+  return {requestId,model:model.id,profile:LOCAL_QWEN_PROFILE,fileDigests:snapshot.fileDigests,
+    promptDigest:snapshot.promptDigest,route:identity,verification};
 }
 
 // Viewing a task must never reserve, launch or resume an attempt.

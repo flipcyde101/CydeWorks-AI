@@ -9,8 +9,10 @@ import {validateReceiptExport} from './receipt-contract.mjs';
 import {createHttpAdapter} from './web-experience/adapters/http.js';
 
 const maxDateTimestamp = 8_640_000_000_000_000;
+const primaryModel = '7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5';
+const secondModel = 'cc324af070c2ecbfd324a30884d2f951a7ff756aba85cb811a6ec436933bb046';
 
-function projectFixture({requestId = 'projected-work-fixture', startedAt, finishedAt, reviewedAt} = {}) {
+function projectFixture({requestId = 'projected-work-fixture',modelSha256=primaryModel,startedAt, finishedAt, reviewedAt} = {}) {
   return projectQualifiedWork({
     requestId,
     taskId: qualifiedTaskId(requestId),
@@ -18,7 +20,7 @@ function projectFixture({requestId = 'projected-work-fixture', startedAt, finish
     decision: 'accepted',
     request: 'Normalize measurement limits.',
     baseRevision: '1'.repeat(40),
-    modelSha256: '2'.repeat(64),
+    modelSha256,
     files: [],
     passedCases: 0,
     startedAt,
@@ -26,6 +28,17 @@ function projectFixture({requestId = 'projected-work-fixture', startedAt, finish
     reviewedAt,
   });
 }
+
+test('qualified Work projects the actual pinned model and binds it to the approval scope',()=>{
+  const [first]=projectFixture().attempts;
+  const [second]=projectFixture({modelSha256:secondModel}).attempts;
+  assert.equal(first.model,'qwen3-4b-local');
+  assert.equal(second.model,'qwen25-coder-1.5b');
+  assert.equal(second.approvedModelFingerprint,secondModel);
+  assert.equal(second.quantization,'Q4_K_M');
+  assert.notEqual(first.scopeHash,second.scopeHash);
+  assert.throws(()=>projectFixture({modelSha256:'0'.repeat(64)}),/Unrecognized two-file model digest/);
+});
 
 test('qualified Work preserves both supported timestamp limits', () => {
   const task = projectFixture({startedAt: 0, finishedAt: maxDateTimestamp, reviewedAt: maxDateTimestamp});
@@ -152,7 +165,7 @@ export function createTwoFileStaging(){
   const branch='cydeworks/review/'+taskId,baseRevision='1'.repeat(40),commit='3'.repeat(40);
   let phase='ready',decision=null,starts=0,applied=false;
   function status() { return {taskId,requestId,approval:'scope', phase, decision, generation:'current', starts,
-    baseRevision, modelSha256:'2'.repeat(64),
+    baseRevision, modelSha256:'${secondModel}',
     request:'Normalize measurements.', route:'Synthetic stage', files:[{name:'limits.py',sha256:'e'.repeat(64),source:'fixture'},{name:'measurement.py',sha256:'f'.repeat(64),source:'fixture'}],
     patch:phase==='completed'?patch:undefined,patchSha256,passedCases:12,baseUnchanged:true,
     patchReview:phase==='completed'?patchReview:undefined,
@@ -196,6 +209,8 @@ export function createTwoFileStaging(){
   const reviewing=await (await request(path)).json();
   assert.equal(reviewing.status,'review');
   assert.equal(reviewing.attempts.length,1);
+  assert.equal(reviewing.attempts[0].model,'qwen25-coder-1.5b');
+  assert.equal(reviewing.attempts[0].approvedModelFingerprint,secondModel);
   assert.equal(reviewing.qualified.baseUnchanged,true);
   assert.deepEqual(reviewing.qualified.patchReview, {
     affectedFiles: ['limits.py','measurement.py'],

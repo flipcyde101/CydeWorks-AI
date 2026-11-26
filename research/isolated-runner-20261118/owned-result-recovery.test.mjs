@@ -15,7 +15,8 @@ const files={
   'measurement.py':'from limits import clamp\n\ndef normalize(raw):\n    try:\n        return clamp(int(raw))\n    except (TypeError, ValueError):\n        return 0\n',
 };
 const model={pid:321,port:12345,birthTicks:'638000000000000000',
-  modelSha256:'a'.repeat(64),serverSha256:'b'.repeat(64),workerSha256:'c'.repeat(64)};
+  modelSha256:'7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5',
+  serverSha256:'b'.repeat(64),workerSha256:'c'.repeat(64)};
 
 test('the actual two-file checker rejects invalid, over-budget, expired and fabricated results before publication',
   {skip:!python},async t=>{

@@ -9,9 +9,9 @@ import {applyFixturePatch,createFixtureBase,fixtureApplyStatus,fixtureReviewBran
 import {projectCheckedPatchReview,qualifiedTaskId} from './qualified-work.mjs';
 import {openClaimRegistry} from '../research/isolated-runner-20261118/durable-request-claims.mjs';
 import {inspectOwnedFixture,reserveOwnedFixture} from '../research/isolated-runner-20261118/owned-fixture-claim.mjs';
+import {requireTwoFileModel} from './two-file-models.mjs';
 
 const pins=Object.freeze({
-  modelSha256:'7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5',
   serverSha256:'740af7a7897cc7848cc9d8ee58e91889c10341f364c437f9b62bf4e254b4e7ac',
   workerSha256:'9ca0b9953d49997601655e54f846a3efa464f237e47c6f1b04716d0f2e64c4c2',
 });
@@ -48,6 +48,7 @@ export function createTwoFileStaging(env=process.env) {
     birthTicks:env.CYDEWORKS_MODEL_BIRTH,workerSha256:env.CYDEWORKS_WORKER_SHA,
     modelSha256:env.CYDEWORKS_MODEL_SHA,serverSha256:env.CYDEWORKS_SERVER_SHA};
   if(Object.entries(pins).some(([key,value])=>identity[key]!==value)) throw Error('The staged runtime differs from the qualified build.');
+  const model=requireTwoFileModel(identity.modelSha256);
   const snapshot=approvedTwoFileScope(),route=ownedModelRoute(identity);
   const layout=env.CYDEWORKS_FIXTURE_LAYOUT??'flat',sourcePaths=fixtureSourcePaths(layout);
   const suffix=layout==='nested'?'-nested':'';
@@ -70,7 +71,7 @@ export function createTwoFileStaging(env=process.env) {
   const approval=digest(JSON.stringify([requestId,snapshot.promptDigest,baseRevision,identity,LOCAL_QWEN_PROFILE]));
   const details={taskId,requestId,approval,baseRevision,request:snapshot.request,layout,
     files:Object.entries(snapshot.original).map(([name,source])=>({name:sourcePaths[name],source,sha256:snapshot.fileDigests[name]})),
-    route:'OpenCode 1.18.34 / local Qwen3-4B Q4_K_M',modelSha256:pins.modelSha256};
+    route:'OpenCode 1.18.34 / local '+model.label,modelSha256:model.sha256};
   let active=null;
   function changePhase(job,phase) {
     job.phase=phase;

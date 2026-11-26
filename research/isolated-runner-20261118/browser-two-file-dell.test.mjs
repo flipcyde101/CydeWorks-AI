@@ -8,6 +8,7 @@ import {join} from 'node:path';
 import test from 'node:test';
 import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
+import {requireTwoFileModel} from '../../harness/two-file-models.mjs';
 
 const enabled=process.platform==='win32' && process.env.CYDEWORKS_BROWSER_QUALIFICATION==='1';
 const src=fileURLToPath(new URL('../../harness/server.mjs',import.meta.url));
@@ -41,6 +42,7 @@ test('a fresh approved Work task produces and replays the checked two-file patch
   {skip:!enabled,timeout:270000},async t=>{
     const env=process.env,root=env.TEMP,id=env.CYDEWORKS_PROOF_RUN;
     assert.match(id,/^[a-f0-9]{12}$/);
+    const model=requireTwoFileModel(env.CYDEWORKS_MODEL_SHA);
     const nested=env.CYDEWORKS_FIXTURE_LAYOUT==='nested',suffix=nested?'-nested':'';
     const title=nested?'Repair package measurements':'Repair measurement limits';
     const files=['limits.py','measurement.py'].map(name=>nested?'src/'+name:name);
@@ -80,6 +82,8 @@ test('a fresh approved Work task produces and replays the checked two-file patch
       await openPage();
       const scope=await status();
       assert.equal(scope.phase,'ready');assert.equal(await run().isEnabled(),false);
+      assert.equal(scope.modelSha256,model.sha256);
+      assert.equal(scope.route,'OpenCode 1.18.34 / local '+model.label);
       const approval={requestId:scope.requestId,approval:scope.approval,approved:true};
       assert.equal((await post('start',approval,'http://example.invalid')).status(),403);
       assert.equal((await post('start',{...approval,approved:false})).status(),409);
@@ -120,6 +124,9 @@ test('a fresh approved Work task produces and replays the checked two-file patch
       assert.equal(acceptedResponse.status(),200);
       const accepted=await acceptedResponse.json();
       assert.equal(accepted.status,'accepted');
+      assert.equal(accepted.attempts[0].model,model.id);
+      assert.equal(accepted.attempts[0].approvedModelFingerprint,model.sha256);
+      assert.equal(accepted.attempts[0].quantization,model.quantization);
       const receiptResponse=await browser.request.get(taskUrl()+'/receipt');
       assert.equal(receiptResponse.status(),200);
       const receipt=await receiptResponse.json();

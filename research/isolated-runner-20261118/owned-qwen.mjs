@@ -3,8 +3,9 @@ import {readFileSync} from 'node:fs';
 import {createInferenceBroker} from '../../harness/inference-broker.mjs';
 import {callBroker, validateProposal} from './pilot.mjs';
 import {isLauncherModelRoute} from './owned-model-connection.mjs';
+import {primaryTwoFileModel,requireTwoFileModel} from '../../harness/two-file-models.mjs';
 
-export const modelName = 'qwen3-4b-local';
+export const modelName = primaryTwoFileModel.id;
 export const fileNames = Object.freeze(['limits.py', 'measurement.py']);
 const requestText = 'Revise both Python files. clamp(value) bounds an integer to the inclusive range 0 to 100. normalize(raw) converts with int(raw), returns 0 on TypeError or ValueError, and otherwise calls clamp. Keep the import and signatures. Use only basic Python functions, if, comparisons, min, max, int, return, try and except. Return only a JSON object with keys limits.py and measurement.py containing the full updated Python source strings. No markdown. /no_think';
 const sha = value => createHash('sha256').update(value).digest('hex');
@@ -25,6 +26,7 @@ export function approvedTwoFileScope() {
 
 export async function requestLocalProposal({host, identity, route, scope, signal, claim}) {
   if (!isLauncherModelRoute(route)) throw Error('A launcher-issued model connection is required.');
+  const model=requireTwoFileModel(route.identity.modelSha256).id;
   const expect = async type => {
     let value;
     try {value=await host.readModelMessage(identity,25000);}
@@ -40,13 +42,13 @@ export async function requestLocalProposal({host, identity, route, scope, signal
   const request = await expect('model-request');
   if (request.promptDigest !== scope.promptDigest) throw Error('OpenCode requested a different scope.');
   signal.throwIfAborted();
-  const broker = await createInferenceBroker(route.endpoint, {signal, model:modelName,
+  const broker = await createInferenceBroker(route.endpoint, {signal, model,
     connectUpstream:route.connectUpstream, maxRequests:1});
   try {
     // The journal records intent before any outbound bytes. The receiver,
     // model and user message are chosen from the approved host scope.
     claim.beginModelIntent(request.promptDigest);
-    const reply = await callBroker(broker, {model:modelName, stream:false,
+    const reply = await callBroker(broker, {model, stream:false,
       temperature:0, chat_template_kwargs:{enable_thinking:false},
       response_format:{type:'json_object'}, messages:[{role:'user', content:scope.prompt}]}, signal, 512);
     if (reply.status !== 200) {
@@ -60,7 +62,7 @@ export async function requestLocalProposal({host, identity, route, scope, signal
     }
     const body = JSON.parse(reply.body);
     const choice = body.choices?.[0];
-    if (body.model !== modelName || body.choices?.length !== 1 || choice?.finish_reason !== 'stop' ||
+    if (body.model !== model || body.choices?.length !== 1 || choice?.finish_reason !== 'stop' ||
         typeof choice.message?.content !== 'string' || Buffer.byteLength(choice.message.content) > 2400 ||
         choice.message.tool_calls?.length) throw Error('Local model returned an incomplete two-file response.');
     const text = choice.message.content;

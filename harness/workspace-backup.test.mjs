@@ -745,7 +745,8 @@ test('checked workspace recovery restores exact selected patch bytes and receipt
   const requestId='browser-disposable-recovery';
   const stage={
     requestId,taskId:qualifiedTaskId(requestId),phase:'completed',decision:'accepted',
-    request:'Normalize measurement limits.',baseRevision:'1'.repeat(40),modelSha256:'2'.repeat(64),
+    request:'Normalize measurement limits.',baseRevision:'1'.repeat(40),
+    modelSha256:'7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5',
     files:[],passedCases:12,startedAt:1700000000000,terminal:{finishedAt:1700000003000},
     reviewedAt:1700000004000,patchSha256:sha256(patch),
     patchReview:projectCheckedPatchReview({
