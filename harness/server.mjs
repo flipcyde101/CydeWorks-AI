@@ -14,12 +14,13 @@ import {exportTask,taskAuditMetadata} from './export.mjs';
 import {exportReceipt} from './receipt-export.mjs';
 import {RECEIPT_EXPORT_VERSION} from './receipt-contract.mjs';
 import {attentionFor} from './attention.mjs';
+import {describeProgress} from './web/progress.js';
 import {assessRoute,matchesModelIdentity} from './route.mjs';
 import {createOwnerLease} from './owner-lease.mjs';
 import {previewRemoval,verifyRemoval} from './removal.mjs';
 import {buildReadiness} from './readiness.mjs';
 import {llamaCpp} from './llamacpp.mjs';
-import {createTerminalControl} from './terminal-control.mjs';
+import {appendTerminalLine,createTerminalControl,terminalReplay} from './terminal-control.mjs';
 import {draftCopyHold,copiedDraftScope} from './draft-copy.mjs';
 import {inspectTaskConnections} from './connection-host.mjs';
 import {evaluateSubmittedBatch} from './router-evaluation-api.mjs';
@@ -37,7 +38,11 @@ if (!Number.isInteger(port)||port<0||port>65535) throw Error('The workspace port
 const {mode:uiMode,assets}=await loadBrowserAssets(root,process.env.BFE_UI);
 let host = '127.0.0.1:' + port;
 let origin = 'http://' + host;
-const database = process.env.BFE_TEST_MEMORY === '1' ? ':memory:' : resolve(root,'.state','workspace.sqlite');
+const scopedRequested=process.env.BFE_SCOPED_TERMINAL_BWRAP!==undefined||
+  process.env.BFE_SCOPED_TERMINAL_STATE!==undefined;
+const scopedTerminal=scopedRequested?(await import('./scoped-terminal.mjs')).scopedTerminalFactory():null;
+const database = scopedTerminal?resolve(scopedTerminal.stateDir,'workspace.sqlite')
+  :process.env.BFE_TEST_MEMORY === '1' ? ':memory:' : resolve(root,'.state','workspace.sqlite');
 const demo=process.env.BFE_DEMO==='1';
 if(demo && (database!==':memory:' || uiMode!=='experience' || process.env.BFE_STAGING_RUNNER==='qualified-qwen-two-file'))
   throw Error('The fixture needs the isolated demo launch.');
@@ -53,7 +58,7 @@ const workspaceLock=acquireWorkspaceLock(database);
 process.once('exit',()=>workspaceLock.close());
 const keyPath=resolve(root,'.state','access.key');
 let key=process.env.BFE_TEST_KEY;
-if (database !== ':memory:') {
+if (database !== ':memory:'&&!scopedTerminal) {
   try { await writeFile(keyPath,randomBytes(32).toString('hex'),{flag:'wx',mode:0o600}); }
   catch (error) { if (error.code!=='EEXIST') throw error; }
   key=(await readFile(keyPath,'utf8')).trim();
@@ -78,9 +83,9 @@ const uiSha256=digestAssets([...assets].map(([path,asset])=>[path,createHash('sh
 const runtimeFiles=(await readdir(root,{withFileTypes:true}))
   .filter(entry=>entry.isFile() && entry.name.endsWith('.mjs') && !entry.name.endsWith('.test.mjs'))
   .map(entry=>entry.name).sort();
-const runtimeSources=[...runtimeFiles,...(twoFile?.runtimeSourcePaths??[])];
+const runtimeSources=[...runtimeFiles,...(twoFile?.runtimeSourcePaths??[]),...(scopedTerminal?['scoped-terminal.py']:[])];
 const runtimeHashes=await Promise.all(runtimeSources.map(async name=>[name,createHash('sha256').update(await readFile(resolve(root,name))).digest('hex')]));
-const buildInfo={uiMode,profile:demo?'fixture':twoFile?'qualified-staging':'workspace',serverRevision,
+const buildInfo={uiMode,profile:demo?'fixture':twoFile?'qualified-staging':scopedTerminal?'scoped-terminal':'workspace',serverRevision,
   uiSha256,receiptExportVersion:RECEIPT_EXPORT_VERSION,buildSha256:digestAssets([runtimeHashes,uiSha256])};
 const testIdle=database===':memory:'?Number(process.env.BFE_TEST_SESSION_IDLE_MS):NaN;
 const configuredIdle=Number(process.env.BFE_SESSION_IDLE_SECONDS);
@@ -148,14 +153,28 @@ function inspectedRoute(model,freeBytes) {
   return {...model,endpoint:model.engine==='fixture'?null:
     model.backend==='llamacpp'?llamaCpp.endpoint:ollamaEndpoint,readiness:assessRoute(model,freeBytes)};
 }
+function liveTerminal(run) {
+  const control=run.control.snapshot();
+  return {chars:run.chars,heartbeat:now(),lastActivity:run.lastActivity,steps:run.steps,
+    stopping:run.controller.signal.aborted,owner:control.owner,control};
+}
+function taskAttention(task) {
+  if(task.status!=='running'||active?.taskId!==task.id)return attentionFor(task);
+  const live=liveTerminal(active),attempt=latest(task);
+  if(live.stopping)return null;
+  if(live.control.paused) {
+    return live.control.owner==='None'
+      ?{id:task.id,title:task.title,status:task.status,reasons:['Fixture checks paused']}:null;
+  }
+  return attentionFor(task,{attemptId:active.attemptId,progress:describeProgress({status:task.status,live},attempt,Date.now())});
+}
 function view(task) {
   const run=active?.taskId===task.id ? active : null;
   const hold=retryHold(task);
   const copyHold=draftCopyHold(task,{active:!!run});
-  const control=run?.control.snapshot();
   const attempts=publicAttempts(task.attempts);
-  return {...task,attempts, copy:{allowed:!copyHold,reason:copyHold},recovery:hold?{blocked:true,message:hold}:null, live:run ? {chars:run.chars,heartbeat:now(),lastActivity:run.lastActivity,
-    stopping:run.controller.signal.aborted,terminal:run.terminal,owner:control.owner,control} : null};
+  return {...task,attempts, copy:{allowed:!copyHold,reason:copyHold},recovery:hold?{blocked:true,message:hold}:null,
+    live:run?{...liveTerminal(run),terminal:run.terminal}:null};
 }
 function scope(data) {
   if (!['change','brief'].includes(data.kind)) fail(400,'Choose a supported workflow.');
@@ -296,9 +315,22 @@ async function execute(task, run) {
     // Persist before crossing the provider boundary. A crash after this point
     // is conservatively treated as an unknown outcome.
     save(task,'attempt.dispatching');
+    const signal=AbortSignal.any([run.controller.signal, AbortSignal.timeout(120000)]);
+    if(run.relay) {
+      await run.relay.run({signal,terminal:message=>addTerminal(run,message),recordProgress(completed,total){
+        const at=now();
+        run.steps??={measured:true,source:'worker',unit:'checks',samples:[],
+          currentStep:{index:1,label:'Isolated terminal checks'}};
+        Object.assign(run.steps,{completed,total});
+        run.steps.samples.push({at,done:completed});
+        run.lastActivity=at;attempt.progress=run.steps;
+        run.persistTerminal(at);
+      }});
+      attempt.execution.phase='settled';
+    }
     const result = await adapter.run({...task,backend}, {
       attemptId:attempt.id,
-      signal:AbortSignal.any([run.controller.signal, AbortSignal.timeout(120000)]),
+      signal,
       progress(chars) { if (chars !== run.chars) { run.chars=chars; run.lastActivity=now(); } },
       terminal(message) { addTerminal(run,message); },
     });
@@ -310,16 +342,18 @@ async function execute(task, run) {
     task.status = attempt.artifact ? 'review' : 'failed';
   } catch (error) {
     recordObservedUsage(attempt,error);
+    if(run.relay&&error.processExited===true)attempt.execution.phase='settled';
     recordOutcomeUncertainty(attempt,now());
     task.status = run.controller.signal.aborted ? 'cancelled' : 'failed';
     attempt.problem = run.controller.signal.aborted
-      ? error.processExited ? error.message : 'CydeWorks AI ended its request. Provider process termination has not been verified.'
+      ? attempt.execution.phase==='settled' && run.relay ? 'The scoped terminal process exited.'
+        : error.processExited ? error.message : 'CydeWorks AI ended its request. Provider process termination has not been verified.'
       : error.name === 'TimeoutError' ? 'The local request exceeded 120 seconds. Check the recovery status before trying again.'
       : error instanceof TypeError || error instanceof SyntaxError ? 'The local provider connection or response was invalid.'
       : error.message;
   } finally {
     run.control.close();
-    addTerminal(run,'Attempt '+task.status+'.');
+    appendTerminalLine(run.terminal,now(),'Attempt '+task.status+'.');
     attempt.terminal=run.terminal;
     attempt.status=task.status;
     attempt.ended=now();
@@ -330,9 +364,24 @@ async function execute(task, run) {
 }
 
 function addTerminal(run,message) {
-  if (run.terminal.at(-1)?.message===message) return;
-  run.terminal.push({at:now(),message});
-  if (run.terminal.length>150) run.terminal.shift();
+  const at=now();
+  if (appendTerminalLine(run.terminal,at,message)) run.persistTerminal(at);
+}
+
+function readTerminalReplay(id,params) {
+  const attemptId=params.get('attemptId'),cursor=params.get('after')??'0',includeLive=params.get('live');
+  if(!uuid.test(attemptId??'')||!/^(?:0|[1-9][0-9]{0,15})$/.test(cursor)||
+      (includeLive!==null && includeLive!=='1')||
+      [...params.keys()].some(key=>!['attemptId','after','live'].includes(key)||params.getAll(key).length!==1))
+    fail(400,'Choose one attempt and an optional terminal cursor.');
+  if(includeLive && active?.taskId===id && active.attemptId===attemptId)
+    return {...terminalReplay({id:attemptId,terminal:active.terminal},Number(cursor)),version:active.version,live:liveTerminal(active)};
+  const row=find.get(id);
+  if(!row)fail(404,'Task not found.');
+  const attempt=JSON.parse(row.data).attempts.find(candidate=>candidate.id===attemptId);
+  if(!attempt)fail(404,'No such terminal attempt.');
+  const replay=terminalReplay(attempt,Number(cursor));
+  return includeLive?{...replay,live:null}:replay;
 }
 
 async function jsonBody(request) {
@@ -461,7 +510,9 @@ const server=http.createServer(async (req,res) => {
     if (req.method==='GET' && (path==='/api/models'||readinessMatch)) {
       if(readinessMatch&&!find.get(readinessMatch[1]))fail(404,'Task not found.');
       const inventoryObservedAtMs=Date.now();
-      const [inspection,codeCheck,llamaCheck]=await Promise.allSettled([ollama.inspect(),opencode.availability(),llamaCpp.inspect()]);
+      const [inspection,codeCheck,llamaCheck]=await Promise.allSettled(scopedTerminal
+        ?[{models:[]},'missing',{models:[]}]
+        :[ollama.inspect(),opencode.availability(),llamaCpp.inspect()]);
       const installed=inspection.status==='fulfilled'?inspection.value.models:[];
       const engines=codeCheck.status==='fulfilled'&&codeCheck.value==='present'?installed:[];
       const llamaModels=codeCheck.status==='fulfilled'&&codeCheck.value==='present'&&llamaCheck.status==='fulfilled'
@@ -493,7 +544,7 @@ const server=http.createServer(async (req,res) => {
     if (req.method==='GET' && path==='/api/attention') {
       const tasks=all(),fixed=fixedTask();
       if(fixed)tasks.unshift(fixed);
-      return send(200,{tasks:tasks.map(attentionFor).filter(Boolean)});
+      return send(200,{tasks:tasks.map(taskAttention).filter(Boolean)});
     }
     if(req.method==='GET' && path==='/api/archive') {
       const {after,limit}=pageOptions(url.searchParams);
@@ -609,7 +660,8 @@ const server=http.createServer(async (req,res) => {
         'Content-Length':bytes.length,'X-Artifact-SHA256':download.sha256});
       return res.end(bytes);
     }
-    if (req.method==='GET' && (!action || action==='export' || action==='receipt' || action==='removal-preview')) {
+    if(req.method==='GET'&&action==='terminal')return send(200,readTerminalReplay(id,url.searchParams));
+    if (req.method==='GET' && (!action || ['export','receipt','removal-preview'].includes(action))) {
       const row=find.get(id);
       if (!row) fail(404,'Task not found.');
       const task=JSON.parse(row.data);
@@ -653,11 +705,15 @@ const server=http.createServer(async (req,res) => {
       return send(reused?200:201,{task:view(draft),reused});
     }
     if (action==='terminal') {
-      if (active?.taskId!==id || latest(task)?.provider!=='opencode') fail(409,'No active OpenCode terminal.');
+      if (active?.taskId!==id || (!active.relay&&latest(task)?.provider!=='opencode')) fail(409,'No active managed terminal.');
       const run=active;
       const result=run.control.command(data);
-      if(result.message)addTerminal(run,result.message);
+      if(data.command==='resume'&&run.steps) {
+        run.lastActivity=now();
+        run.steps.samples=[{at:run.lastActivity,done:run.steps.completed}];
+      }
       if(result.stop)run.controller.abort();
+      if(result.message)addTerminal(run,result.message);
       return send(200,result.response);
     }
     if (data.version!==task.version) fail(409,'This task changed. Refresh and review its current state.');
@@ -689,6 +745,7 @@ const server=http.createServer(async (req,res) => {
       if (data.approve!==true || data.sourceHash!==task.sourceHash) fail(409,'Confirm the current source snapshot.');
       task.model=need(data.model,100,'model');
       const provider=data.engine ?? (task.model==='fixture'?'fixture':'ollama');
+      if(scopedTerminal&&provider!=='fixture')fail(409,'This disposable preview uses the scoped fixture.');
       if (!Object.hasOwn(providers,provider) || (provider==='fixture')!==(task.model==='fixture')) fail(400,'Choose a supported route.');
       const backend=provider==='fixture'?'fixture':data.backend??'ollama';
       if(!['fixture','ollama','llamacpp'].includes(backend)||(backend==='llamacpp'&&provider!=='opencode')||
@@ -705,19 +762,24 @@ const server=http.createServer(async (req,res) => {
         backend,approvedModelDigest,approvedModelFingerprint,
         ...(revision!==undefined?{approvedRouteRevision:revision}:{}),scopeHash:hash(JSON.stringify(scopeBinding))};
       attempt.execution={phase:'claimed',claimId:attempt.id,claimedAt:now()};
+      const relay=scopedTerminal?.create();
+      if(relay)attempt.terminalMode='scoped';
       if(submission)attempt.submission=submission;
       task.attempts.push(attempt);
       task.status='running';
       save(task,'attempt.approved_and_started');
-      const run={taskId:id,controller:new AbortController(),chars:0,lastActivity:now(),terminal:[],
-        control:createTerminalControl(attempt.id)};
+      attempt.terminal=[];
+      const run={taskId:id,attemptId:attempt.id,get version(){return task.version;},
+        controller:new AbortController(),chars:0,lastActivity:now(),terminal:attempt.terminal,relay,
+        persistTerminal:at=>saveRow.run(id,at,JSON.stringify(task)),
+        control:createTerminalControl(attempt.id,{relay})};
       addTerminal(run,'Scope approved. Checking the selected route.');
       active=run;
       send(202,{...view(task),...(submission?{runSubmission:submissionResult(task,attempt,false)}:{})});
       void execute(task,run);
     } else if (action==='cancel') {
       if (active?.taskId!==id || task.status!=='running') fail(409,'No active request can be cancelled.');
-      if (latest(task)?.provider==='opencode') fail(409,'Use Stop in the OpenCode terminal.');
+      if (active.relay||latest(task)?.provider==='opencode') fail(409,'Use Stop in the managed terminal.');
       // The executor owns its in-memory copy and records the final outcome.
       active.controller.abort();
       return send(202,{status:'cancelling'});
@@ -764,6 +826,7 @@ function desktopSend(message) {
 }
 function closeOrphanedWorkspace() {
   twoFile?.close();
+  active?.controller.abort();
   server.closeAllConnections();
   server.close();
   process.exit(0);

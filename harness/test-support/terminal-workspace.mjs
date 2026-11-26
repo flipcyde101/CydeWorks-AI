@@ -1,6 +1,6 @@
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
-import {readdir,mkdir,mkdtemp,copyFile,cp,writeFile,rm,lstat,realpath} from 'node:fs/promises';
+import {readdir,mkdir,mkdtemp,copyFile,cp,readFile,writeFile,rm,lstat,realpath} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import {join,sep} from 'node:path';
 
@@ -25,6 +25,12 @@ export async function terminalWorkspace(t,{configure,startImmediately=true,uiMod
     if(entry.isFile()&&((entry.name.endsWith('.mjs')&&!entry.name.endsWith('.test.mjs'))||entry.name==='package.json'))
       await copyFile(join(source,entry.name),join(folder,entry.name));
   }
+  const server=join(folder,'server.mjs');
+  const sourceText=await readFile(server,'utf8');
+  const memoryImport="import {freemem} from 'node:os';";
+  if(!sourceText.includes(memoryImport))throw Error('Synthetic resource injection needs the server memory import.');
+  // Fixed memory for the inert adapters. Resource-gate tests exercise the production rule directly.
+  await writeFile(server,sourceText.replace(memoryImport, 'const freemem = () => 8_000_000_000;'));
   await mkdir(join(folder,'web'));
   for(const entry of await readdir(join(source,'web'),{withFileTypes:true}))
     if(entry.isFile())await copyFile(join(source,'web',entry.name),join(folder,'web',entry.name));

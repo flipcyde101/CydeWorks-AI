@@ -1,7 +1,7 @@
 [
   {
     "file": "app.js",
-    "sha256": "aead7388d6db8b570b86ad1ca79db4170cd9e4fafacada744efdc74ad397a4f4"
+    "sha256": "eee13603b684dcc10136f153ba6148651b39755e447e674504992ab5f2eba541"
   },
   {
     "file": "favicon.svg",
@@ -17,7 +17,7 @@
   },
   {
     "file": "adapters/http.js",
-    "sha256": "7063461f914faf1ebb580a9591d0deaa59c508d05f855637796e5faca36f8627"
+    "sha256": "c26d44c2d78bd82c01411d1a164cbda3f05c603cc5cef33613836f21de3d0e3b"
   },
   {
     "file": "adapters/slots.js",
@@ -73,7 +73,7 @@
   },
   {
     "file": "styles/app.css",
-    "sha256": "40139dcc822912ab4479c4a2b0e34a60e003afe373073490090d348befb3fe00"
+    "sha256": "1e5ad6b1f4af3e4611b8e4773b38f0436a46309c30446dfd2bfde85b62dac2a0"
   },
   {
     "file": "styles/tokens.css",
@@ -109,7 +109,7 @@
   },
   {
     "file": "vendor/harness-web/progress-ui.js",
-    "sha256": "6b084a18cb72477daf9e4f19de5b78f8f29245c9d65e97fea36144fd237e680d"
+    "sha256": "96c3cb03f7b54393023bbba256a15f9cbcc61352390529d6ebde4604c8aff7cf"
   },
   {
     "file": "vendor/harness-web/progress-view.js",
@@ -153,7 +153,7 @@
   },
   {
     "file": "views/task.js",
-    "sha256": "4bb90ea3aae7930060f286abe7ada288fe65bb3eabcd48879f750abfcad61056"
+    "sha256": "8fa57cc3a84961462a7d3de5c270c1e557b00e38debaf8a7dc32ed0cbd436c69"
   },
   {
     "file": "views/usage.js",
@@ -165,6 +165,6 @@
   },
   {
     "file": "views/qualified.js",
-    "sha256": "ed457f9f7a6f339e3547d4fd7ad2b8e08af3e534af093e7fe49637633ee5d581"
+    "sha256": "faa01b04060d8f368d73d0f4fcccb4c8a7fa0cf96b07077775a8a8fe564ce9b1"
   }
 ]

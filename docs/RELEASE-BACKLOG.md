@@ -489,3 +489,13 @@ These library-only checks do not authorize connection to live callers.
 - Peer worktrees were not checked out, edited, or merged.
 - `docs/STIG-READINESS-PLAN.md` was not edited. Its older wording about a fresh implementation approval is not the current authorization.
 - Ordinary personal RP design, implementation, and disposable tests in authorized worktrees are already inside the request to finish the project and build security in. The browser-connection safety review has not passed, so this section does not connect the runner to the browser, add browser staging, or remove the pilot disable throw. It also does not waive an action-specific gate or treat a NEEDS WORK revision as accepted.
+
+## Terminal pilot on the Dell
+
+The standard workspace serves the saved terminal history and read-only OpenCode observation. While a managed terminal is active, the browser reads new log entries and a small status response. The full task is fetched after completion or a lost connection.
+
+The disposable terminal pilot uses the pinned Bubblewrap installed for the Dell runner qualification and the existing Ubuntu-24.04 WSL distribution. The server requires the experience UI, a new disposable state directory matching its fixed D: path policy, and a synthetic workspace access value. Enable the pilot explicitly with BFE_SCOPED_TERMINAL_BWRAP and BFE_SCOPED_TERMINAL_STATE. The pilot offers the local synthetic fixture route. Run research/isolated-runner-20261118/browser-terminal-dell.test.mjs with CYDEWORKS_PTY_BROWSER_PROOF=1, the pinned sandbox executable, and the installed Edge and Playwright paths in CYDEWORKS_REVIEW_BROWSER_EXE and CYDEWORKS_REVIEW_BROWSER_DRIVER.
+
+The fixture accepts help, status and check while one browser view holds the lease. Take pauses work at a confirmed boundary. Release or Detach drops the lease, and Resume checks requires a separate confirmation. Stop waits for the scoped process to exit. An abrupt host restart keeps saved terminal observations available and holds a retry when the earlier outcome is uncertain.
+
+The Dell pilot uses a native PTY with a fixed dispatch table. The Herdr source review found shared attached writers, so the pilot uses a single brokered channel. Arbitrary shell input and interactive OpenCode require their own runner qualification.

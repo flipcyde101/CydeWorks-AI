@@ -255,6 +255,23 @@ export function createHttpAdapter({base = '', fetchImpl = globalThis.fetch?.bind
       return checked(get(taskPath(id) + '/run-submissions/' + requestId), value => submissionProblem(id, requestId, value));
     },
     cancel: (id, data) => post(taskPath(id) + '/cancel', {version: data.version}),
+    terminalLive: (id, attemptId, after) => {
+      if(!UUID.test(attemptId)||!Number.isSafeInteger(after)||after<0)
+        throw statusError(400,'Use a valid terminal attempt and cursor.');
+      const query=new URLSearchParams({attemptId,after,live:'1'});
+      return checked(get(taskPath(id)+'/terminal?'+query),value => {
+        const {entries,cursor,history,live,version}=value??{};
+        const first=entries?.[0]?.seq;
+        const serial=Array.isArray(entries)&&entries.length<=150&&entries.every((line,index)=>
+          Number.isSafeInteger(first)&&first>after&&line?.seq===first+index&&typeof line.message==='string'&&typeof line.at==='string');
+        if(value?.attemptId!==attemptId||!serial||!['retained','truncated','unavailable'].includes(history)||
+            (cursor!==null && (!Number.isSafeInteger(cursor)||cursor<after))||
+            (entries.length?cursor!==entries.at(-1).seq:cursor!==after&&(after!==0||cursor!==null))||
+            (live!==null&&(live?.control?.attemptId!==attemptId||!Number.isSafeInteger(version)||version<0)))
+          return 'the terminal observation does not match the requested attempt';
+        return null;
+      });
+    },
     terminal: (id, data) => post(taskPath(id) + '/terminal', data),
     qualifiedAction: (action, body) => {
       if (!['start','stop','review'].includes(action)) throw statusError(400, 'Use the controls for the fixed task.');

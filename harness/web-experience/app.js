@@ -13,6 +13,7 @@ import {readSourceFile, rememberedTask, rememberTask} from './logic/parity.js';
 import {captureApproval, approvalProblems, submissionBody, terminalTargetHolds, evidenceProblem} from './logic/approval.js';
 import {renderSidebar, renderBanner, openDemoControls, renderUnlock} from './views/shell.js';
 import {renderWork} from './views/work.js';
+import {qualifiedProgress} from './views/qualified.js';
 import {renderConnections} from './views/connections.js';
 import {renderUsage} from './views/usage.js';
 import {renderData} from './views/data.js';
@@ -40,7 +41,7 @@ const state = {
   pendingRun: null, anotherAttempt: null,
   connection: 'connected', failures: 0, retryAt: 0, needsReconcile: false,
   taskReadError: null, pendingNavigation: false, sourceRead: null, pendingDraft: mode.synthetic ? null : readPendingDraft(),
-  lease: null, detached: false, filter: 'all', query: '', busy: false, notice: null,
+  lease: null, leaseHeartbeatAt: 0, detached: false, filter: 'all', query: '', busy: false, notice: null,
   compose: {kind: 'brief', title: '', request: '', source: '', filename: '', expected: '', editing: null, error: null, rev: 0},
   cache: {}, now: Date.now(), tick: 0, pendingFocus: null,
 };
@@ -176,6 +177,19 @@ function observedAdapter(target) {
   }});
 }
 
+async function refreshRunningTask(task) {
+  const attempt=task.attempts.at(-1);
+  const live=task.live;
+  if(!adapter.terminalLive||!live?.control||(attempt?.provider!=='opencode'&&live.control.inputMode!=='scoped')||
+      state.connection!=='connected'||state.needsReconcile) return adapter.getTask(task.id);
+  const lines=live.terminal??[];
+  const sample=await adapter.terminalLive(task.id,live.control.attemptId,lines.at(-1)?.seq??0);
+  if(!sample.live||sample.version!==task.version)return adapter.getTask(task.id);
+  const terminal=sample.history==='truncated'?sample.entries
+    :sample.entries.length?[...lines,...sample.entries].slice(-150):lines;
+  return {...task,live:{...sample.live,terminal}};
+}
+
 async function loop() {
   state.now = Date.now(); state.tick++;
   // Reads that finish after a Lock or session end change nothing (see lockUi).
@@ -186,7 +200,7 @@ async function loop() {
     try {
       const running = state.task?.status === 'running';
       if (state.task && (running || state.tick % 3 === 0 || state.connection !== 'connected')) {
-        const latest = await adapter.getTask(taskId);
+        const latest = running ? await refreshRunningTask(state.task) : await adapter.getTask(taskId);
         const previous = state.task;
         if (stillViewing() && latest.id === previous?.id && latest.version >= previous.version) {
           state.task = latest;
@@ -202,9 +216,12 @@ async function loop() {
         if (stillViewing() && state.lease && running) {
           const lease = state.lease;
           if (!ownsControl()) { state.lease = null; setNotice('warn', 'Terminal control ended. Another view took over or the lease expired. You are observing read-only.'); }
-          else await adapter.terminal(taskId, {command: 'heartbeat', ...lease}).catch(() => {
-            if (stillViewing() && state.lease === lease) state.lease = null;
-          });
+          else if (performance.now()-state.leaseHeartbeatAt>=4000) {
+            state.leaseHeartbeatAt=performance.now();
+            await adapter.terminal(taskId, {command: 'heartbeat', ...lease}).catch(() => {
+              if (stillViewing() && state.lease === lease) state.lease = null;
+            });
+          }
         }
       }
       if (current() && (state.tick % 3 === 0 || state.connection !== 'connected')) {
@@ -225,6 +242,7 @@ async function loop() {
 
 function statusAnnouncement(task) {
   const progressConnection = state.needsReconcile && state.connection === 'connected' ? 'checking' : state.connection;
+  if(task.qualified)return qualifiedProgress(task.qualified,Date.now(),progressConnection).announcement;
   return progressAfterRead(task, progressConnection);
 }
 
@@ -609,20 +627,34 @@ const actions = {
   // target: the attempt, generation and lease observed when the action was chosen. Take and Stop
   // send exactly those values. If what is observed now differs, nothing is sent.
   // A lease that arrives after a Lock is never stored: the host already revoked it.
-  terminal: (command, confirm = false, target = null) => act(async epoch => {
+  terminal: (command, confirm = false, target = null, input) => act(async epoch => {
     const task = state.task, control = task.live?.control;
     if (command === 'take') {
       const chosen = target ?? {attemptId: control.attemptId, generation: control.generation};
       if (target && !terminalTargetHolds(target, task, null)) { setNotice('warn', 'Terminal ownership changed before this was sent. Nothing was sent.'); return; }
       state.lease = fresh(epoch, await adapter.terminal(task.id, {command, confirm, attemptId: chosen.attemptId, generation: chosen.generation}));
+      state.leaseHeartbeatAt=performance.now();
       state.pendingFocus = '[data-fid="term-status"]';
       announce('You have terminal control.');
     } else if (command === 'detach') {
       const held = state.lease;
       state.lease = null; state.detached = true; state.pendingFocus = '[data-fid="term-reattach"]';
-      announce('View detached. The run continues.');
+      announce(control?.paused?'View detached. Checks remain paused.':'View detached. The run continues.');
       if (held) await adapter.terminal(task.id, {command: 'detach', ...held}).catch(() => {});
       fresh(epoch);
+    } else if (command === 'resume') {
+      if(!terminalTargetHolds(target,task)||control?.paused!==true) { setNotice('warn','Review the current terminal before resuming.'); return; }
+      fresh(epoch,await adapter.terminal(task.id,{command,confirm,attemptId:target.attemptId,generation:target.generation}));
+      announce('Fixture checks resumed.');
+      state.pendingFocus='[data-fid="term-take"]';
+    } else if(command==='input') {
+      if(!ownsControl()||!terminalTargetHolds(target,task,state.lease)||control?.inputMode!=='scoped'||control.paused!==true) {
+        setNotice('warn','Terminal control changed. Review the current terminal.');
+        return;
+      }
+      fresh(epoch,await adapter.terminal(task.id,{command,input,attemptId:target.attemptId,generation:target.generation,lease:target.lease}));
+      announce('Command queued.');
+      state.pendingFocus='[data-fid="scoped-input"]';
     } else if (command === 'stop') {
       if (!target || !terminalTargetHolds(target, task, state.lease)) { setNotice('warn', 'Terminal control changed before Stop was sent. Nothing was sent.'); return; }
       fresh(epoch, await adapter.terminal(task.id, {command, confirm, attemptId: target.attemptId, generation: target.generation, lease: target.lease}));

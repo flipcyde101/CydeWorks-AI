@@ -77,6 +77,8 @@ export function renderTask(container, ctx) {
     swap(primary, stableKey([task.version, task.status, state.routes, state.routeKey, state.approve, state.approvalNotice, locked, acceptance,
       showApproval, !!pending, state.now - (state.now % 30000)]), () => [
       ['failed', 'cancelled', 'interrupted'].includes(task.status) ? problemPanel(task, attempt) : null,
+      savedScopedProgress(attempt,progressView),
+      savedTerminalPanel(attempt),
       attempt?.artifact ? reviewPanel(ctx, attempt, acceptance, locked, decided && !showApproval) : null,
       showApproval ? approvePanel(ctx, locked, {pending: !!pending, secondary: decided}) : null,
       task.status !== 'draft' ? disclosure('Scope and source snapshot', 'scope-after', scopeFacts(task)) : null,
@@ -209,23 +211,57 @@ function problemPanel(task, attempt) {
 
 // ---- Running: progress and terminal ----------------------------------------------------------
 
+const logText = lines => lines.map(line => formatClock(line.at) + '  ' + line.message).join('\n');
+
+function savedTerminalPanel(attempt) {
+  if(attempt?.provider!=='opencode'&&!attempt?.terminalMode)return null;
+  const lines=attempt.terminal??[];
+  const description=lines.length
+    ? lines[0].seq>1?'Some earlier observations are outside the retained history.':'These observations were saved before the attempt ended.'
+    : 'Terminal history is unavailable for this saved attempt.';
+  return panel('Terminal history',h('p',{class:'muted'},description),
+    lines.length?disclosure('Read saved terminal observations','saved-terminal',
+      h('pre',{class:'terminal-log',tabindex:'0','aria-label':'Saved terminal observations, read-only'},logText(lines))):null);
+}
+
+function updateProgressMeter(meter,counts) {
+  meter.hidden=!(counts?.totalKnown&&counts.totalSteps>0&&Number.isSafeInteger(counts.completedSteps));
+  if(meter.hidden)return;
+  meter.max=counts.totalSteps;
+  meter.value=counts.completedSteps;
+  const valueText=counts.completedSteps+' of '+counts.totalSteps+' '+(counts.unit??'units')+' complete';
+  if(meter.getAttribute('aria-valuetext')!==valueText)meter.setAttribute('aria-valuetext',valueText);
+}
+function savedScopedProgress(attempt,model) {
+  if(attempt?.terminalMode!=='scoped')return null;
+  if(!model)return panel('Progress summary',h('p',null,'Reconnect to view the saved progress.'));
+  const meter=h('progress',{class:'run-progress-meter','aria-label':'Measured work completed'});
+  updateProgressMeter(meter,model.counts);
+  return panel('Progress summary',h('p',null,model.status),meter,
+    kv(model.pairs.filter(([label])=>label!=='Heartbeat')));
+}
 function renderRunning(container, ctx, {locked, owns, model, progressConnection}) {
   const {state, actions} = ctx, task = state.task, attempt = task.attempts.at(-1);
+  const scoped=attempt.terminalMode==='scoped';
+  const managed=attempt.provider==='opencode'||scoped;
   if (container.dataset.swapKey !== 'running') {
     container.replaceChildren(h('div', {id: 'run-progress', class: 'stack'}), h('div', {id: 'run-terminal', class: 'stack'}));
     container.dataset.swapKey = 'running';
   }
   const stale = progressConnection !== 'connected';
-  swap(container.querySelector('#run-progress'), stableKey([model, stale, locked, attempt.provider, task.live?.stopping === true]), () => {
+  const progress=container.querySelector('#run-progress');
+  const stopping=task.live?.stopping===true||model?.phase==='stopping';
+  swap(progress, stableKey([model?.available,model?.status,model?.phase,model?.explanation,
+    model?.pairs.map(([label])=>label),stale,locked,attempt.provider,stopping]), () => {
     if (!model) return panel('Progress', notice('warn', h('p', null, 'Progress is hidden while the connection is unverified. The last saved state may be out of date.')));
-    const stopping = task.live?.stopping === true || model.phase === 'stopping';
     const attention = !model.available || model.stalled || model.failed || stopping ||
-      ['interrupted', 'cancelled', 'unavailable'].includes(model.phase);
+      ['waiting', 'interrupted', 'cancelled', 'unavailable'].includes(model.phase);
     return panel([h('div', {class: 'row'}, h('h2', null, 'Progress'), simulated()),
       h('div', {class: 'row'}, h('span', {class: 'pulse' + (attention ? ' pulse-off' : ''), 'aria-hidden': 'true'}), chip(model.status, attention ? 'warn' : 'active'))],
     h('p', null, model.explanation),
+    h('progress',{class:'run-progress-meter', 'aria-label':'Measured work completed',hidden:true}),
     kv(model.pairs),
-    attempt.provider !== 'opencode' ? h('div', {class: 'row'},
+    !managed ? h('div', {class: 'row'},
       button('Stop this request', {kind: 'danger', fid: 'cancel-request', disabled: locked || stopping, onClick: event => confirmDialog({
         title: 'Stop this request?', opener: event.currentTarget, confirmLabel: 'Stop request', destructive: true, onConfirm: actions.cancelRequest,
         lines: ['Attempt ' + task.attempts.length + ' on ' + attempt.routeLabel + ' will be asked to stop.',
@@ -233,10 +269,17 @@ function renderRunning(container, ctx, {locked, owns, model, progressConnection}
       stopping ? h('span', {class: 'faint'}, 'Stop requested. Waiting for confirmation.') : null) : null);
   });
 
+  if(model) {
+    updateProgressMeter(progress.querySelector('progress'),model.counts);
+    progress.querySelectorAll('dd').forEach((element,index)=>{
+      const value=model.pairs[index][1];
+      if(element.textContent!==value)element.textContent=value;
+    });
+  }
   const live = task.live, control = live?.control;
   const lines = live?.terminal ?? [];
-  swap(container.querySelector('#run-terminal'), stableKey([attempt.provider, lines.length, control, owns, state.detached, live?.stopping, stale, locked]), () => {
-    if (attempt.provider !== 'opencode') return [];
+  swap(container.querySelector('#run-terminal'), stableKey([attempt.provider, control, owns, state.detached, live?.stopping, stale, locked]), () => {
+    if (!managed) return [];
     const otherOwner = control?.owner === 'Operator' && !owns;
     const ownerChip = stale ? chip('Read-only · connection unverified', 'warn') : owns ? chip('You have control', 'active') : otherOwner ? chip('Another view has control', 'warn') : chip('Read-only', 'neutral', '○');
     const changed = what => () => actions.setNotice('warn', 'Terminal ' + what + ' changed while the confirmation was open. Nothing was sent. Review the current owner before deciding again.');
@@ -247,7 +290,8 @@ function renderRunning(container, ctx, {locked, owns, model, progressConnection}
         holds: () => terminalTargetHolds(target, ctx.state.task, null), onInvalid: changed('ownership'),
         onConfirm: () => actions.terminal('take', true, target),
         lines: ['Another view controls attempt ' + task.attempts.length + ' (ownership generation ' + target.generation + '). Taking over ends that control immediately.',
-          'The run itself is not affected. If ownership changes before you confirm, this closes without sending anything.']});
+          scoped?'The fixture remains paused while you control the terminal.':
+            'The run itself is not affected. If ownership changes before you confirm, this closes without sending anything.']});
     };
     const stop = event => {
       const target = terminalTarget(task, state.lease);
@@ -255,28 +299,56 @@ function renderRunning(container, ctx, {locked, owns, model, progressConnection}
         holds: () => ctx.ownsControl() && terminalTargetHolds(target, ctx.state.task, ctx.state.lease), onInvalid: changed('control'),
         onConfirm: () => actions.terminal('stop', true, target),
         lines: ['Attempt ' + task.attempts.length + ' (' + attempt.routeLabel + ', generation ' + target.generation + ') will be asked to stop. Work in progress is discarded.',
-          'Stop asks the local OpenCode process to exit. If the request already reached the model server, the workspace cannot confirm that server stopped, so the outcome is recorded as unknown and a retry is held.',
-          'To leave the run going, use Detach instead.']});
+          scoped?'Stop asks the isolated terminal to close its PTY.':
+            'Stop asks the local OpenCode process to exit. If the request already reached the model server, the workspace cannot confirm that server stopped, so the outcome is recorded as unknown and a retry is held.',
+          scoped?'Detach keeps the fixture paused.':'To leave the run going, use Detach instead.']});
     };
+    const resume = event => {
+      const target=terminalTarget(task);
+      confirmDialog({title:'Resume the remaining fixture checks?',opener:event.currentTarget,confirmLabel:'Resume checks',
+        holds:()=>terminalTargetHolds(target,ctx.state.task)&&ctx.state.task.live.control.paused===true,
+        onInvalid:changed('ownership'),onConfirm:()=>actions.terminal('resume',true,target),
+        lines:['The fixture continues its remaining checks in the isolated worker.']});
+    };
+    const canType=scoped&&control?.paused===true&&owns&&!state.detached&&!live?.stopping;
+    const input=canType?h('input',{id:'scoped-input',type:'text',maxlength:96,required:true,
+      autocomplete:'off',spellcheck:'false',disabled:locked,dataset:{fid:'scoped-input'}}):null;
     return panel([h('div', {class: 'row'}, h('h2', null, 'Terminal'), simulated()), ownerChip],
       h('p', {class: 'faint'}, 'Observing attempt ' + task.attempts.length + ' · ' + shortHash(control?.attemptId) + ' · ownership generation ' + (control?.generation ?? 'unknown')),
       state.detached
-        ? notice('info', h('p', null, 'View detached. The run is still active. Reattach to observe it again. Reattaching opens read-only.'))
-        : h('pre', {class: 'terminal-log', tabindex: '0', role: 'log', 'aria-label': 'Terminal output, read-only', dataset: {keepScroll: 'terminal'}},
-          lines.map(line => formatClock(line.at) + '  ' + line.message).join('\n') || 'Waiting for output.'),
+        ? notice('info', h('p', null, 'View detached. Reattach to observe the current run read-only.'))
+        : h('pre', {id:'terminal-stream',class: 'terminal-log', tabindex: '0', role: 'log', 'aria-label': 'Terminal output, read-only',
+          'aria-live':'off',dataset: {fid:'terminal-stream',keepScroll: 'terminal'}}),
       live?.stopping ? notice('warn', h('p', null, 'Stop requested. Waiting for the local process to exit. Nothing else can be sent.')) : null,
+      scoped&&control?.paused ? h('p',null,control.owner==='None'?'Checks are paused. Choose Resume checks when ready.':'Checks are paused. Release control before resuming them.') : null,
+      input?h('form',{class:'stack',onsubmit:event=>{
+        event.preventDefault();
+        actions.terminal('input',false,terminalTarget(task,state.lease),input.value);
+      }},
+        h('label',{for:'scoped-input'},'Fixture command'),
+        h('p',{class:'muted'},'Enter help, status or check.'),
+        h('div',{class:'row'},input,h('button',{type:'submit',class:'btn',disabled:locked},'Send command'))):null,
       h('div', {class: 'row'},
         state.detached ? button('Reattach', {fid: 'term-reattach', onClick: actions.reattach}) : [
           !owns && !live?.stopping ? button(otherOwner ? 'Take over' : 'Take control', {fid: 'term-take', disabled: locked, onClick: otherOwner ? takeover : () => actions.terminal('take')}) : null,
           owns ? button('Check status', {fid: 'term-status', disabled: locked, onClick: () => actions.terminal('status')}) : null,
           owns ? button('Release', {fid: 'term-release', disabled: locked, onClick: () => actions.terminal('release')}) : null,
           owns ? button('Stop', {kind: 'danger', fid: 'term-stop', disabled: locked, onClick: stop}) : null,
+          scoped&&control?.paused&&control.owner==='None'
+            ? button('Resume checks',{fid:'term-resume',disabled:locked,onClick:resume}):null,
           button('Detach', {kind: 'quiet', fid: 'term-detach', disabled: state.busy, onClick: () => actions.terminal('detach')})]),
       disclosure('About terminal control', 'term-about',
         h('p', {class: 'faint'}, owns ? 'Control expires after 15 seconds without a heartbeat from this view.'
-          : 'Taking control lets this view check status and stop the run. It is not a shell and cannot type into the process. Detach leaves the run going.'),
-        h('p', {class: 'planned-line'}, planned(), 'An interactive shell. It requires OS-level confinement first and is not available.')));
+          : scoped ? 'Taking control pauses the checks and lets this view send fixture commands or stop the run.'
+          : 'Taking control lets this view check status and stop the run. Detach leaves the run going.'),
+        scoped?null:h('p', {class: 'planned-line'}, planned(), 'Interactive input requires a qualified relay.')));
   });
+  const log=container.querySelector('#terminal-stream'),output=logText(lines)||'Waiting for output.';
+  if(log&&log.textContent!==output) {
+    const atEnd=log.scrollHeight-log.clientHeight-log.scrollTop<8,position=log.scrollTop;
+    log.textContent=output;
+    log.scrollTop=atEnd?log.scrollHeight:position;
+  }
 }
 
 // ---- Review ----------------------------------------------------------------------------------

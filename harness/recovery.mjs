@@ -26,7 +26,7 @@ export function recordInterruption(task, at) {
     return true;
   }
   const notDispatched=attempt.execution?.phase==='claimed';
-  const localFixture=attempt.provider==='fixture';
+  const localFixture=attempt.provider==='fixture'&&attempt.terminalMode!=='scoped';
   const safe=notDispatched || localFixture;
   attempt.recovery={state:safe?'retry-safe':'unresolved',at,
     evidence:notDispatched?'dispatch-not-started':localFixture?'in-process-fixture-stopped':'no-terminal-evidence',
@@ -41,7 +41,7 @@ export function recordInterruption(task, at) {
 }
 
 export function recordOutcomeUncertainty(attempt,at) {
-  if (attempt.execution?.phase!=='dispatching' || attempt.provider==='fixture') return;
+  if (attempt.execution?.phase!=='dispatching' || (attempt.provider==='fixture'&&attempt.terminalMode!=='scoped')) return;
   attempt.recovery={state:'unresolved',at,evidence:'no-terminal-evidence',
     message:'The provider did not confirm that the earlier request settled. A retry is held until its outcome is reconciled.'};
 }

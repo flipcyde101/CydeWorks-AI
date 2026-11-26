@@ -1,6 +1,6 @@
 import {retryHold} from './recovery.mjs';
+import {STALL_THRESHOLD_MS} from './web/progress.js';
 
-const STALL_THRESHOLD_MS = 60_000;
 const MAX_DATE_MS = 8_640_000_000_000_000;
 const CONTROL_CHARS_RE = /[\u0000-\u001F\u007F-\u009F]/;
 

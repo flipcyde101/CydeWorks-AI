@@ -11,6 +11,13 @@ export function progressUiState(task, now, connection) {
     announcement = progress?.failed
       ? 'Attempt failed. Stop is still pending confirmation.'
       : 'Stop requested. Waiting for confirmation.';
+  } else if (view && task.live?.control?.inputMode==='scoped' && task.live.control.paused===true) {
+    const explanation=task.live.control.owner==='None'?'Choose Resume checks and confirm.'
+      :'Release terminal control, then confirm Resume checks.';
+    const unavailable=new Set(['Rate','Current step ETA','Overall ETA','Projected local completion']);
+    return {view:{...view,status:'Paused for terminal control',phase:'waiting',stalled:false,explanation,
+      pairs:view.pairs.map(([label,value])=>[label,unavailable.has(label)?'Unavailable while checks are paused.':value])},
+      announcement:'Checks paused. '+explanation};
   } else if (connection === 'connected' && task?.status === 'running' && !progress) {
     announcement = 'Progress is unavailable.';
   }

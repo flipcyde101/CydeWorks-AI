@@ -177,6 +177,7 @@ tr:last-child td { border-bottom: 0; }
 
 /* Terminal */
 .terminal-log { min-height: 150px; max-height: 300px; background: #0a0d10; }
+.run-progress-meter { width: 100%; accent-color: var(--accent); }
 .planned-line { font-size: var(--text-xs); color: var(--text-3); display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
 
 /* Review */
@@ -250,6 +251,8 @@ dialog::backdrop { background: rgba(4, 6, 8, .66); }
 @media (forced-colors: active) {
   .chip, .btn, .panel, .route, .notice { border: 1px solid CanvasText; }
   .nav a[aria-current="page"], .task-row[aria-current="true"] { outline: 2px solid Highlight; }
+  .run-progress-meter, .terminal-log { border: 1px solid CanvasText; }
+  .terminal-log:focus-visible, .panel :is(button, input):focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
 }
 
 /* Review and approve: the decision sits under what will be sent and where it goes. */

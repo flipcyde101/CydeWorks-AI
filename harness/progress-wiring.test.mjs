@@ -4,12 +4,40 @@ import {readFile} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import {loadBrowserAssets} from './browser-assets.mjs';
 import {renderTask} from './web-experience/views/task.js';
+import {qualifiedProgress} from './web-experience/views/qualified.js';
 import {describeProgress, progressAnnouncement} from './web/progress.js';
 import {progressUiState, progressAfterRead} from './web/progress-ui.js';
 import {progressUiState as experienceProgressUiState} from './web-experience/vendor/harness-web/progress-ui.js';
 import {announce} from './web-experience/ui/primitives.js';
 
 const root = fileURLToPath(new URL('.', import.meta.url));
+
+test('fixed-work progress reports known stages and holds estimates through stale or lost replies', () => {
+  const run={phase:'inference',startedAt:1000,phaseChangedAt:2000,observedAt:4000};
+  const fresh=qualifiedProgress(run,5000,'connected');
+  assert.equal(fresh.count,1);
+  assert.equal(fresh.status,'Waiting for local Qwen');
+  assert.notEqual(fresh.rows.heartbeat,'Unavailable');
+  assert.match(fresh.rows.overallEta,/Unavailable/);
+  assert.equal(qualifiedProgress(run,5999,'connected').announcement,fresh.announcement);
+  const late=qualifiedProgress(run,12000,'connected');
+  assert.equal(late.status,'Host status delayed');
+  assert.equal(late.count,null);
+  assert.equal(late.rows.elapsed,'Unavailable');
+  assert.equal(qualifiedProgress({...run,observedAt:null},5000,'connected').count,null);
+  assert.equal(qualifiedProgress({...run,observedAt:5001},5000,'connected').count,null);
+  const disconnected=qualifiedProgress(run,6000,'checking');
+  assert.equal(disconnected.status,'Connection interrupted');
+  assert.equal(disconnected.count,null);
+  const lost=qualifiedProgress({...run,phase:'held'},6000,'connected');
+  assert.equal(lost.rows.elapsed,'Unavailable');
+  assert.match(lost.announcement,/Recovery required/);
+  const stopped=qualifiedProgress({...run,phase:'stopped',terminal:{finishedAt:6000}},7000,'connected');
+  assert.match(stopped.announcement,/model outcome is unknown/);
+  const completed=qualifiedProgress({...run,phase:'completed',terminal:{finishedAt:6000}},7000,'connected');
+  assert.equal(completed.count,3);
+  assert.match(completed.rows.completion,/Completed at/);
+});
 
 test('both browser modes serve the same pinned progress modules', async () => {
   const legacy = await loadBrowserAssets(root, 'legacy');
@@ -85,12 +113,12 @@ class TestNode {
   querySelector(selector) {
     if (selector.startsWith('#')) return this.descendants().find(node => node.id === selector.slice(1)) ?? null;
     const fid = /^\[data-fid="([^"]+)"\]$/.exec(selector)?.[1];
-    return fid ? this.descendants().find(node => node.dataset.fid === fid) ?? null : null;
+    return fid ? this.descendants().find(node => node.dataset.fid === fid) ?? null : this.querySelectorAll(selector)[0] ?? null;
   }
   querySelectorAll(selector) {
     if (selector === 'details[data-fid]') return this.descendants().filter(node => node.tagName === 'details' && node.dataset.fid);
     if (selector === '[data-keep-scroll]') return this.descendants().filter(node => node.dataset.keepScroll);
-    return [];
+    return this.descendants().filter(node => node.tagName === selector);
   }
   focus() { globalThis.document.activeElement = this; }
 }
@@ -130,6 +158,7 @@ test('experience progress shows measured values, preserves focus, and hides stal
   assert.match(panel.textContent, /Latest activity/);
   assert.match(panel.textContent, /Heartbeat/);
   assert.doesNotMatch(panel.textContent, /\d+%/);
+  assert.equal(panel.querySelector('progress').hidden,true);
   assert.equal(container.querySelector('#task-progress-announcement'), null);
   assert.equal(liveRegion.getAttribute('role'), 'status');
   assert.equal(liveRegion.getAttribute('aria-live'), 'polite');
@@ -152,6 +181,11 @@ test('experience progress shows measured values, preserves focus, and hides stal
   assert.match(panel.textContent, /2 of 5 steps \(2\/5, 40%\)/);
   assert.match(panel.textContent, /3 of 5 steps remaining/);
   assert.match(panel.textContent, /Overall ETA6\.0 s/);
+  const meter=panel.querySelector('progress');
+  assert.equal(meter.hidden,false);
+  assert.equal(meter.getAttribute('aria-valuetext'),'2 of 5 steps complete');
+  renderTask(container,ctx);
+  assert.equal(panel.querySelector('progress'),meter);
   assert.equal(globalThis.document.activeElement.dataset.fid, 'cancel-request');
   assert.notEqual(globalThis.document.activeElement, stop);
 
