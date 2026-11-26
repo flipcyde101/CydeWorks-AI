@@ -98,6 +98,8 @@ test('run context resolves only the exact reviewed project, task, scope and appr
   assert.equal(lib.resolveRunContext(bound).promptText, reviewed.promptText);
   clock.advance(10);
   assert.throws(() => lib.resolveRunContext(bound), /no longer eligible/i);
+  clock.advance(-1);
+  assert.throws(() => lib.resolveRunContext(bound), /no longer eligible/i);
 
   lib.approveEntry(approval);
   const selected = lib.previewRunContext(request);

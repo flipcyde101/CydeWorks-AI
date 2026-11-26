@@ -605,6 +605,7 @@ export class ProjectContextLibrary {
   #projectTemplateCounts;
   #approvalSequence;
   #runContextGeneration;
+  #observedTime = 0;
   #busy;
 
   constructor({ clock = () => Date.now() } = {}) {
@@ -713,7 +714,9 @@ export class ProjectContextLibrary {
     if (!Number.isSafeInteger(now) || now < 0) {
       fail('Clock must return a nonnegative safe integer timestamp.');
     }
-    return now;
+    // A backward clock correction cannot revive an observed expiry.
+    this.#observedTime = Math.max(this.#observedTime, now);
+    return this.#observedTime;
   }
 
   #registerEntry(input) {
