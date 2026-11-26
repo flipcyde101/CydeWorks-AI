@@ -125,8 +125,14 @@ test('account reservations and late charges stay on the approved account without
     reserve('r1','route-a');
     assert.throws(()=>ledger.claimDispatch('r1',{accountRef:'route-b'}),/dispatch account conflict/i);
     assert.throws(()=>ledger.claimDispatch('r1'),/dispatch account conflict/i);
+    assert.throws(()=>ledger.markCancellation('r1',{accountRef:'route-b'}),/cancellation account conflict/i);
+    assert.throws(()=>ledger.markCancellation('r1'),/cancellation account conflict/i);
+    const release={eventId:'release1',reservationId:'r1',reason:'cancelled-before-dispatch'};
+    assert.throws(()=>ledger.releaseUndispatched(release),/release account conflict/i);
+    assert.throws(()=>ledger.releaseUndispatched({...release,accountRef:'route-b'}),/release account conflict/i);
     assert.equal(ledger.claimDispatch('r1',{accountRef:'route-a'}).claimed,true);
-    ledger.markCancellation('r1');
+    ledger.markCancellation('r1',{accountRef:'route-a'});
+    assert.throws(()=>ledger.releaseUndispatched({...release,accountRef:'route-a'}),/only allowed before dispatch/i);
     const charge={eventId:'e1',reservationId:'r1',currency:'USD',chargeMicros:20,
       accountRef:'route-a',chargeRef:'provider-charge-1'};
     assert.throws(()=>ledger.settle({...charge,accountRef:'route-b'}),/charge account conflict/i);
@@ -146,6 +152,11 @@ test('account reservations and late charges stay on the approved account without
     reopened.claimDispatch('r3',{accountRef:'route-b'});
     assert.equal(reopened.settle({...charge,eventId:'e3',reservationId:'r3',accountRef:'route-b'}).duplicate,false);
     assert.equal(reopened.getBudget('route-b').spentMicros,20);
+    reserve('r4','route-b');
+    assert.equal(reopened.releaseUndispatched({
+      ...release,reservationId:'r4',accountRef:'route-b',
+    }).duplicate,false);
+    assert.equal(reopened.getBudget('route-b').reservedMicros,0);
     assert.throws(()=>reopened.createBudget({id:'route-a',currency:'USD',capMicros:100,accountRef:'route-b'}),
       /budget version conflict/i);
   } finally {db.close();}
