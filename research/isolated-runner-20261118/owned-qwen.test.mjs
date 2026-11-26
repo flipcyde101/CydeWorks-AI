@@ -10,7 +10,7 @@ import {Agent,createServer,request} from 'node:http';
 import {claimRun, reconcileClaim} from './runner-lifecycle.mjs';
 import {approvedTwoFileScope,modelName,requestLocalProposal} from './owned-qwen.mjs';
 import {ownedModelRoute} from './owned-model-connection.mjs';
-import {readFixtureCheckpoint,reserveOwnedFixture} from './owned-fixture-claim.mjs';
+import {inspectOwnedFixture,readFixtureCheckpoint,reserveOwnedFixture} from './owned-fixture-claim.mjs';
 import {buildScope,FIXED_CASES} from './verified-patch.mjs';
 import {openClaimRegistry} from './durable-request-claims.mjs';
 import {assertExpectedExistingSession} from './expected-session.mjs';
@@ -356,7 +356,16 @@ test('a preview claim with a process-bound scope stays held when the model servi
   const journal=claimRun(journalPath,scope);
   const issued=registry.recordDispatchIntent({requestId,scope,ownerToken:original.ownerToken});
   journal.beginDispatch(issued.nonce);journal.close();registry.close();
-  const recovered=reserveOwnedFixture({registryPath,journalPath,requestId,snapshot,baseRevision,route:{identity:fakeModel(23456)}});
+  const input={registryPath,journalPath,requestId,snapshot,baseRevision,route:{identity:fakeModel(23456)}};
+  const journalBefore=readFileSync(journalPath,'utf8');
+  const inspected=inspectOwnedFixture(input);
+  assert.equal(inspected.outcome,'held');
+  assert.equal(inspected.dispatchAuthorized,false);
+  assert.equal(inspected.claim.nonce,issued.nonce);
+  assert.equal(readFileSync(journalPath,'utf8'),journalBefore);
+  assert.throws(()=>inspectOwnedFixture({...input,route:{identity:{...input.route.identity,modelSha256:secondaryModelSha}}}),
+    error=>error.code==='SCOPE_MISMATCH');
+  const recovered=reserveOwnedFixture(input);
   assert.equal(recovered.existing,true);
   assert.equal(recovered.dispatchAuthorized,false);
   assert.equal(recovered.outcome,'held');

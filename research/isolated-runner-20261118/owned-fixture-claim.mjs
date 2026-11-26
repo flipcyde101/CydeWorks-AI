@@ -77,12 +77,24 @@ function fixtureScope({requestId,snapshot,route,baseRevision}) {
     promptDigest:snapshot.promptDigest,route:identity,verification};
 }
 
+function withCompatibleScope(scope,journalPath,readOrReserve) {
+  try { return readOrReserve(scope); }
+  catch(error) {
+    // Older preview claims included the model process's transient PID and port.
+    if(error.code!=='SCOPE_MISMATCH')throw error;
+    const old=reconcileClaim(journalPath).rows?.[0]?.scope;
+    if(!old?.route?.pid || digest({...old,route:stableRoute(old.route)})!==digest(scope))throw error;
+    return readOrReserve(old);
+  }
+}
+
 // Viewing a task must never reserve, launch or resume an attempt.
 export function inspectOwnedFixture(input) {
   const scope=fixtureScope(input);
   const registry=openClaimRegistry(input.registryPath);
   try {
-    const prior=registry.inspect({requestId:input.requestId,scope});
+    const prior=withCompatibleScope(scope,input.journalPath,matched=>
+      registry.inspect({requestId:input.requestId,scope:matched}));
     return prior.found ? replayResult(input.journalPath,prior,scope.verification,input.layout) : null;
   } finally {registry.close();}
 }
@@ -95,15 +107,7 @@ export function reserveOwnedFixture({registryPath,journalPath,requestId,snapshot
   const base={requestId,scope};
   let journal;
   try {
-    let reservation;
-    try {reservation=registry.reserve(base);}
-    catch(error) {
-      // A preview claim from the earlier format included the model's transient PID and port.
-      if (error.code!=='SCOPE_MISMATCH') throw error;
-      const old=reconcileClaim(journalPath).rows?.[0]?.scope;
-      if (!old?.route?.pid || digest({...old,route:stableRoute(old.route)})!==digest(scope)) throw error;
-      reservation=registry.reserve({requestId,scope:old});
-    }
+    const reservation=withCompatibleScope(scope,journalPath,matched=>registry.reserve({requestId,scope:matched}));
     if(reservation.outcome==='existing') {
       registry.close();
       return replayResult(journalPath,reservation,verification,layout);
