@@ -64,6 +64,14 @@ function readPointCitations(point,permitted,message) {
   return [...new Set(point.refs)];
 }
 
+function factLine(sentence,citations,punctuation='.') {
+  const label=sentence.normalize('NFKC').replace(/\p{Cf}/gu,'');
+  if(/^[\s>*_#+-]*recommendation\s*[*_]*:/i.test(label)) {
+    throw Error('The Recommendation label is reserved for approved advice.');
+  }
+  return '- '+sentence+' '+citations+punctuation;
+}
+
 export function renderStructuredBrief(text,sourceIds,sourceText,recommendationRequested=false) {
   if(typeof recommendationRequested!=='boolean')throw Error('Invalid recommendation choice.');
   if(typeof text!=='string'||text.length>12_000)throw Error('Invalid structured brief.');
@@ -79,7 +87,7 @@ export function renderStructuredBrief(text,sourceIds,sourceText,recommendationRe
     const refs=readPointCitations(point,permitted,'Invalid cited point.');
     const citations=refs.map(ref=>'['+ref+']').join('');
     const sentence=/[\r\n]/.test(point.text)?null:citedSentence(point.text);
-    if(sentence!==null)return ['- '+sentence+' '+citations+'.'];
+    if(sentence!==null)return [factLine(sentence,citations)];
     if(sourceText===undefined||refs.length!==1)throw Error('A cited point requires one sentence.');
 
     // Only a complete note can supply evidence for an entire grouped point.
@@ -92,7 +100,7 @@ export function renderStructuredBrief(text,sourceIds,sourceText,recommendationRe
     return segments.map(segment=>{
       const sourceSentence=citedSentence(segment);
       if(sourceSentence===null)throw Error('A source sentence cannot be rendered safely.');
-      return '- '+sourceSentence+' '+citations+(segment.match(/[.!?]$/)?.[0]??'.');
+      return factLine(sourceSentence,citations,segment.match(/[.!?]$/)?.[0]??'.');
     });
   });
   if(recommendationRequested) {

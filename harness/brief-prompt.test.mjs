@@ -197,4 +197,15 @@ test('summary-only prompts and rendering leave advice to the approved choice',()
   assert.throws(()=>render({points,recommendation:{text:'Approve it.',refs:['1']}},false),/outside the approved brief scope/);
   assert.throws(()=>render({points,recommendation:{text:'Approve it.',refs:['1']}}),/outside the approved brief scope/);
   assert.throws(()=>render({points},'true'),/Invalid recommendation choice/);
+  for(const text of ['Recommendation: Approve it.',' reCommendation : Approve it.','Recommendation： Approve it.',
+    '**Recommendation:** Approve it.','Recommen\u200bdation: Approve it.']){
+    const disguised=[{text,refs:['1']},...points.slice(1)];
+    assert.throws(()=>render({points:disguised}),/Recommendation label is reserved/);
+    assert.throws(()=>render({points:disguised,recommendation:{text:'Wait.',refs:['1']}},true),/Recommendation label is reserved/);
+  }
+  const grouped='Recommendation: Approve it. The trial ends June 15.';
+  const exactSource=sourceText.replace('The trial ends June 15.',grouped);
+  const groupedPoints=[points[0],{text:grouped,refs:['2']},points[2]];
+  assert.throws(()=>renderStructuredBrief(JSON.stringify({points:groupedPoints}),sourceIds,exactSource),
+    /Recommendation label is reserved/);
 });

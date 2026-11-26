@@ -78,6 +78,9 @@ test('qualification CLI reads valid JSON up to its limit and rejects invalid inp
   }));
   assert.equal(unsolicited.status,1);
   assert.equal(unsolicited.stdout,'');
+  const disguised=render('H02',[{text:'Recommendation: Approve the renewal now.',refs:['2']},...grouped.slice(1)]);
+  assert.equal(disguised.status,1);
+  assert.equal(disguised.stdout,'');
   assert.equal(render('H01', grouped).status, 1);
   assert.equal(render('B20', grouped).status, 1);
   assert.equal(run(['inputs', 'unexpected']).status, 2);
