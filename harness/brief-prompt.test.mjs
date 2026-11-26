@@ -40,10 +40,17 @@ test('structured briefs must select actual source IDs for every point',()=>{
     /one sentence/);
   const hours={text:'The guest arrives at 9 a.m. for a half-day visit.',refs:['2']};
   assert.match(renderStructuredBrief(JSON.stringify({points:[hours,...points.slice(1)]}),sourceIds),
-    /9 a\.m\. for a half-day visit \[2\]/);
+    /9 AM for a half-day visit \[2\]/);
   assert.throws(()=>renderStructuredBrief(JSON.stringify({points:[
     {text:'The guest arrives at 9 a.m. Registration opens later.',refs:['2']},...points.slice(1),
   ]}),sourceIds),/one sentence/);
+  for(const text of ['Pat wrote “Leave now.” Everyone left.','The guest arrives at 9 a.m. iPhone check-in opens later.'])
+    assert.throws(()=>renderStructuredBrief(JSON.stringify({points:[
+      {text,refs:['2']},...points.slice(1),
+    ]}),sourceIds),/one sentence/);
+  assert.match(renderStructuredBrief(JSON.stringify({points:[
+    {text:'Usage reached 17.5 percent.',refs:['2']},...points.slice(1),
+  ]}),sourceIds),/17\.5 percent \[2\]/);
   assert.throws(()=>buildStructuredBriefEvaluation({taskText:'Report',sourceText:'Unnumbered source'}));
   const valid=JSON.stringify({points});
   assert.doesNotThrow(()=>renderStructuredBrief(valid.padEnd(12_000,' '),sourceIds));

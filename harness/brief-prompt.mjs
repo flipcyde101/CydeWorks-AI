@@ -44,9 +44,14 @@ export function renderStructuredBrief(text,sourceIds) {
        !point.text.trim()||point.text.length>600||/[\r\n]|\[\d+\]/.test(point.text)||
        !Array.isArray(point.refs)||!point.refs.length||point.refs.length>3||
        !point.refs.every(ref=>permitted.has(ref)))throw Error('Invalid cited point.');
-    const sentence=point.text.trim().replace(/[.!?]$/,'');
-    const withoutAbbreviations=sentence.replace(/\b(?:[ap]\.m|e\.g|i\.e)\.(?=\s+[a-z])/g,'time');
-    if(!sentence.trim()||/[.!?]\s/.test(withoutAbbreviations))throw Error('A cited point requires one sentence.');
+    const normalized=point.text.trim().replace(
+      /(\b\d{1,2}(?::\d{2})?\s+)([ap])\.m\.(?=\s+(?:at|for|on|to|until|before|after|with|and)\b|$)/g,
+      (_,time,period)=>time+period.toUpperCase()+'M',
+    );
+    const sentence=normalized.replace(/[.!?]$/,'');
+    // The scorer splits sentences at punctuation. Allow decimals and normalize clock notation.
+    if(!sentence.trim()||/[!?]|(?<!\d)\.|\.(?!\d)/.test(sentence))
+      throw Error('A cited point requires one sentence.');
     const refs=[...new Set(point.refs)].map(ref=>'['+ref+']').join('');
     return '- '+sentence+' '+refs+'.';
   }).join('\n');
