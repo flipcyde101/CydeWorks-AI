@@ -21,7 +21,10 @@ test('structured briefs must select actual source IDs for every point',()=>{
     taskText:'Report status',sourceText:'[2] Meeting on Friday.\n[5] Approval is pending.',
   });
   assert.deepEqual(sourceIds,['2','5']);
-  assert.deepEqual(responseFormat.schema.properties.points.items.properties.refs.items.enum,sourceIds);
+  const pointSchema=responseFormat.schema.properties.points.items;
+  assert.deepEqual(pointSchema.properties.refs.items.enum,sourceIds);
+  assert.equal(responseFormat.schema.additionalProperties,false);
+  assert.equal(pointSchema.additionalProperties,false);
   const points=[
     {text:'Meeting on Friday.',refs:['2']},
     {text:'Approval is pending',refs:['5']},
@@ -33,5 +36,14 @@ test('structured briefs must select actual source IDs for every point',()=>{
     assert.throws(()=>renderStructuredBrief(JSON.stringify({points:[{text:'A claim',refs},...points.slice(1)]}),sourceIds));
   assert.throws(()=>renderStructuredBrief(JSON.stringify({points:points.slice(0,2)}),sourceIds));
   assert.throws(()=>renderStructuredBrief(JSON.stringify({points:[{text:'A guess [4]',refs:['2']},...points.slice(1)]}),sourceIds));
+  assert.throws(()=>renderStructuredBrief(JSON.stringify({points:[{text:'One fact. Another fact.',refs:['2']},...points.slice(1)]}),sourceIds),
+    /one sentence/);
   assert.throws(()=>buildStructuredBriefEvaluation({taskText:'Report',sourceText:'Unnumbered source'}));
+  const valid=JSON.stringify({points});
+  assert.doesNotThrow(()=>renderStructuredBrief(valid.padEnd(12_000,' '),sourceIds));
+  assert.throws(()=>renderStructuredBrief(valid.padEnd(12_001,' '),sourceIds));
+  assert.throws(()=>renderStructuredBrief(Buffer.from(valid),sourceIds));
+  assert.throws(()=>renderStructuredBrief(JSON.stringify({points,other:true}),sourceIds));
+  assert.throws(()=>renderStructuredBrief(JSON.stringify({points:[{...points[0],other:true},...points.slice(1)]}),sourceIds));
+  assert.doesNotThrow(()=>renderStructuredBrief(JSON.stringify({points:[...points,...points.slice(0,2)]}),sourceIds));
 });

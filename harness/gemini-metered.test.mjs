@@ -71,6 +71,19 @@ test('the selected SDK connection and billed account must match',t=>{
     /approved Gemini billing account/);
 });
 
+test('a missing SDK method, host revocation signal, clock or budget list rejects configuration',t=>{
+  const accountRef='account-a';
+  const signal=new AbortController().signal;
+  const models={generateContentStream(){}};
+  for(const connection of [{models:{},accountRef,signal},{models,accountRef},{models,accountRef,signal:{}}])
+    assert.throws(()=>setup(t,()=>{}, {},{connection}),/approved Gemini billing account/);
+  assert.throws(()=>setup(t,()=>{}, {},{now:5}),/approved Gemini billing account/);
+  assert.throws(()=>setup(t,()=>{}, {budgets:'account-a'}),/approved Gemini billing account/);
+  assert.throws(()=>setup(t,()=>{}, {accountRef:'bad ref'},{
+    connection:{models,accountRef:'bad ref',signal},
+  }),/approved Gemini billing account/);
+});
+
 test('claiming the budget cannot extend the deadline or override owner revocation',async t=>{
   for(const reason of ['timeout','connection-revoked']) {
     let calls=0;
