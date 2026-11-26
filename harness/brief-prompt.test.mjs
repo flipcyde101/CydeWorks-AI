@@ -122,6 +122,12 @@ test('a grouped point is split only when it quotes its complete cited note in or
   assert.equal(render(group),
     '- The vendor requires 35 plates [1].\n- Registrations close Friday [2].\n'+
     '- No deposit has been paid [3].\n- Pat will call after final RSVPs [3].');
+  assert.equal(render('No deposit has been paid.\r\nPat will call after final RSVPs.'),render(group));
+  assert.throws(()=>render('The vendor requires\n35 plates.',['1']),/no separable source sentences/);
+  const atLimit=source.padEnd(20_000,' ');
+  assert.equal(render(group,['3'],atLimit),render(group));
+  for(const invalid of [null,atLimit+' '])
+    assert.throws(()=>render(group,['3'],invalid),{message:'Invalid numbered source notes.'});
   for(const [text,refs,notes] of [
     ['The deposit has been paid. Pat will call after final RSVPs.',['3'],source],
     ['Pat will call after final RSVPs. No deposit has been paid.',['3'],source],

@@ -58,12 +58,12 @@ export function renderStructuredBrief(text,sourceIds,sourceText) {
   let notes;
   return data.points.flatMap(point=>{
     if(!point||Object.keys(point).length!==2||typeof point.text!=='string'||
-       !point.text.trim()||point.text.length>600||/[\r\n]|\[\d+\]/.test(point.text)||
+       !point.text.trim()||point.text.length>600||/\[\d+\]/.test(point.text)||
        !Array.isArray(point.refs)||!point.refs.length||point.refs.length>3||
        !point.refs.every(ref=>permitted.has(ref)))throw Error('Invalid cited point.');
     const refs=[...new Set(point.refs)];
     const citations=refs.map(ref=>'['+ref+']').join('');
-    const sentence=citedSentence(point.text);
+    const sentence=/[\r\n]/.test(point.text)?null:citedSentence(point.text);
     if(sentence!==null)return ['- '+sentence+' '+citations+'.'];
     if(sourceText===undefined||refs.length!==1)throw Error('A cited point requires one sentence.');
 
