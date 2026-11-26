@@ -106,6 +106,9 @@ test('structured briefs must select actual source IDs for every point',()=>{
   assert.throws(()=>renderStructuredBrief(Buffer.from(valid),sourceIds));
   assert.throws(()=>renderStructuredBrief(JSON.stringify({points,other:true}),sourceIds));
   assert.throws(()=>renderStructuredBrief(JSON.stringify({points:[{...points[0],other:true},...points.slice(1)]}),sourceIds));
+  for(const point of [null,{text:42,refs:['2']},{text:'Meeting on Friday.',refs:['2'],other:true}])
+    assert.throws(()=>renderStructuredBrief(JSON.stringify({points:[point,...points.slice(1)]}),sourceIds),
+      {message:'Invalid cited point.'});
   assert.doesNotThrow(()=>renderStructuredBrief(JSON.stringify({points:[...points,...points.slice(0,2)]}),sourceIds));
 });
 
@@ -170,7 +173,7 @@ test('requested advice gets a separate recommendation with references to its rat
   for(const recommendation of [
     'Confirm',[],{...advice,stray:true},{...advice,refs:[]},{...advice,refs:['4']},
     {...advice,text:'Wait [1].'},{...advice,text:'Wait now. Confirm later.'},
-    {...advice,text:'Wait\nuntil confirmed.'},{...advice,text:' '},
+    {...advice,text:'Wait\nuntil confirmed.'},{...advice,text:' '},{...advice,text:42},
   ]) assert.throws(()=>render({points,recommendation}),/Invalid brief recommendation/);
   assert.throws(()=>render({points,recommendation:advice,extra:true}),/Invalid structured brief/);
 });
