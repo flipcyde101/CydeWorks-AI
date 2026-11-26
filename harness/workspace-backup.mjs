@@ -6,6 +6,9 @@ import {dirname, isAbsolute, join, relative, resolve, sep} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {exportTask} from './export.mjs';
 import {exportReceipt} from './receipt-export.mjs';
+import {receiptAttemptId,receiptRunId} from './receipt-adapter.mjs';
+import {validateReceiptExport} from './receipt-contract.mjs';
+import {projectQualifiedWork} from './qualified-work.mjs';
 
 export const BACKUP_FORMAT='cydeworks-workspace-backup';
 export const BACKUP_SCHEMA_VERSION=4;
@@ -1365,6 +1368,10 @@ export async function verifyWorkspaceBackupBytes(archiveBytes) {
 export async function restoreWorkspaceBackupBytes(archiveBytes) {
   const {dbBound,manifestBound,digest}=snapshotArchiveBytes(archiveBytes);
   const verified=await verifyArchiveComponents(manifestBound,digest,()=>dbBound);
+  return restoreVerifiedWorkspace(verified);
+}
+
+async function restoreVerifiedWorkspace(verified) {
   return runInStage('cydeworks-restore-stage-',{},null,'validated-redacted-rebuild-only',async stageRoot=>{
     const rebuilt=await rebuildVerifiedDatabase(verified,stageRoot,'workspace.sqlite');
     return {
@@ -1373,6 +1380,128 @@ export async function restoreWorkspaceBackupBytes(archiveBytes) {
       restoredDatabase:{bytes:rebuilt.bytes,sha256:rebuilt.sha256},
     };
   });
+}
+
+const CHECKED_RECOVERY_FORMAT='cydeworks-checked-workspace-recovery';
+const CHECKED_PATCH_BYTES=64*1024;
+const CHECKED_RECEIPT_BYTES=32*1024;
+const CHECKED_MANIFEST_BYTES=2048;
+const CHECKED_BASE_REVISION=/^[a-f0-9]{40}$/;
+
+function checkedSelection(value) {
+  const keys=['taskId','version','attemptId','artifactHash'];
+  assertExactKeys(value,keys,[],ARCHIVE_CODES,'checked artifact selection');
+  const selection=Object.fromEntries(keys.map(key=>[key,Object.getOwnPropertyDescriptor(value,key)?.value]));
+  if (!isSafeId(selection.taskId)||!isSafeId(selection.attemptId)||!isCount(selection.version)||
+      !isSha256(selection.artifactHash)) {
+    fail('BACKUP_CORRUPTED','Invalid checked artifact selection.');
+  }
+  return selection;
+}
+
+function captureCheckedPatch(staging,selection) {
+  const stage=staging.status();
+  const proof=stage?.patchReview;
+  if (stage?.phase!=='completed'||stage.decision!=='accepted'||stage.taskId!==selection.taskId||
+      typeof stage.baseRevision!=='string'||!CHECKED_BASE_REVISION.test(stage.baseRevision)||
+      stage.patchSha256!==selection.artifactHash||proof?.reproduction!=='verified'||
+      !isCount(proof.protectedChecks?.total)||proof.protectedChecks.total<1||
+      proof.protectedChecks.passed!==proof.protectedChecks.total||stage.passedCases!==proof.protectedChecks.total) {
+    fail('CHECKED_PATCH_UNAVAILABLE','The selected checked patch is no longer accepted and verified.');
+  }
+  const task=projectQualifiedWork(stage);
+  if (task.version!==selection.version||task.attempts.at(-1)?.id!==selection.attemptId) {
+    fail('CHECKED_PATCH_UNAVAILABLE','The selected task version or attempt changed.');
+  }
+  const content=staging.download({requestId:stage.requestId,patchSha256:selection.artifactHash});
+  if (typeof content!=='string'||!content.length||content.length>CHECKED_PATCH_BYTES||!content.isWellFormed()||
+      Buffer.byteLength(content)>CHECKED_PATCH_BYTES||sha256Hex(content)!==selection.artifactHash) {
+    fail('CHECKED_PATCH_UNAVAILABLE','The accepted patch bytes could not be verified.');
+  }
+  const receipt=exportReceipt(task);
+  if (!receipt.available||!receipt.run.accepted) {
+    fail('CHECKED_PATCH_UNAVAILABLE','The accepted attempt receipt could not be verified.');
+  }
+  const receiptBytes=Buffer.from(JSON.stringify(receipt));
+  if (receiptBytes.length>CHECKED_RECEIPT_BYTES) {
+    fail('CHECKED_PATCH_UNAVAILABLE','The accepted attempt receipt exceeded the backup limit.');
+  }
+  return {baseRevision:stage.baseRevision,patch:Buffer.from(content),receipt:receiptBytes};
+}
+
+function checkedRecoveryManifest(selection,baseRevision,workspaceSha256,patch,receipt) {
+  return Buffer.from(JSON.stringify({
+    format:CHECKED_RECOVERY_FORMAT,version:1,selection,baseRevision,workspaceSha256,
+    patchBytes:patch.length,receiptBytes:receipt.length,receiptSha256:sha256Hex(receipt),
+  })+'\n');
+}
+
+function assertSeparateCheckedTask(summary,taskId) {
+  if (summary.taskIds.includes(taskId)) {
+    fail('BACKUP_CORRUPTED','The selected staging task conflicts with a workspace task.');
+  }
+}
+
+// The caller supplies the local checked staging controller and a selection made
+// from its accepted task. Raw workspace files are never included.
+export async function createCheckedWorkspaceRecovery({sourceDir,staging,selection,now}={}) {
+  const selected=checkedSelection(selection);
+  const before=captureCheckedPatch(staging,selected);
+  const workspace=await createWorkspaceBackup({sourceDir,now,publish:false});
+  const after=captureCheckedPatch(staging,selected);
+  if (before.baseRevision!==after.baseRevision||!before.patch.equals(after.patch)||!before.receipt.equals(after.receipt)) {
+    fail('CHECKED_PATCH_UNAVAILABLE','The accepted patch or receipt changed during backup.');
+  }
+  assertSeparateCheckedTask(workspace.manifest.database.summary,selected.taskId);
+  const {baseRevision,patch,receipt}=after;
+  const manifest=checkedRecoveryManifest(selected,baseRevision,workspace.manifestSha256,patch,receipt);
+  return {
+    manifestSha256:sha256Hex(manifest),
+    archive:{workspace:workspace.archiveBytes,manifest,patch,receipt},
+  };
+}
+
+// The original manifest digest is supplied by the owner. Restore returns
+// passive bytes for review and a rebuilt database, with no Apply authority.
+export async function restoreCheckedWorkspaceRecovery(archive,expectedManifestSha256) {
+  assertExactKeys(archive,['workspace','manifest','patch','receipt'],[],ARCHIVE_CODES,'checked recovery archive');
+  const part=(key,maximum)=>{
+    const bytes=Object.getOwnPropertyDescriptor(archive,key)?.value;
+    if (!Buffer.isBuffer(bytes)||bytes.length<1||bytes.length>maximum) {
+      fail('BACKUP_CORRUPTED','Invalid checked recovery component.');
+    }
+    return Buffer.from(bytes);
+  };
+  const manifest=part('manifest',CHECKED_MANIFEST_BYTES);
+  if (!isSha256(expectedManifestSha256)||sha256Hex(manifest)!==expectedManifestSha256) {
+    fail('BACKUP_CORRUPTED','Checked recovery manifest does not match the original digest.');
+  }
+  const patch=part('patch',CHECKED_PATCH_BYTES),receipt=part('receipt',CHECKED_RECEIPT_BYTES);
+  const {dbBound,manifestBound,digest}=snapshotArchiveBytes(Object.getOwnPropertyDescriptor(archive,'workspace')?.value);
+  let parsed,receiptRecord;
+  try {
+    parsed=JSON.parse(manifest.toString('utf8'));
+    receiptRecord=JSON.parse(receipt.toString('utf8'));
+  } catch {
+    fail('BACKUP_CORRUPTED','Invalid checked recovery metadata.');
+  }
+  const selection=checkedSelection(parsed?.selection);
+  const {baseRevision}=parsed;
+  const canonical=checkedRecoveryManifest(selection,baseRevision,manifestBound.sha256,patch,receipt);
+  if (!manifest.equals(canonical)||selection.artifactHash!==sha256Hex(patch)||
+      typeof baseRevision!=='string'||!CHECKED_BASE_REVISION.test(baseRevision)||
+      !validateReceiptExport(receiptRecord).ok||!receiptRecord.available||!receiptRecord.run.accepted||
+      receiptRecord.run.runId!==receiptRunId(selection.taskId)||receiptRecord.run.attempts.length!==1||
+      receiptRecord.run.attempts[0].attemptId!==receiptAttemptId(selection.taskId,selection.attemptId)||
+      receiptRecord.evidence.task.recordVersion!==selection.version) {
+    fail('BACKUP_CORRUPTED','Checked recovery patch, receipt or workspace binding is invalid.');
+  }
+  const verified=await verifyArchiveComponents(manifestBound,digest,()=>dbBound);
+  assertSeparateCheckedTask(verified.verifiedDb.summary,selection.taskId);
+  return {
+    workspace:await restoreVerifiedWorkspace(verified),
+    artifact:{selection,baseRevision,patch,receipt:receiptRecord},
+  };
 }
 
 async function rebuildVerifiedDatabase(verification,stageRoot,dbFilename,onBytes) {

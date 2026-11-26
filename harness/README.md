@@ -68,6 +68,14 @@ The first candidates are Google Antigravity CLI for eligible Google AI personal 
 - [Antigravity sign-in](https://antigravity.google/docs/install)
 - [Claude Code plan access](https://support.anthropic.com/en/articles/11145838-using-claude-code-with-your-pro-or-max-plan)
 
+## Disposable workspace recovery
+
+`workspace-backup.mjs` can rebuild a disposable SQLite database from validated, redacted task records. It preserves active and archived task and attempt IDs, archive timestamps, event history, and receipt and artifact digests. Free-text task content stays out of the metadata archive.
+
+For a selected, accepted two-file patch, `createCheckedWorkspaceRecovery({sourceDir, staging, selection})` takes an existing local checked staging controller and the task ID, version, attempt ID, and artifact hash from the review. It checks the accepted artifact before and after the SQLite snapshot and returns the archive components and their manifest digest. The patch is private source data. Store the components only in a private location, and retain the original manifest digest separately for verification.
+
+`restoreCheckedWorkspaceRecovery(archive, originalManifestSha256)` returns newly rebuilt SQLite bytes, the exact patch bytes, the original base revision, and the bound receipt. It grants no execution, Apply, or approval authority. The manifest detects inconsistent components, and its trusted original digest detects later replacement. It carries no signature. Run this workflow only against a disposable, exclusively controlled workspace until Windows staging ACLs and live recovery are qualified.
+
 ## License
 
 Project source is available under the [MIT License](LICENSE). External projects and dependencies retain their own licenses.

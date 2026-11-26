@@ -22,6 +22,8 @@ const START_EVENT='attempt.approved_and_started';
 const sha256=value=>createHash('sha256').update(value).digest('hex');
 // Derived identifiers: a version prefix plus 128 bits of a labelled SHA-256.
 const derive=(prefix,...parts)=>prefix+'-'+sha256(JSON.stringify(parts)).slice(0,32);
+export const receiptRunId=taskId=>derive('cwr1','cydeworks.receipt.run.v1',taskId);
+export const receiptAttemptId=(taskId,attemptId)=>derive('cwa1','cydeworks.receipt.attempt.v1',taskId,attemptId);
 function own(holder,key) {
   if(holder===null||typeof holder!=='object')return undefined;
   const descriptor=Object.getOwnPropertyDescriptor(holder,key);
@@ -270,7 +272,7 @@ export function adaptTaskToReceipt(task,{timebase='run-relative',charges}={}) {
     const model=null;
     const charged=charge.byAttempt.get(own(attempt,'id'));
     return {start,end,
-      run:{attemptId:derive('cwa1','cydeworks.receipt.attempt.v1',taskId,own(attempt,'id')),
+      run:{attemptId:receiptAttemptId(taskId,own(attempt,'id')),
         provider:providerLabel(provider,backend),model:model??'withheld',status:STATUS[recorded],
         outcomeKnown:KNOWN_OUTCOMES.includes(outcome),startedAtMs:null,endedAtMs:null,cost:charged?.cost??null},
       evidence:{recordedStatus:recorded,backend:pick(backend,['fixture','ollama','llamacpp'],'unrecorded','other'),
@@ -291,7 +293,7 @@ export function adaptTaskToReceipt(task,{timebase='run-relative',charges}={}) {
 
   const {kind,request,expected,filename,sourceHash}=identity;
   const run={schemaVersion:RECEIPT_SCHEMA_VERSION,
-    runId:derive('cwr1','cydeworks.receipt.run.v1',taskId),
+    runId:receiptRunId(taskId),
     taskKey:derive('cwt1','cydeworks.receipt.task.v1',kind,request,expected,filename),
     inputRevision:derive('cwi1','cydeworks.receipt.input.v1',kind,request,expected,filename,sourceHash),
     accepted:acceptance==='accepted',attemptsComplete,attempts:built.map(item=>item.run)};

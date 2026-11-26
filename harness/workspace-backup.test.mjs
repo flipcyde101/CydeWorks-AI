@@ -6,6 +6,8 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {exportReceipt} from './receipt-export.mjs';
+import {projectCheckedPatchReview, projectQualifiedWork, qualifiedTaskId} from './qualified-work.mjs';
+import * as workspaceBackup from './workspace-backup.mjs';
 import {
   BACKUP_FORMAT,
   BACKUP_MODE,
@@ -732,6 +734,99 @@ async function makeValidArchive(t,prefix,sentinels={}) {
   await writeSyntheticBackup(validBackup,created.archiveBytes);
   return {root,sourceDir,validBackup,created};
 }
+
+test('checked workspace recovery restores exact selected patch bytes and receipt alongside task metadata',async t=>{
+  const {root,sourceDir,created}=await makeValidArchive(t,'bfe-bak-checked-');
+  const patch=Buffer.from([
+    'diff --git a/limits.py b/limits.py','--- a/limits.py','+++ b/limits.py','@@ -1 +1 @@','-limit = 4','+limit = 8',
+    'diff --git a/measurement.py b/measurement.py','--- a/measurement.py','+++ b/measurement.py','@@ -1 +1 @@','-scale = 2','+scale = 3','',
+  ].join('\n'));
+  const requestId='browser-disposable-recovery';
+  const stage={
+    requestId,taskId:qualifiedTaskId(requestId),phase:'completed',decision:'accepted',
+    request:'Normalize measurement limits.',baseRevision:'1'.repeat(40),modelSha256:'2'.repeat(64),
+    files:[],passedCases:12,startedAt:1700000000000,terminal:{finishedAt:1700000003000},
+    reviewedAt:1700000004000,patchSha256:sha256(patch),
+    patchReview:projectCheckedPatchReview({
+      patchedFiles:['limits.py','measurement.py'],reproducedFromDisposableBase:true,baseUnchanged:true,
+      verification:{provenanceAuthenticated:true,passed:true,passedCases:12,totalCases:12},
+    }),
+  };
+  const task=projectQualifiedWork(stage);
+  const selection={taskId:task.id,version:task.version,attemptId:task.attempts[0].id,artifactHash:stage.patchSha256};
+  let reads=0;
+  const staging={
+    status:()=>stage,
+    download(binding) {
+      reads++;
+      assert.deepEqual(binding,{requestId,patchSha256:stage.patchSha256});
+      return patch.toString('utf8');
+    },
+  };
+  assert.equal(typeof workspaceBackup.createCheckedWorkspaceRecovery,'function');
+  const recovery=await workspaceBackup.createCheckedWorkspaceRecovery({
+    sourceDir,staging,selection,now:()=>SYNTHETIC_TIME,
+  });
+  assert.equal(reads,2,'verify the same checked patch on both sides of the SQLite snapshot');
+
+  const reopened={workspace:{}};
+  for (const [key,bytes] of Object.entries(recovery.archive.workspace)) {
+    const path=join(root,'workspace-'+key);
+    await writeFile(path,bytes,{flag:'wx'});
+    reopened.workspace[key]=await readFile(path);
+  }
+  for (const key of ['manifest','patch','receipt']) {
+    const path=join(root,key);
+    await writeFile(path,recovery.archive[key],{flag:'wx'});
+    reopened[key]=await readFile(path);
+  }
+  const restored=await workspaceBackup.restoreCheckedWorkspaceRecovery(reopened,recovery.manifestSha256);
+  assert.deepEqual(restored.workspace.database.summary,created.manifest.database.summary);
+  assert.deepEqual(restored.artifact.selection,selection);
+  assert.equal(restored.artifact.baseRevision,stage.baseRevision);
+  assert.deepEqual(restored.artifact.patch,patch);
+  assert.deepEqual(restored.artifact.receipt,exportReceipt(task));
+  assert.equal(restored.artifact.receipt.run.accepted,true);
+  assert.equal(sha256(restored.artifact.patch),stage.patchSha256);
+
+  const source=await readFile(join(sourceDir,'workspace.sqlite'));
+  const invalidArchives=[
+    {...reopened,patch:Buffer.concat([patch,Buffer.from('changed')])},
+    {...reopened,receipt:Buffer.from('{}')},
+    {...reopened,workspace:{...reopened.workspace,database:Buffer.alloc(4)}},
+    {...reopened,manifest:Buffer.from('{}')},
+  ];
+  for (const invalid of invalidArchives) {
+    await assert.rejects(workspaceBackup.restoreCheckedWorkspaceRecovery(invalid,recovery.manifestSha256));
+    assert.deepEqual(await readFile(join(sourceDir,'workspace.sqlite')),source);
+  }
+  const unrelated=projectQualifiedWork({...stage,taskId:qualifiedTaskId('different-task')});
+  const unrelatedReceipt=Buffer.from(JSON.stringify(exportReceipt(unrelated)));
+  const rewrittenManifest=Buffer.from(JSON.stringify({
+    ...JSON.parse(reopened.manifest),receiptBytes:unrelatedReceipt.length,receiptSha256:sha256(unrelatedReceipt),
+  })+'\n');
+  await assert.rejects(workspaceBackup.restoreCheckedWorkspaceRecovery({
+    ...reopened,manifest:rewrittenManifest,receipt:unrelatedReceipt,
+  },sha256(rewrittenManifest)),{code:'BACKUP_CORRUPTED'});
+
+  await assert.rejects(workspaceBackup.createCheckedWorkspaceRecovery({
+    sourceDir,staging,selection:{...selection,version:selection.version-1},
+  }));
+  assert.equal(reads,2);
+  await assert.rejects(workspaceBackup.createCheckedWorkspaceRecovery({
+    sourceDir,selection,staging:{...staging,status:()=>({...stage,decision:'rejected'})},
+  }));
+  assert.equal(reads,2);
+  let statusCalls=0;
+  await assert.rejects(workspaceBackup.createCheckedWorkspaceRecovery({
+    sourceDir,selection,staging:{...staging,status:()=>{
+      statusCalls++;
+      return statusCalls===1?stage:{...stage,decision:'rejected'};
+    }},
+  }),{code:'CHECKED_PATCH_UNAVAILABLE'});
+  assert.equal(statusCalls,2);
+  assert.deepEqual(await readFile(join(sourceDir,'workspace.sqlite')),source);
+});
 
 test('a disposable rebuild preserves archived task rows and rejects duplicate active identity',async t=>{
   const root=await makeTempDir(t,'bfe-bak-archived-');
