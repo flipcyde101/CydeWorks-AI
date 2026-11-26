@@ -37,32 +37,67 @@ export function buildStructuredBriefEvaluation({taskText,sourceText}) {
   return {prompt,responseFormat,sourceIds};
 }
 
-export function renderStructuredBrief(text,sourceIds) {
+function citedSentence(text) {
+  const normalized=text.trim().replace(
+    /(\b\d{1,2}(?::\d{2})?\s+)([ap])\.m\.(?=\s+(?:at|for|on|to|until|before|after|with|and)\b|$)/g,
+    (_,time,period)=>time+period.toUpperCase()+'M',
+  );
+  const sentence=normalized.replace(/[.!?]$/,'');
+  // Keep the scorer's existing single-sentence and clock-notation rules.
+  return sentence.trim()&&!/[!?]|(?<!\d)\.|\.(?!\d)/.test(sentence)?sentence:null;
+}
+
+const inline=text=>text.trim().replace(/\s+/g,' ');
+
+export function renderStructuredBrief(text,sourceIds,sourceText) {
   if(typeof text!=='string'||text.length>12_000)throw Error('Invalid structured brief.');
   const data=JSON.parse(text);
   if(!data||Object.keys(data).length!==1||!Array.isArray(data.points)||
      data.points.length<3||data.points.length>5)throw Error('Invalid structured brief.');
   const permitted=new Set(sourceIds);
-  return data.points.map(point=>{
+  let notes;
+  return data.points.flatMap(point=>{
     if(!point||Object.keys(point).length!==2||typeof point.text!=='string'||
        !point.text.trim()||point.text.length>600||/[\r\n]|\[\d+\]/.test(point.text)||
        !Array.isArray(point.refs)||!point.refs.length||point.refs.length>3||
        !point.refs.every(ref=>permitted.has(ref)))throw Error('Invalid cited point.');
-    const normalized=point.text.trim().replace(
-      /(\b\d{1,2}(?::\d{2})?\s+)([ap])\.m\.(?=\s+(?:at|for|on|to|until|before|after|with|and)\b|$)/g,
-      (_,time,period)=>time+period.toUpperCase()+'M',
-    );
-    const sentence=normalized.replace(/[.!?]$/,'');
-    // The scorer splits sentences at punctuation. Allow decimals and normalize clock notation.
-    if(!sentence.trim()||/[!?]|(?<!\d)\.|\.(?!\d)/.test(sentence))
-      throw Error('A cited point requires one sentence.');
-    const refs=[...new Set(point.refs)].map(ref=>'['+ref+']').join('');
-    return '- '+sentence+' '+refs+'.';
+    const refs=[...new Set(point.refs)];
+    const citations=refs.map(ref=>'['+ref+']').join('');
+    const sentence=citedSentence(point.text);
+    if(sentence!==null)return ['- '+sentence+' '+citations+'.'];
+    if(sourceText===undefined||refs.length!==1)throw Error('A cited point requires one sentence.');
+
+    // Only a complete note can supply evidence for an entire grouped point.
+    // Render from the source so the model cannot graft a claim onto a citation.
+    notes??=readNumberedNotes(sourceText);
+    const note=notes.get(refs[0]);
+    if(!note||inline(point.text)!==inline(note))throw Error('A grouped point must quote the complete cited source note.');
+    const segments=[...sentenceSegmenter.segment(inline(note))].map(({segment})=>segment.trim());
+    if(segments.length<2)throw Error('A grouped point has no separable source sentences.');
+    return segments.map(segment=>{
+      const sourceSentence=citedSentence(segment);
+      if(sourceSentence===null)throw Error('A source sentence cannot be rendered safely.');
+      return '- '+sourceSentence+' '+citations+(segment.match(/[.!?]$/)?.[0]??'.');
+    });
   }).join('\n');
 }
 
 const MAX_SELECTED_SENTENCES=7;
 const sentenceSegmenter=new Intl.Segmenter('en',{granularity:'sentence'});
+
+function readNumberedNotes(sourceText) {
+  if(typeof sourceText!=='string'||Buffer.byteLength(sourceText)>20_000) {
+    throw Error('Invalid numbered source notes.');
+  }
+  const headers=[...sourceText.matchAll(/^\[([1-9]\d{0,3})\][ \t]*/gm)];
+  if(!headers.length||sourceText.slice(0,headers[0].index).trim()||
+      new Set(headers.map(header=>header[1])).size!==headers.length) {
+    throw Error('Evidence selection requires unique numbered source notes.');
+  }
+  return new Map(headers.map((header,index)=>[
+    header[1],sourceText.slice(header.index+header[0].length,headers[index+1]?.index).trim(),
+  ]));
+}
 
 // The model ranks existing evidence. It supplies no displayed factual wording.
 export function buildEvidenceSelectionPrompt({taskText,sourceText}) {
@@ -70,19 +105,13 @@ export function buildEvidenceSelectionPrompt({taskText,sourceText}) {
       typeof sourceText!=='string'||Buffer.byteLength(sourceText)>20_000) {
     throw Error('Invalid evidence selection input.');
   }
-  const headers=[...sourceText.matchAll(/^\[([1-9]\d{0,3})\][ \t]*/gm)];
-  if(!headers.length||sourceText.slice(0,headers[0].index).trim()||
-      new Set(headers.map(header=>header[1])).size!==headers.length) {
-    throw Error('Evidence selection requires unique numbered source notes.');
-  }
   const evidence=[];
-  for(const [index,header] of headers.entries()) {
-    const text=sourceText.slice(header.index+header[0].length,headers[index+1]?.index).trim();
+  for(const [sourceId,text] of readNumberedNotes(sourceText)) {
     for(const {segment} of sentenceSegmenter.segment(text)) {
       const sentence=segment.trim();
       if(!sentence)continue;
       if(sentence.length>600||evidence.length>=120)throw Error('Evidence exceeds the selection limit.');
-      evidence.push(Object.freeze({id:'S'+(evidence.length+1),sourceId:Number(header[1]),text:sentence}));
+      evidence.push(Object.freeze({id:'S'+(evidence.length+1),sourceId:Number(sourceId),text:sentence}));
     }
   }
   if(!evidence.length)throw Error('Numbered source notes contain no evidence.');

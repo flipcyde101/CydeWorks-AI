@@ -107,3 +107,28 @@ test('structured briefs must select actual source IDs for every point',()=>{
   assert.throws(()=>renderStructuredBrief(JSON.stringify({points:[{...points[0],other:true},...points.slice(1)]}),sourceIds));
   assert.doesNotThrow(()=>renderStructuredBrief(JSON.stringify({points:[...points,...points.slice(0,2)]}),sourceIds));
 });
+
+test('a grouped point is split only when it quotes its complete cited note in order',()=>{
+  const source='[1] The vendor requires 35 plates.\n[2] Registrations close Friday.\n'+
+    '[3] No deposit has been paid.\nPat will call after final RSVPs.';
+  const singlePoints=[
+    {text:'The vendor requires 35 plates.',refs:['1']},
+    {text:'Registrations close Friday.',refs:['2']},
+  ];
+  const group='No deposit has been paid. Pat will call after final RSVPs.';
+  const render=(text,refs=['3'],notes=source)=>renderStructuredBrief(
+    JSON.stringify({points:[...singlePoints,{text,refs}]}),['1','2','3'],notes,
+  );
+  assert.equal(render(group),
+    '- The vendor requires 35 plates [1].\n- Registrations close Friday [2].\n'+
+    '- No deposit has been paid [3].\n- Pat will call after final RSVPs [3].');
+  for(const [text,refs,notes] of [
+    ['The deposit has been paid. Pat will call after final RSVPs.',['3'],source],
+    ['Pat will call after final RSVPs. No deposit has been paid.',['3'],source],
+    [group,['1','3'],source],
+    [group,['2'],source],
+    [group,['3'],source+' Pat cannot confirm before the call.'],
+    [group,['3'],source+'\n[3] Duplicate note.'],
+    [group,['3'],'x'.repeat(20_001)],
+  ]) assert.throws(()=>render(text,refs,notes));
+});

@@ -44,6 +44,21 @@ test('qualification CLI reads valid JSON up to its limit and rejects invalid inp
   assert.deepEqual(evidence.tracked.at(-1), { caseId: 'B20', status: 'no-source' });
   assert.equal(evidence.holdout[1].status, 'ready');
   assert.ok(evidence.holdout[1].evidence.some(item => item.text === 'No quote is in these notes.'));
+  const render = (caseId, points) => run(['render-structured'], JSON.stringify({
+    caseId, response: JSON.stringify({ points }),
+  }));
+  const grouped = [
+    { text: 'Trial ends June 15, and usage stayed under the 500 seat cap.', refs: ['1'] },
+    { text: 'Finance asked for a quote before approving renewal. No quote is in these notes.', refs: ['2'] },
+    { text: 'Quinn will schedule a review call once a quote arrives.', refs: ['3'] },
+  ];
+  const rendered = render('H02', grouped);
+  assert.equal(rendered.status, 0);
+  const parsed = JSON.parse(rendered.stdout);
+  assert.equal(parsed.caseId, 'H02');
+  assert.match(parsed.briefText, /before approving renewal \[2\]\.\n- No quote is in these notes \[2\]\./);
+  assert.equal(render('H01', grouped).status, 1);
+  assert.equal(render('B20', grouped).status, 1);
   assert.equal(run(['inputs', 'unexpected']).status, 2);
   assert.equal(run(['unknown']).status, 2);
 

@@ -1,6 +1,7 @@
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { buildBriefEvaluationPrompt,buildEvidenceSelectionPrompt } from './brief-prompt.mjs';
+import { buildBriefEvaluationPrompt, buildEvidenceSelectionPrompt, buildStructuredBriefEvaluation,
+  renderStructuredBrief } from './brief-prompt.mjs';
 import {
   BRIEF_EVALUATION_LIMITS,
   getHoldoutSyntheticCaseDefinition,
@@ -35,6 +36,23 @@ export function briefEvidencePrompts() {
     ? { caseId:input.caseId,status:'ready',...buildEvidenceSelectionPrompt(input) }
     : { caseId:input.caseId,status:'no-source' });
   return { tracked:prepare(tracked),holdout:prepare(holdout) };
+}
+
+export function renderQualifiedStructuredBrief(input) {
+  if (!input || typeof input !== 'object' || Array.isArray(input) || Reflect.ownKeys(input).length !== 2) {
+    throw Error('Supply a registered case and one structured model response.');
+  }
+  const caseId = Object.getOwnPropertyDescriptor(input, 'caseId')?.value;
+  const response = Object.getOwnPropertyDescriptor(input, 'response')?.value;
+  if (typeof caseId !== 'string' || typeof response !== 'string') {
+    throw Error('Supply a registered case and one structured model response.');
+  }
+  const definition = caseId.startsWith('H')
+    ? getHoldoutSyntheticCaseDefinition(caseId)
+    : getTrackedSyntheticCaseDefinition(caseId);
+  const { sourceIds } = buildStructuredBriefEvaluation(definition);
+  const briefText = renderStructuredBrief(response, sourceIds, definition.sourceText);
+  return { caseId, briefText };
 }
 
 export function scoreBriefQualification(outputs) {
@@ -73,8 +91,8 @@ async function readOutputs(source) {
 
 async function main() {
   const [command, ...extra] = process.argv.slice(2);
-  if (extra.length || !['inputs', 'prompts', 'evidence-prompts', 'score'].includes(command)) {
-    process.stderr.write('Usage: node brief-qualification.mjs inputs|prompts|evidence-prompts|score (score reads JSON on stdin)\n');
+  if (extra.length || !['inputs', 'prompts', 'evidence-prompts', 'render-structured', 'score'].includes(command)) {
+    process.stderr.write('Usage: node brief-qualification.mjs inputs|prompts|evidence-prompts|render-structured|score\n');
     process.exitCode = 2;
     return;
   }
@@ -83,10 +101,13 @@ async function main() {
     if (command === 'inputs') output = briefQualificationInputs();
     else if (command === 'prompts') output = briefQualificationPrompts();
     else if (command === 'evidence-prompts') output = briefEvidencePrompts();
+    else if (command === 'render-structured') output = renderQualifiedStructuredBrief(await readOutputs(process.stdin));
     else output = scoreBriefQualification(await readOutputs(process.stdin));
     process.stdout.write(JSON.stringify(output, null, 2) + '\n');
   } catch {
-    process.stderr.write('Brief qualification failed. Supply one explicit brief for every registered case.\n');
+    process.stderr.write(command === 'render-structured'
+      ? 'Brief rendering failed. Supply one complete response for a registered case.\n'
+      : 'Brief qualification failed. Supply one explicit brief for every registered case.\n');
     process.exitCode = 1;
   }
 }
