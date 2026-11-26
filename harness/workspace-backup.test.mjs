@@ -807,7 +807,8 @@ test('checked workspace recovery restores exact selected patch bytes and receipt
   conflicting.evidence.acceptance.state='not-accepted';
   const wrongStatus=exportReceipt(task);
   wrongStatus.evidence.attempts[0].recordedStatus='rejected';
-  for (const invalidReceipt of [exportReceipt(unrelated),incomplete,conflicting,wrongStatus]) {
+  const unknownField={...exportReceipt(task),unexpected:'excluded'};
+  for (const invalidReceipt of [exportReceipt(unrelated),incomplete,conflicting,wrongStatus,unknownField]) {
     const receipt=Buffer.from(JSON.stringify(invalidReceipt));
     const manifest=Buffer.from(JSON.stringify({
       ...JSON.parse(reopened.manifest),receiptBytes:receipt.length,receiptSha256:sha256(receipt),
