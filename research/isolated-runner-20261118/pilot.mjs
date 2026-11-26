@@ -88,7 +88,8 @@ function checkFiles(directory) {
 }
 
 export async function callBroker(broker, payload, signal, maxTokens = 768) {
-  if (!payload || Array.isArray(payload) || payload.model !== MODEL || !Array.isArray(payload.messages)) {
+  if (!payload || Array.isArray(payload) || typeof payload.model !== 'string' ||
+      payload.model !== broker.model || !Array.isArray(payload.messages)) {
     throw Error('The guest requested an unapproved inference operation.');
   }
   if (!Number.isSafeInteger(maxTokens) || maxTokens < 1 || maxTokens > 768) throw Error('Invalid inference token bound.');

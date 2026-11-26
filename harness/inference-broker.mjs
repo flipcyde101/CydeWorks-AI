@@ -684,5 +684,5 @@ export async function createInferenceBroker(destination,{signal,model,connectUps
       })),
     });
   };
-  return {endpoint:'http://127.0.0.1:'+server.address().port,token,close,settlement};
+  return {endpoint:'http://127.0.0.1:'+server.address().port,token,close,settlement,get model(){return model;}};
 }

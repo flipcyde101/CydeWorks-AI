@@ -8,7 +8,7 @@ import {join} from 'node:path';
 import {once} from 'node:events';
 import {Agent,createServer,request} from 'node:http';
 import {claimRun, reconcileClaim} from './runner-lifecycle.mjs';
-import {approvedTwoFileScope,modelName,requestLocalProposal} from './owned-qwen.mjs';
+import {approvedTwoFileScope,modelName,ownedModelPayload,readOwnedModelReply,requestLocalProposal} from './owned-qwen.mjs';
 import {ownedModelRoute} from './owned-model-connection.mjs';
 import {inspectOwnedFixture,readFixtureCheckpoint,reserveOwnedFixture} from './owned-fixture-claim.mjs';
 import {buildScope,FIXED_CASES} from './verified-patch.mjs';
@@ -191,6 +191,66 @@ test('concurrent broker submissions produce at most one actual upstream request'
   const responses=await Promise.all([send(),send()]);
   assert.deepEqual(responses.map(r=>r.status).sort(),[200,409]);
   assert.equal(attempts,1);
+});
+
+test('the broker client accepts only the alias bound to each protected broker',async t=>{
+  const aliases=[modelName,'qwen25-coder-1.5b'];
+  const upstreamModels=[];
+  const provider=createServer(async(req,res)=>{
+    const chunks=[];
+    for await(const chunk of req) chunks.push(chunk);
+    const {model}=JSON.parse(Buffer.concat(chunks));
+    upstreamModels.push(model);
+    res.writeHead(200,{'Content-Type':'application/json'});
+    res.end(JSON.stringify({model,choices:[{finish_reason:'stop',message:{content:'ok'}}]}));
+  });
+  provider.listen(0,'127.0.0.1');await once(provider,'listening');
+  t.after(()=>new Promise(resolve=>provider.close(resolve)));
+  for(const model of aliases) {
+    const other=aliases.find(alias=>alias!==model);
+    const broker=await createInferenceBroker('http://127.0.0.1:'+provider.address().port,{model,maxRequests:1});
+    try {
+      const send=selected=>callBroker(broker,{model:selected,messages:[{role:'user',content:'synthetic'}]},
+        AbortSignal.timeout(3000));
+      await assert.rejects(send(other),/unapproved inference operation/);
+      assert.equal(broker.settlement().dispatched,0);
+      const response=await send(model);
+      assert.equal(response.status,200);
+      assert.equal(JSON.parse(response.body).model,model);
+      assert.equal(broker.settlement().completed,1);
+    } finally {await broker.close();}
+  }
+  assert.deepEqual(upstreamModels,aliases);
+});
+
+test('the owned request uses the selected alias and a single nonstreaming user message',()=>{
+  const prompt='synthetic approved input';
+  for (const model of [modelName,'qwen25-coder-1.5b']) {
+    assert.deepEqual(ownedModelPayload(model,prompt),{
+      model,stream:false,temperature:0,chat_template_kwargs:{enable_thinking:false},
+      response_format:{type:'json_object'},messages:[{role:'user',content:prompt}],
+    });
+  }
+});
+
+test('the owned reply requires the exact model and a single finished, tool-free choice',()=>{
+  const model='qwen25-coder-1.5b',text='é'.repeat(1200);
+  const choice={finish_reason:'stop',message:{content:text,tool_calls:[]}};
+  const body={model,choices:[choice],usage:{prompt_tokens:0,completion_tokens:2,total_tokens:-1}};
+  const read=value=>readOwnedModelReply(JSON.stringify(value),model);
+  assert.deepEqual(read(body),{text,usage:{prompt_tokens:0,completion_tokens:2}});
+  assert.throws(()=>readOwnedModelReply('invalid synthetic response',model),
+    {message:'Local model returned invalid response JSON.'});
+  for(const invalid of [
+    null,{...body,model:modelName},{...body,model:undefined},{...body,choices:undefined},
+    {...body,choices:{0:choice,length:1}},{...body,choices:[]},{...body,choices:[choice,choice]},
+    {...body,choices:[{...choice,finish_reason:'length'}]},
+    {...body,choices:[{...choice,finish_reason:undefined}]},
+    {...body,choices:[{...choice,message:{content:42}}]},
+    {...body,choices:[{...choice,message:{content:text+'x'}}]},
+    {...body,choices:[{...choice,message:{content:text,tool_calls:[{}]}}]},
+    {...body,choices:[{...choice,message:{content:text,tool_calls:{}}}]},
+  ]) assert.throws(()=>read(invalid),/incomplete two-file response/);
 });
 
 test('a missing, copied or test-only route cannot reach the worker or send prompt bytes',async()=>{

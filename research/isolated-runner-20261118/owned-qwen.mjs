@@ -24,6 +24,31 @@ export function approvedTwoFileScope() {
     request:requestText, prompt, promptDigest:sha(prompt)});
 }
 
+export function ownedModelPayload(model, prompt) {
+  return {model, stream:false, temperature:0, chat_template_kwargs:{enable_thinking:false},
+    response_format:{type:'json_object'}, messages:[{role:'user', content:prompt}]};
+}
+
+export function readOwnedModelReply(rawBody, model) {
+  let body;
+  try { body = JSON.parse(rawBody); }
+  catch { throw Error('Local model returned invalid response JSON.'); }
+  const choices = body?.choices;
+  const choice = choices?.[0];
+  const text = choice?.message?.content;
+  const tools = choice?.message?.tool_calls;
+  if (body?.model !== model || !Array.isArray(choices) || choices.length !== 1 ||
+      choice?.finish_reason !== 'stop' || typeof text !== 'string' || Buffer.byteLength(text) > 2400 ||
+      (tools != null && (!Array.isArray(tools) || tools.length > 0)))
+    throw Error('Local model returned an incomplete two-file response.');
+  const usage = {};
+  for (const key of ['prompt_tokens','completion_tokens','total_tokens']) {
+    const amount = body.usage?.[key];
+    if (Number.isSafeInteger(amount) && amount >= 0) usage[key] = amount;
+  }
+  return {text,usage};
+}
+
 export async function requestLocalProposal({host, identity, route, scope, signal, claim}) {
   if (!isLauncherModelRoute(route)) throw Error('A launcher-issued model connection is required.');
   const model=requireTwoFileModel(route.identity.modelSha256).id;
@@ -48,9 +73,7 @@ export async function requestLocalProposal({host, identity, route, scope, signal
     // The journal records intent before any outbound bytes. The receiver,
     // model and user message are chosen from the approved host scope.
     claim.beginModelIntent(request.promptDigest);
-    const reply = await callBroker(broker, {model, stream:false,
-      temperature:0, chat_template_kwargs:{enable_thinking:false},
-      response_format:{type:'json_object'}, messages:[{role:'user', content:scope.prompt}]}, signal, 512);
+    const reply = await callBroker(broker, ownedModelPayload(model,scope.prompt), signal, 512);
     if (reply.status !== 200) {
       const settlement=broker.settlement();
       const record=settlement.records[0];
@@ -60,18 +83,8 @@ export async function requestLocalProposal({host, identity, route, scope, signal
       throw Error('Local model request returned HTTP '+reply.status+' ('+
         (peer.reason??peer.stage)+', '+settlement.evidence+').');
     }
-    const body = JSON.parse(reply.body);
-    const choice = body.choices?.[0];
-    if (body.model !== model || body.choices?.length !== 1 || choice?.finish_reason !== 'stop' ||
-        typeof choice.message?.content !== 'string' || Buffer.byteLength(choice.message.content) > 2400 ||
-        choice.message.tool_calls?.length) throw Error('Local model returned an incomplete two-file response.');
-    const text = choice.message.content;
+    const {text,usage} = readOwnedModelReply(reply.body,model);
     const candidate = validateProposal(text, scope.original);
-    const usage = {};
-    for (const key of ['prompt_tokens','completion_tokens','total_tokens']) {
-      const amount = body.usage?.[key];
-      if (Number.isSafeInteger(amount) && amount >= 0) usage[key] = amount;
-    }
     host.sendModelMessage(identity, {type:'completion', text, finish:'stop', usage});
     const proposal = await expect('proposal');
     if (proposal.text !== text) throw Error('The OpenCode result differed from the local model response.');
