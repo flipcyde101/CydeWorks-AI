@@ -8,9 +8,10 @@ import {exportTask} from './export.mjs';
 import {exportReceipt} from './receipt-export.mjs';
 
 export const BACKUP_FORMAT='cydeworks-workspace-backup';
-export const BACKUP_SCHEMA_VERSION=3;
+export const BACKUP_SCHEMA_VERSION=4;
 export const BACKUP_MODE='redacted-metadata-v1';
 
+const LEGACY_BACKUP_SCHEMA_VERSION=3;
 const MAX_FILE_BYTES=64*1024*1024;
 const MAX_SOURCE_DB_BYTES=256*1024*1024;
 const MAX_NESTING_DEPTH=32;
@@ -83,6 +84,14 @@ const REDACTED_AUTOINDEXES=Object.freeze({
   sqlite_autoindex_tasks_1:'tasks',
   sqlite_autoindex_task_draft_copies_1:'task_draft_copies',
 });
+const ARCHIVE_COLUMNS=['id','archived_at','data'];
+const ARCHIVE_TABLE_SQL='CREATE TABLE task_archive (id TEXT PRIMARY KEY, archived_at TEXT NOT NULL, data TEXT NOT NULL)';
+
+function tablesForVersion(schemaVersion) {
+  return schemaVersion===BACKUP_SCHEMA_VERSION
+    ?{...SUPPORTED_TABLES,task_archive:ARCHIVE_COLUMNS}
+    :SUPPORTED_TABLES;
+}
 const REMOVAL_AUDIT_SCOPE='workspace-record-only-v1';
 
 // Diagnostic text recorded in manifests is generated here, never copied from workspace data.
@@ -602,7 +611,7 @@ function pragmaValue(db,name) {
   return row?Object.values(row)[0]:undefined;
 }
 
-function assertSchemaObjects(db,{redacted}) {
+function assertSchemaObjects(db,{redacted,archiveVersion}) {
   const objectCode=redacted?'SECRET_LEAK_DETECTED':'UNSUPPORTED_WORKSPACE_SCHEMA';
   const objects=db.prepare('SELECT type, name, tbl_name, sql FROM sqlite_master ORDER BY type, name').all();
   const tableNames=[];
@@ -623,7 +632,10 @@ function assertSchemaObjects(db,{redacted}) {
   }
   tableNames.sort();
 
-  for (const [requiredTable,requiredCols] of Object.entries(SUPPORTED_TABLES)) {
+  const sourceVersion=tableNames.includes('task_archive')?BACKUP_SCHEMA_VERSION:LEGACY_BACKUP_SCHEMA_VERSION;
+  const schemaVersion=redacted?archiveVersion:sourceVersion;
+  const withArchive=schemaVersion===BACKUP_SCHEMA_VERSION;
+  for (const [requiredTable,requiredCols] of Object.entries(tablesForVersion(schemaVersion))) {
     if (!tableNames.includes(requiredTable)) {
       fail('UNSUPPORTED_WORKSPACE_SCHEMA','Database is missing a required workspace table.');
     }
@@ -634,16 +646,18 @@ function assertSchemaObjects(db,{redacted}) {
   }
 
   if (redacted) {
-    const expectedCount=Object.keys(REDACTED_TABLE_SQL).length+Object.keys(REDACTED_AUTOINDEXES).length;
+    const tableSql=withArchive?{...REDACTED_TABLE_SQL,task_archive:ARCHIVE_TABLE_SQL}:REDACTED_TABLE_SQL;
+    const indexes=withArchive?{...REDACTED_AUTOINDEXES,sqlite_autoindex_task_archive_1:'task_archive'}:REDACTED_AUTOINDEXES;
+    const expectedCount=Object.keys(tableSql).length+Object.keys(indexes).length;
     if (objects.length!==expectedCount) fail(objectCode,'Unexpected SQLite schema objects in redacted backup.');
     for (const object of objects) {
       if (object.type==='table') {
-        if (!Object.hasOwn(REDACTED_TABLE_SQL,object.name)||object.tbl_name!==object.name||
-            object.sql!==REDACTED_TABLE_SQL[object.name]) {
+        if (!Object.hasOwn(tableSql,object.name)||object.tbl_name!==object.name||
+            object.sql!==tableSql[object.name]) {
           fail(objectCode,'Unexpected SQLite table definition in redacted backup.');
         }
       } else if (object.type==='index') {
-        if (!Object.hasOwn(REDACTED_AUTOINDEXES,object.name)||object.tbl_name!==REDACTED_AUTOINDEXES[object.name]||
+        if (!Object.hasOwn(indexes,object.name)||object.tbl_name!==indexes[object.name]||
             object.sql!==null) {
           fail(objectCode,'Unexpected SQLite index in redacted backup.');
         }
@@ -656,7 +670,7 @@ function assertSchemaObjects(db,{redacted}) {
       fail(objectCode,'Unexpected SQLite header metadata in redacted backup.');
     }
   }
-  return tableNames;
+  return {tableNames,schemaVersion,withArchive};
 }
 
 function digestRows(rows) {
@@ -671,7 +685,7 @@ function digestRows(rows) {
 // Reads, validates, and projects a workspace database. The caller owns the
 // read transaction. In source mode the result is the redacted projection; in
 // redacted mode every row must already be canonical.
-function readWorkspaceDb(db,{redacted}) {
+function readWorkspaceDb(db,{redacted,archiveVersion}) {
   const codes=redacted?ARCHIVE_CODES:SOURCE_CODES;
   let integrityRows;
   try {
@@ -683,13 +697,15 @@ function readWorkspaceDb(db,{redacted}) {
     fail('SQLITE_INTEGRITY_FAILED','SQLite database failed PRAGMA integrity_check.');
   }
 
-  const tableNames=assertSchemaObjects(db,{redacted});
+  const {tableNames,schemaVersion,withArchive}=assertSchemaObjects(db,{redacted,archiveVersion});
 
-  const tasks=[];
   const summary={taskCount:0,taskIds:[],versions:{},eventSequences:{},acceptedArtifactHashes:{},receiptHashes:{}};
-  for (const row of db.prepare('SELECT id, updated, data FROM tasks ORDER BY id').all()) {
+  function readTask(row,timeColumn) {
     if (!isSafeId(row.id)) fail(codes.value,'Unsupported task row identifier.');
-    assertIsoTimestamp(row.updated,codes.value,'task updated');
+    if (Object.hasOwn(summary.versions,row.id)) {
+      fail(codes.value,'Active and archived tasks must have distinct identifiers.');
+    }
+    assertIsoTimestamp(row[timeColumn],codes.value,timeColumn==='updated'?'task updated':'task archived');
     if (typeof row.data!=='string') fail(codes.value,'Task data must be text.');
     let parsed;
     try { parsed=JSON.parse(row.data); }
@@ -697,11 +713,17 @@ function readWorkspaceDb(db,{redacted}) {
     if (!isPlainObject(parsed)) fail('BACKUP_CORRUPTED','Task JSON must be an object.');
     assertNoUnsafeObjectKeys(parsed,redacted?'SECRET_LEAK_DETECTED':'UNSUPPORTED_WORKSPACE_SCHEMA');
     const record=redacted?canonicalRedactedTask(parsed,row.id,codes):projectSourceTask(row.id,parsed);
+    if (timeColumn==='archived_at') {
+      const event=record.events.at(-1);
+      if (event?.event!=='task.archived'||event.at!==row.archived_at||event.seq!==record.version||
+          ['running','review'].includes(record.status)) {
+        fail(codes.value,'Archived task state does not match its final archive event.');
+      }
+    }
     const data=JSON.stringify(record);
     if (redacted&&data!==row.data) {
       fail('SECRET_LEAK_DETECTED','Redacted task data is not in canonical locally generated form.');
     }
-    tasks.push({id:row.id,updated:row.updated,data});
     summary.taskIds.push(record.id);
     summary.versions[record.id]=record.version;
     summary.eventSequences[record.id]=record.events.map(event=>event.seq);
@@ -709,8 +731,13 @@ function readWorkspaceDb(db,{redacted}) {
       .filter(attempt=>attempt.status==='accepted'&&attempt.artifactSha256!==null)
       .map(attempt=>attempt.artifactSha256);
     summary.receiptHashes[record.id]=record.receiptHash;
+    return {id:row.id,[timeColumn]:row[timeColumn],data};
   }
-  summary.taskCount=tasks.length;
+  const tasks=db.prepare('SELECT id, updated, data FROM tasks ORDER BY id').all().map(row=>readTask(row,'updated'));
+  const archived=withArchive
+    ?db.prepare('SELECT id, archived_at, data FROM task_archive ORDER BY id').all().map(row=>readTask(row,'archived_at'))
+    :null;
+  summary.taskCount=summary.taskIds.length;
 
   const audit=[];
   for (const row of db.prepare('SELECT id, reference, removed_at, scope FROM task_removal_audit ORDER BY id').all()) {
@@ -734,6 +761,7 @@ function readWorkspaceDb(db,{redacted}) {
   const excludedTables=[];
   for (const name of tableNames) {
     if (name==='tasks') tables[name]=tasks.length;
+    else if (name==='task_archive') tables[name]=archived.length;
     else if (name==='task_removal_audit') tables[name]=audit.length;
     else if (name==='task_draft_copies') tables[name]=copies.length;
     else {
@@ -746,6 +774,7 @@ function readWorkspaceDb(db,{redacted}) {
     }
   }
   const tableDigests={
+    ...(withArchive?{task_archive:digestRows(archived)}:{}),
     task_draft_copies:digestRows(copies),
     task_removal_audit:digestRows(audit),
     tasks:digestRows(tasks),
@@ -755,9 +784,10 @@ function readWorkspaceDb(db,{redacted}) {
     tables,
     tableDigests,
     summary,
-    rows:{tasks,audit,copies},
+    rows:{tasks,archived,audit,copies},
     excludedTables,
     sourceTableNames:tableNames,
+    schemaVersion,
   };
 }
 
@@ -796,7 +826,7 @@ function readDatabaseFile(dbPath,{redacted}) {
 // cannot deserialize in memory, verification fails closed instead of writing
 // unvalidated bytes to disk. SQLite messages can echo archive schema text, so
 // only the numeric SQLite error code is kept for diagnostics.
-function readArchiveDatabaseBytes(bytes) {
+function readArchiveDatabaseBytes(bytes,archiveVersion) {
   let db;
   try {
     db=new DatabaseSync(':memory:');
@@ -810,7 +840,7 @@ function readArchiveDatabaseBytes(bytes) {
     db.exec('PRAGMA query_only=ON');
     db.exec('BEGIN');
     try {
-      return readWorkspaceDb(db,{redacted:true});
+      return readWorkspaceDb(db,{redacted:true,archiveVersion});
     } finally {
       try { db.exec('ROLLBACK'); } catch {}
     }
@@ -834,9 +864,14 @@ function writeRedactedDatabase(dbPath,rows) {
     out.exec('PRAGMA synchronous=FULL');
     out.exec('PRAGMA secure_delete=ON');
     for (const sql of Object.values(REDACTED_TABLE_SQL)) out.exec(sql);
+    if (rows.archived!==null) out.exec(ARCHIVE_TABLE_SQL);
     out.exec('BEGIN');
     const insertTask=out.prepare('INSERT INTO tasks VALUES (?, ?, ?)');
     for (const row of rows.tasks) insertTask.run(row.id,row.updated,row.data);
+    if (rows.archived!==null) {
+      const insertArchived=out.prepare('INSERT INTO task_archive VALUES (?, ?, ?)');
+      for (const row of rows.archived) insertArchived.run(row.id,row.archived_at,row.data);
+    }
     const insertAudit=out.prepare('INSERT INTO task_removal_audit VALUES (?, ?, ?, ?)');
     for (const row of rows.audit) insertAudit.run(row.id,row.reference,row.removed_at,row.scope);
     const insertCopy=out.prepare('INSERT INTO task_draft_copies VALUES (?, ?, ?, ?)');
@@ -857,11 +892,11 @@ function summarizeExclusions(entries) {
   return EXCLUSION_ORDER.filter(category=>counts.has(category)).map(category=>({category,count:counts.get(category)}));
 }
 
-function buildManifest({createdAt,database,exclusions,excludedTables}) {
+function buildManifest({createdAt,database,exclusions,excludedTables,schemaVersion}) {
   const excludedNames=excludedTables.map(table=>table.name);
   return {
     format:BACKUP_FORMAT,
-    schemaVersion:BACKUP_SCHEMA_VERSION,
+    schemaVersion,
     mode:BACKUP_MODE,
     createdAt,
     hashAlgorithm:'sha256',
@@ -901,7 +936,9 @@ function validateManifestSchema(manifest) {
     'consistency','database','artifacts','exclusions','excludedTables','limits',
   ],[],codes,'manifest');
   if (manifest.format!==BACKUP_FORMAT) fail('MANIFEST_INVALID','Unsupported backup manifest format.');
-  if (manifest.schemaVersion!==BACKUP_SCHEMA_VERSION) fail('MANIFEST_INVALID','Unsupported backup schema version.');
+  if (manifest.schemaVersion!==BACKUP_SCHEMA_VERSION&&manifest.schemaVersion!==LEGACY_BACKUP_SCHEMA_VERSION) {
+    fail('MANIFEST_INVALID','Unsupported backup schema version.');
+  }
   if (manifest.mode!==BACKUP_MODE) fail('MANIFEST_INVALID','Unsupported backup mode.');
   if (manifest.hashAlgorithm!=='sha256') fail('MANIFEST_INVALID','Unsupported hash algorithm.');
   assertIsoTimestamp(manifest.createdAt,'MANIFEST_INVALID','manifest');
@@ -934,9 +971,10 @@ function validateManifestSchema(manifest) {
   }
   if (!isSha256(db.sha256)) fail('MANIFEST_INVALID','Invalid database sha256.');
   if (db.integrity!=='ok') fail('MANIFEST_INVALID','Database integrity flag is not ok.');
-  assertExactKeys(db.tables,Object.keys(SUPPORTED_TABLES),[],codes,'manifest tables inventory');
-  assertExactKeys(db.tableDigests,Object.keys(SUPPORTED_TABLES),[],codes,'manifest table digests');
-  for (const name of Object.keys(SUPPORTED_TABLES)) {
+  const tables=tablesForVersion(manifest.schemaVersion);
+  assertExactKeys(db.tables,Object.keys(tables),[],codes,'manifest tables inventory');
+  assertExactKeys(db.tableDigests,Object.keys(tables),[],codes,'manifest table digests');
+  for (const name of Object.keys(tables)) {
     if (!isCount(db.tables[name])) fail('MANIFEST_INVALID','Invalid table count in manifest.');
     if (!isSha256(db.tableDigests[name])) fail('MANIFEST_INVALID','Invalid table digest in manifest.');
   }
@@ -960,7 +998,7 @@ function validateManifestSchema(manifest) {
   let previousName=null;
   for (const table of manifest.excludedTables) {
     assertExactKeys(table,['name','rowCount','reason'],[],codes,'manifest excluded table');
-    if (!isTableName(table.name)||Object.hasOwn(SUPPORTED_TABLES,table.name)||table.name.startsWith('sqlite_')||
+    if (!isTableName(table.name)||Object.hasOwn(tables,table.name)||table.name.startsWith('sqlite_')||
         (previousName!==null&&table.name<=previousName)) {
       fail('MANIFEST_INVALID','Invalid excluded table name.');
     }
@@ -1161,9 +1199,9 @@ export async function createWorkspaceBackup({
 
     const dbBound=await readBoundFile(stagedRedactedPath,null,'staged redacted database');
     validateSqliteHeaderBytes(dbBound.bytes,'staged redacted database',{requireDeleteJournal:true});
-    const redacted=readArchiveDatabaseBytes(dbBound.bytes);
+    const redacted=readArchiveDatabaseBytes(dbBound.bytes,projected.schemaVersion);
     const expected={
-      tables:Object.fromEntries(Object.keys(SUPPORTED_TABLES).sort().map(name=>[name,projected.tables[name]])),
+      tables:Object.fromEntries(Object.keys(tablesForVersion(projected.schemaVersion)).sort().map(name=>[name,projected.tables[name]])),
       tableDigests:projected.tableDigests,
       summary:projected.summary,
     };
@@ -1172,6 +1210,7 @@ export async function createWorkspaceBackup({
     }
 
     const manifest=buildManifest({
+      schemaVersion:projected.schemaVersion,
       createdAt,
       database:{byteLength:dbBound.byteLength,sha256:dbBound.sha256,...publicDatabaseFacts(redacted)},
       exclusions,
@@ -1253,7 +1292,7 @@ async function verifyArchiveComponents(manifestBound,digestBytes,readDatabase) {
 
   // A matching checksum proves only that the bytes are the ones the manifest
   // names; it does not make them safe. They are validated in memory only.
-  const verifiedDb=readArchiveDatabaseBytes(dbBound.bytes);
+  const verifiedDb=readArchiveDatabaseBytes(dbBound.bytes,manifest.schemaVersion);
   if (!sameDatabaseFacts(verifiedDb,manifest.database)) {
     fail('BACKUP_CORRUPTED','Backup SQLite contents do not match manifest database summary or table digests.');
   }
@@ -1261,6 +1300,7 @@ async function verifyArchiveComponents(manifestBound,digestBytes,readDatabase) {
   // The manifest must be byte-identical to one regenerated locally from
   // validated values, so duplicate keys or reformatting cannot hide content.
   const regenerated=serializeManifest(buildManifest({
+    schemaVersion:manifest.schemaVersion,
     createdAt:manifest.createdAt,
     database:{byteLength:dbBound.byteLength,sha256:dbBound.sha256,...publicDatabaseFacts(verifiedDb)},
     exclusions:manifest.exclusions,
@@ -1339,7 +1379,7 @@ async function rebuildVerifiedDatabase(verification,stageRoot,dbFilename,onBytes
   const bound=await readBoundFile(stagedPath,null,'staged restored database');
   validateSqliteHeaderBytes(bound.bytes,'staged restored database',{requireDeleteJournal:true});
   if(onBytes)await onBytes(Buffer.from(bound.bytes));
-  const database=readArchiveDatabaseBytes(bound.bytes);
+  const database=readArchiveDatabaseBytes(bound.bytes,verification.manifest.schemaVersion);
   if(!sameDatabaseFacts(database,verification.manifest.database))
     fail('BACKUP_CORRUPTED','Restored SQLite database does not match verified manifest summary or table digests.');
   return {...bound,database};

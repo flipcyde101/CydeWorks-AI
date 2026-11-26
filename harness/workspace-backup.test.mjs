@@ -271,7 +271,7 @@ test('redacted backup excludes credential sentinels in files, DB rows, unknown t
   assert.deepEqual(created.cleanup.residualPaths,[]);
 
   assert.equal(created.manifest.format,BACKUP_FORMAT);
-  assert.equal(created.manifest.schemaVersion,BACKUP_SCHEMA_VERSION);
+  assert.equal(created.manifest.schemaVersion,3,'legacy source retains its verified archive format');
   assert.equal(created.manifest.mode,BACKUP_MODE);
   assert.deepEqual(created.manifest.artifacts,[]);
   assert.deepEqual(created.manifest.excludedTables,[
@@ -732,6 +732,60 @@ async function makeValidArchive(t,prefix,sentinels={}) {
   await writeSyntheticBackup(validBackup,created.archiveBytes);
   return {root,sourceDir,validBackup,created};
 }
+
+test('a disposable rebuild preserves archived task rows and rejects duplicate active identity',async t=>{
+  const root=await makeTempDir(t,'bfe-bak-archived-');
+  const sourceDir=join(root,'source');
+  await mkdir(sourceDir);
+  const {db,acceptedTask,artifactHash}=await seedDisposableWorkspace(sourceDir);
+  const archivedAt='2026-11-18T11:00:00.000Z';
+  acceptedTask.version++;
+  acceptedTask.events.push({seq:acceptedTask.version,at:archivedAt,event:'task.archived'});
+  const data=JSON.stringify(acceptedTask);
+  db.exec('CREATE TABLE task_archive (id TEXT PRIMARY KEY, archived_at TEXT NOT NULL, data TEXT NOT NULL)');
+  db.prepare('INSERT INTO task_archive VALUES (?, ?, ?)').run(acceptedTask.id,archivedAt,data);
+  db.prepare('DELETE FROM tasks WHERE id=?').run(acceptedTask.id);
+  db.close();
+
+  const created=await createWorkspaceBackup({sourceDir,publish:false,now:()=>SYNTHETIC_TIME});
+  assert.equal(created.manifest.schemaVersion,BACKUP_SCHEMA_VERSION);
+  assert.equal(created.manifest.database.tables.task_archive,1);
+  assert.equal(created.manifest.database.tables.tasks,1);
+  assert.equal(created.manifest.database.summary.taskCount,2);
+  assert.equal(created.manifest.excludedTables.some(table=>table.name==='task_archive'),false);
+  const restored=await restoreWorkspaceBackupBytes(created.archiveBytes);
+  const expectedReceipt=sha256(JSON.stringify(exportReceipt(acceptedTask,{timebase:'run-relative'})));
+  assert.equal(restored.database.summary.receiptHashes[acceptedTask.id],expectedReceipt);
+  assert.deepEqual(restored.database.summary.acceptedArtifactHashes[acceptedTask.id],[artifactHash]);
+  const restoredPath=join(root,'restored.sqlite');
+  await writeFile(restoredPath,restored.restoredDatabase.bytes,{flag:'wx'});
+  const rebuilt=new DatabaseSync(restoredPath,{readOnly:true});
+  try {
+    assert.equal(rebuilt.prepare('SELECT id FROM tasks WHERE id=?').get(acceptedTask.id),undefined);
+    const row=rebuilt.prepare('SELECT archived_at,data FROM task_archive WHERE id=?').get(acceptedTask.id);
+    assert.equal(row.archived_at,archivedAt);
+    const task=JSON.parse(row.data);
+    assert.equal(task.id,acceptedTask.id);
+    assert.equal(task.attempts[0].id,acceptedTask.attempts[0].id);
+    assert.deepEqual(task.events,acceptedTask.events);
+    assert.equal(Object.hasOwn(task,'source'),false);
+  } finally {rebuilt.close();}
+
+  const forged=join(root,'mismatched-archive');
+  await writeSyntheticBackup(forged,created.archiveBytes);
+  await resignArchive(forged,{mutateDb:db=>{
+    db.prepare('UPDATE task_archive SET archived_at=?').run('2026-11-18T12:00:00.000Z');
+  }});
+  await assert.rejects(restoreWorkspaceBackup({backupDir:forged,publish:false}),
+    {message:'Archived task state does not match its final archive event.'});
+
+  const source=new DatabaseSync(join(sourceDir,'workspace.sqlite'));
+  try {
+    source.prepare('INSERT INTO tasks VALUES (?, ?, ?)').run(acceptedTask.id,archivedAt,data);
+  } finally {source.close();}
+  await assert.rejects(createWorkspaceBackup({sourceDir,publish:false}),
+    {code:'UNSUPPORTED_WORKSPACE_SCHEMA',message:'Active and archived tasks must have distinct identifiers.'});
+});
 
 // Applies a synthetic tamper and re-signs the archive so only the verifier's own checks can reject it.
 async function resignArchive(dir,{mutateDb,mutateManifest,rawManifest}={}) {
