@@ -375,7 +375,7 @@ function* briefPassages(proposal) {
   let pending = '';
   for (const {segment} of briefSentenceSegmenter.segment(proposal)) {
     // Older proposals sometimes place citations just after the sentence punctuation.
-    const trailingRefs = pending.trim() && !/[\r\n\u2028\u2029][ \t]*$/.test(pending)
+    const trailingRefs = pending.trim() && !/[\r\n\v\f\u0085\u2028\u2029]\s*$/.test(pending)
       ? segment.match(/^(?:[ \t]*\[\d+\])+(?:[ \t]*[.!?])?[ \t]*/)?.[0] : null;
     if (trailingRefs) {
       pending += trailingRefs;
