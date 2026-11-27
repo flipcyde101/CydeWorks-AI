@@ -31,6 +31,8 @@ export function createQualifiedPairStaging({database,taskId,scopeHash,sourcePath
     const binding={requestId:job.requestId,scopeHash:job.scopeHash,role:'builder',cleanup:'verified'};
     if(replay?.outcome==='stopped'&&replay.terminal?.cleanup==='verified'&&['not-dispatched','settled'].includes(replay.terminal.modelOutcome))
       return {...binding,outcome:'stopped',receiptId:replay.terminal.receiptId};
+    if(replay?.outcome==='failed'&&replay.terminal?.cleanup==='verified'&&replay.terminal.modelOutcome==='settled')
+      return {...binding,outcome:'failed',receiptId:replay.terminal.receiptId};
     const proof=builderProof(replay);
     return proof?{...binding,outcome:'passed',receiptId:proof.receiptId,artifactHash:proof.artifact.artifactHash}:null;
   };

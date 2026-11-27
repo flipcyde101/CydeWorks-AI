@@ -26,6 +26,8 @@ function workerResult(job,outcome,operatorStop,builderReceiptId) {
   if(operatorStop||outcome.outcome==='stopped') {
     return {status:'stopped',receipt:{requestId:job.requestId,receiptId:outcome.receiptId,outcome:'stopped',cleanup:'verified'}};
   }
+  if(job.role==='builder'&&outcome.outcome==='failed')
+    return {status:'failed',receipt:{requestId:job.requestId,receiptId:outcome.receiptId,outcome:'failed',cleanup:'verified'}};
   if(outcome.outcome!=='passed'||!validHash(outcome.artifactHash)||outcome.reviewedArtifactHash!==job.reviewedArtifactHash)
     return {status:'failed'};
   return {status:'succeeded',artifactHash:outcome.artifactHash,
@@ -129,7 +131,7 @@ export function createSwarmDispatch({coordinator,runner,localRoute}) {
     catch {return view(id);}
     if(outcome?.reviewedArtifactHash!==job.reviewedArtifactHash)return view(id);
     const result=workerResult(job,outcome,false,built.receipt?.receiptId);
-    if(result.status!=='succeeded'&&result.status!=='stopped')return view(id);
+    if(result.status!=='succeeded'&&result.status!=='stopped'&&!(recoveringBuilder&&result.status==='failed'&&result.receipt))return view(id);
     coordinator.recoverCompletedWorker(id,node.id,result,{role,expectedVersion:state.version,scopeHash:job.scopeHash});
     return view(id);
   }

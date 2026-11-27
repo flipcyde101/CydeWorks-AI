@@ -21,13 +21,14 @@ function storedReceipt(body) {
 function checkedReceipt(id,plan,node,states,status,receipt) {
   const proofRequired=['succeeded','stopped'].includes(status);
   if(!proofRequired&&receipt===null)return null;
+  const failedBuilder=status==='failed'&&node.role==='builder';
   const reviewsArtifact=node.role==='reviewer'&&status==='succeeded';
   const keys=reviewsArtifact?'cleanup,outcome,receiptId,requestId,reviewedArtifactHash':'cleanup,outcome,receiptId,requestId';
   const builder=states.find(item=>item.node_id===plan.nodes.find(item=>item.role==='builder')?.id);
   const builderReceipt=node.role==='reviewer'&&builder?storedReceipt(builder.receipt):null;
-  if(!proofRequired||!receipt||typeof receipt!=='object'||Object.keys(receipt).sort().join(',')!==keys||
+  if((!proofRequired&&!failedBuilder)||!receipt||typeof receipt!=='object'||Object.keys(receipt).sort().join(',')!==keys||
      receipt.requestId!==workerRequestId(id,node.id)||typeof receipt.receiptId!=='string'||!receiptIdPattern.test(receipt.receiptId)||
-     receipt.cleanup!=='verified'||receipt.outcome!==(status==='succeeded'?'passed':'stopped')||
+     receipt.cleanup!=='verified'||receipt.outcome!==(status==='succeeded'?'passed':status)||
      (node.role==='reviewer'&&(!builderReceipt||receipt.receiptId===builderReceipt.receiptId))||
      (reviewsArtifact&&(!digest.test(builder.artifact)||receipt.reviewedArtifactHash!==builder.artifact)))
     fail('The checked worker receipt needs recovery.');
@@ -37,7 +38,7 @@ function checkedReceipt(id,plan,node,states,status,receipt) {
 
 function stopWins({status,artifactHash,proof},stopRequested) {
   if(!stopRequested||status==='stopped'||status==='unknown')return {status,artifactHash,proof};
-  if(status!=='succeeded')return {status:'unknown',artifactHash:null,proof:null};
+  if(!proof||!['succeeded','failed'].includes(status))return {status:'unknown',artifactHash:null,proof:null};
   return {status:'stopped',artifactHash:null,proof:{
     requestId:proof.requestId,receiptId:proof.receiptId,outcome:'stopped',cleanup:proof.cleanup,
   }};
@@ -322,7 +323,8 @@ export class SwarmCoordinator {
   // Recovery accepts one trusted terminal result for its unchanged claim.
   // It creates neither an approval nor another claim.
   recoverCompletedWorker(id,nodeId,{status,artifactHash=null,receipt},{role,expectedVersion,scopeHash}) {
-    if(status!=='stopped'&&status!=='succeeded')fail('Verified worker completion is required.');
+    if(status!=='stopped'&&status!=='succeeded'&&!(status==='failed'&&role==='builder'&&receipt))
+      fail('Verified worker completion is required.');
     if(status==='succeeded'?(typeof artifactHash!=='string'||!digest.test(artifactHash)):artifactHash!==null)
       fail('The recovered worker artifact is invalid.');
     this.transaction(()=>{
@@ -339,7 +341,7 @@ export class SwarmCoordinator {
       const proof=checkedReceipt(id,plan,spec,before,status,receipt);
       const out=stopWins({status,artifactHash,proof},this.readStop.get(id)?.node_id===nodeId);
       this.#recordOutcome(id,nodeId,out,JSON.stringify(out.proof),'node.recovered');
-      const stage=out.status==='stopped'?'stopped':role==='builder'?'needs-approval':'completed';
+      const stage=out.status==='stopped'?'stopped':out.status==='failed'?'needs-attention':role==='builder'?'needs-approval':'completed';
       this.db.prepare('UPDATE swarm_plans SET status=?,grant_id=NULL WHERE id=?').run(stage,id);
     });
     return this.view(id);

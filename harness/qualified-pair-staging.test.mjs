@@ -144,6 +144,27 @@ test('startup adopts an exact protected builder result and requires a new review
   assert.equal(started,1);
 });
 
+test('startup adopts a settled builder failure without dispatching the reviewer',async t=>{
+  let reads=0,started=0;
+  const {stage,binding,calls}=setup(t,{
+    async startBuilder(){started++;},
+    readBuilder(){
+      if(++reads===1)throw Error('Controller stopped after the terminal write');
+      return {outcome:'failed',terminal:{cleanup:'verified',modelOutcome:'settled',receiptId:'protected-failure'}};
+    },
+  });
+  await approve(stage);
+  assert.equal((await run(stage)).status,'needs-recovery');
+  const restarted=createQualifiedPairStaging(binding);
+  assert.equal((await restarted.recover()).status,'needs-attention');
+  assert.equal(restarted.status().nodes[0].receipt.outcome,'failed');
+  assert.equal(restarted.status().nodes[0].artifactHash,null);
+  assert.equal(restarted.holdsWorker(),false);
+  await assert.rejects(run(restarted),{status:409});
+  assert.equal(started,1);
+  assert.deepEqual(calls,[]);
+});
+
 for(const modelOutcome of ['not-dispatched','settled','unknown']) {
   test('builder Stop after verified guest cleanup with model outcome '+modelOutcome,async t=>{
     let replay=null;

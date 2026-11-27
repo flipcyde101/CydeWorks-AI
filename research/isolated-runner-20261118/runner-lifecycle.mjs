@@ -1,8 +1,20 @@
-import {openSync, writeSync, fsyncSync, closeSync, readFileSync} from 'node:fs';
+import {openSync, writeSync, fsyncSync, closeSync, readFileSync, writeFileSync, linkSync, unlinkSync} from 'node:fs';
 import {createHash, randomUUID} from 'node:crypto';
 import {assertExpectedExistingSession} from './expected-session.mjs';
 
 export const digest = value => createHash('sha256').update(typeof value === 'string' ? value : JSON.stringify(value)).digest('hex');
+
+export function publishTerminalCheckpoint(filename,checkpoint) {
+  const temporary=filename+'.'+randomUUID()+'.pending';
+  const fd=openSync(temporary,'wx',0o600);
+  try {
+    try {
+      writeFileSync(fd,JSON.stringify(checkpoint));
+      fsyncSync(fd);
+    } finally {closeSync(fd);}
+    linkSync(temporary,filename);
+  } finally {unlinkSync(temporary);}
+}
 
 // Exclusive creation is the replay lock. An incomplete journal is never reusable.
 export function claimRun(path, scope) {

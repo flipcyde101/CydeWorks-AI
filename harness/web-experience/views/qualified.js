@@ -5,7 +5,7 @@ import {formatClock,formatDuration} from '../core/format.js';
 const phase = {
   ready:'Ready for approval', starting:'Starting isolated OpenCode', inference:'Waiting for local Qwen',
   checking:'Checking cleanup and the patch', stopping:'Stopping', stopped:'Worker stopped',
-  held:'Recovery required', 'awaiting-pair':'Builder complete', completed:'Checked patch available',
+  held:'Recovery required', failed:'Builder failed', 'awaiting-pair':'Builder complete', completed:'Checked patch available',
 };
 const live = new Set(['starting','inference','checking','stopping']);
 const stagesDone = {ready:0,starting:0,inference:1,checking:2,'awaiting-pair':3,completed:3};
@@ -17,6 +17,7 @@ const explanations = {
   stopping:'Waiting for the host to confirm worker cleanup.',
   stopped:'Worker cleanup is recorded. The interrupted model outcome is unknown.',
   held:'Inspect the saved attempt before starting any new work.',
+  failed:'The attempt ended before a checked patch was available.',
   'awaiting-pair':'Open Agents to check the reviewer and finish the pair.',
   completed:'The checked patch is available for review.',
 };

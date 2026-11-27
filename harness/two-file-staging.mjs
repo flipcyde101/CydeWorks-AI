@@ -121,13 +121,15 @@ export function createTwoFileStaging(env=process.env,{workspaceBusy}={}) {
     }
     if(existing) {
       const stopped=existing.outcome==='stopped';
-      return {...details,phase:stopped?'stopped':'held',generation:null,startedAt:existing.startedAt,
+      const failed=existing.outcome==='failed';
+      return {...details,phase:stopped?'stopped':failed?'failed':'held',generation:null,startedAt:existing.startedAt,
         terminal:existing.terminal,reason:stopped?{
           'not-dispatched':'Worker cleanup verified before the model request.',
           settled:'Worker cleanup and model settlement verified.',
           unknown:'Worker cleanup verified. The interrupted model outcome is unknown.',
         }[existing.terminal.modelOutcome]:
-          'Recover the existing attempt before any new work.'};
+          failed?'The builder did not produce a checked patch. Worker cleanup and model settlement are verified.':
+            'Recover the existing attempt before any new work.'};
     }
     return {...details,phase:'ready',generation:null};
   }

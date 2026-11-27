@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
+import {syncBuiltinESMExports} from 'node:module';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import test from 'node:test';
@@ -55,6 +57,41 @@ test('Stop during checking keeps settled inference only with the recorded propos
       assert.equal(saved.terminal.receiptId,receiptId);
     }
   }
+});
+
+test('a settled verifier rejection replays a failed receipt without publishing a patch',async t=>{
+  const {input,reservation}=await stage(t);
+  const receiptId=reservation.journal.id;
+  try {
+    reservation.journal.append({state:'proposal',fileDigests:input.snapshot.fileDigests,usage:{}});
+    reservation.recordInterruption({operatorStop:false,cleanup:'verified',modelSettled:true});
+  } finally {reservation.close();}
+  const saved=inspectOwnedFixture(input);
+  assert.equal(saved.outcome,'failed');
+  assert.equal(saved.terminal.receiptId,receiptId);
+  assert.equal(saved.result,null);
+});
+
+test('an unflushed Stop checkpoint is invisible and retains the builder hold',async t=>{
+  const {input,reservation}=await stage(t,{modelIntent:false});
+  const flush=fs.fsyncSync;
+  let checked=false;
+  fs.fsyncSync=fd=>{
+    const directory=join(input.journalPath,'..');
+    const anchor=fs.readdirSync(directory).find(name=>name.endsWith('.pending')||name.endsWith('.stopped'));
+    if(anchor&&fs.statSync(join(directory,anchor)).ino===fs.fstatSync(fd).ino){
+      checked=true;
+      assert.equal(inspectOwnedFixture(input).outcome,'held');
+      throw Error('synthetic builder checkpoint flush failure');
+    }
+    return flush(fd);
+  };
+  syncBuiltinESMExports();
+  try {
+    assert.throws(()=>reservation.recordInterruption({operatorStop:true,cleanup:'verified'}),/synthetic builder checkpoint flush failure/);
+    assert.equal(checked,true);
+  } finally {fs.fsyncSync=flush;syncBuiltinESMExports();reservation.close();}
+  assert.equal(inspectOwnedFixture(input).outcome,'held');
 });
 
 test('explicit Stop with confirmed cleanup replays with an unknown model outcome', async t => {

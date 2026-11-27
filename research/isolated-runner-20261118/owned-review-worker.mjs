@@ -1,7 +1,7 @@
 import {randomUUID} from 'node:crypto';
-import {closeSync,constants,fstatSync,fsyncSync,linkSync,lstatSync,openSync,readSync,unlinkSync,writeFileSync} from 'node:fs';
+import {closeSync,constants,fstatSync,lstatSync,openSync,readSync} from 'node:fs';
 import {isAbsolute,join} from 'node:path';
-import {claimRun,digest,reconcileClaimText} from './runner-lifecycle.mjs';
+import {claimRun,digest,publishTerminalCheckpoint,reconcileClaimText} from './runner-lifecycle.mjs';
 import {modelName,prepareTwoFileReviewScope,requestLocalReview} from './owned-qwen.mjs';
 import {isLauncherModelRoute} from './owned-model-connection.mjs';
 import {digestIdentity,LOCAL_QWEN_REVIEW_PROFILE,validateOwnedIdentity} from './opencode-stop-wsl.mjs';
@@ -30,18 +30,6 @@ function readSnapshot(path,maximum) {
       throw Error('The review snapshot changed.');
     return new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes.subarray(0,used));
   } finally {closeSync(fd);}
-}
-
-function publishCheckpoint(path,checkpoint) {
-  const temporary=path+'.'+randomUUID()+'.pending';
-  const fd=openSync(temporary,'wx',0o600);
-  try {
-    try {
-      writeFileSync(fd,JSON.stringify(checkpoint));
-      fsyncSync(fd);
-    } finally {closeSync(fd);}
-    linkSync(temporary,path+'.complete');
-  } finally {unlinkSync(temporary);}
 }
 
 function journalScope(job,scope,route) {
@@ -103,7 +91,7 @@ export async function executeOwnedReviewer({job,artifact,host,route,journalDirec
   const scope=prepareTwoFileReviewScope({patch,artifactHash,layout});
   const path=workerJournal(journalDirectory,requestId);
   const journal=claimRun(path,journalScope(job,scope,route));
-  const checkpoint=()=>publishCheckpoint(path,journal.checkpoint());
+  const checkpoint=()=>publishTerminalCheckpoint(path+'.complete',journal.checkpoint());
   const nonce=randomUUID();
   const receipt={requestId,role:'reviewer',scopeHash,receiptId:journal.id};
   let worker,workerCleanup='unknown',modelOutcome='not-dispatched',proposal,intent=false,releaseMismatch=false;
