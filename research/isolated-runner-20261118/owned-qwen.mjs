@@ -82,7 +82,7 @@ export function readCompletedLocalReply(reply,receipt) {
   const choice=body?.choices?.[0];
   const message=choice?.message;
   if(body?.model!==modelName||body.choices?.length!==1||choice?.finish_reason!=='stop'||
-     typeof message?.content!=='string'||Buffer.byteLength(message.content)>2400||
+     typeof message?.content!=='string'||!message.content.isWellFormed()||Buffer.byteLength(message.content)>2400||
      message.function_call!=null||(message.tool_calls!=null&&(!Array.isArray(message.tool_calls)||message.tool_calls.length)))
     throw Error('Local model returned an incomplete two-file response.');
   const usage={};

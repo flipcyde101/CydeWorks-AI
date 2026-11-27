@@ -120,6 +120,13 @@ test('only settled model replies without tool or legacy function calls can be re
     assert.throws(()=>worker.readCompletedLocalReply(reply(fields),receipt),/incomplete/);
 });
 
+test('valid outer JSON cannot relay an unpaired Unicode scalar inside the raw opinion',()=>{
+  const content='{"verdict":"looks-correct","comment":"'+String.fromCharCode(0xd800)+'","comment":"Bounded opinion"}';
+  const body=JSON.stringify({model:worker.modelName,choices:[{finish_reason:'stop',message:{content}}]});
+  assert.equal(body.isWellFormed(),true);
+  assert.throws(()=>worker.readCompletedLocalReply({body},{state:'settled',completed:1,dispatched:1}),/incomplete/);
+});
+
 test('the broker rejects malformed upstream UTF-8 before the candidate review text is read',async t=>{
   const content='{"verdict":"looks-correct","comment":"synthetic opinion"}';
   const payload=Buffer.from(JSON.stringify({model:worker.modelName,
