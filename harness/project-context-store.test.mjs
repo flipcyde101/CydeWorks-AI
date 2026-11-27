@@ -144,3 +144,35 @@ test('an uncertain entry commit invalidates the running store until committed st
   const restored=openStoredProjectContext(db,{clock:()=>1000});
   assert.equal(restored.listEntries({projectId})[0].status,'revoked');
 });
+
+test('stored journal boundaries reject invalid clocks, gaps, and timestamps in the wrong order',async()=>{
+  const {openStoredProjectContext}=await import('./project-context-store.mjs');
+  const corruptions=[
+    'UPDATE project_context_checkpoint SET sequence=-1',
+    'UPDATE project_context_checkpoint SET observed_at=-1',
+    'UPDATE project_context_events SET sequence=3 WHERE sequence=2',
+    'UPDATE project_context_events SET observed_at=-1 WHERE sequence=1',
+    'UPDATE project_context_events SET observed_at=1101 WHERE sequence=2',
+    'UPDATE project_context_events SET observed_at=999 WHERE sequence=2',
+    "UPDATE project_context_events SET operation='getEntry' WHERE sequence=2",
+  ];
+  for(const sql of corruptions){
+    const db=new DatabaseSync(':memory:');
+    try {
+      let now=1000;
+      const store=openStoredProjectContext(db,{clock:()=>now});
+      const entry=store.registerEntry(createInput());
+      now=1100;
+      store.approveEntry(approval(entry));
+      db.exec(sql);
+      assert.throws(()=>openStoredProjectContext(db,{clock:()=>now}),/reviewed context journal/i,sql);
+    } finally {db.close();}
+  }
+  const db=new DatabaseSync(':memory:');
+  try {
+    for(const invalid of [-1,1.5,Number.NaN]){
+      const store=openStoredProjectContext(db,{clock:()=>invalid});
+      assert.throws(()=>store.listEntries({projectId}),/context storage/i);
+    }
+  } finally {db.close();}
+});
