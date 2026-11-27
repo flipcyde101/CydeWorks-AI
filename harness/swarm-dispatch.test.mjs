@@ -263,6 +263,32 @@ test('restart adopts one bound reviewer completion without a second dispatch',as
   assert.equal(calls.length,2);
 });
 
+test('a verified stopped reviewer receipt can resolve a restart hold',async t=>{
+  let finish,receipt;
+  const {dispatcher,reopen,calls}=await setup(t,job=>{
+    if(job.role==='builder')return completed(job);
+    receipt={...completed(job),outcome:'stopped',artifactHash:null};
+    return new Promise(resolve=>{finish=()=>resolve(receipt);});
+  },{durable:true,recoverReview:()=>receipt});
+  const draft=dispatcher.create(plan());
+  approve(dispatcher,draft);
+  await dispatcher.runNext(draft.id,sourceHash);
+  const inflight=dispatcher.runNext(draft.id,sourceHash);
+  try {
+    const restarted=reopen();
+    restarted.recoverInterrupted();
+    assert.equal(restarted.view(draft.id).status,'needs-recovery');
+    const result=await restarted.recoverReview(draft.id);
+    assert.equal(result.status,'stopped');
+    assert.equal(result.nodes[1].receipt.outcome,'stopped');
+    assert.equal(result.nodes[1].artifactHash,null);
+  } finally {
+    finish();
+    await inflight;
+  }
+  assert.equal(calls.length,2);
+});
+
 test('durable Stop precedes the signal and wins over a completed review recovered after restart',async t=>{
   let resume,receipt,restarted,stopObserved;
   const {dispatcher,reopen,calls}=await setup(t,job=>{
