@@ -51,7 +51,7 @@ export function decodeReviewOpinion(raw) {
   try {
     if(typeof raw!=='string'||Buffer.byteLength(raw)>2400)throw Error();
     const opinion=JSON.parse(raw);
-    if(!opinion||Array.isArray(opinion)||Object.keys(opinion).sort().join(',')!=='comment,verdict'||
+    if(Object.keys(opinion).sort().join(',')!=='comment,verdict'||
        !['looks-correct','needs-review'].includes(opinion.verdict)||typeof opinion.comment!=='string'||
        !opinion.comment.trim()||opinion.comment.length>500||!opinion.comment.isWellFormed()||
        /[\x00-\x1f\x7f-\x9f]/u.test(opinion.comment))throw Error();
@@ -59,6 +59,38 @@ export function decodeReviewOpinion(raw) {
   } catch {
     throw Error('The local model did not return a bounded review opinion.');
   }
+}
+
+// The peer inspector can take time. Recheck the grant before the HTTP agent
+// receives a socket and can send any portion of the model request.
+export function connectApprovedReviewPeer(connect,authorize,onRelease) {
+  return (options,finish)=>connect(options,(error,socket)=>{
+    if(error)return finish(error);
+    try {authorize();onRelease();}
+    catch {
+      socket.destroy();
+      return finish(Error('Review approval changed before prompt dispatch.'));
+    }
+    return finish(null,socket);
+  });
+}
+
+export function readCompletedLocalReply(reply,receipt) {
+  if(receipt.state!=='settled'||receipt.completed!==1||receipt.dispatched!==1)
+    throw Error('The local model response did not settle exactly once.');
+  const body=JSON.parse(reply.body);
+  const choice=body?.choices?.[0];
+  const message=choice?.message;
+  if(body?.model!==modelName||body.choices?.length!==1||choice?.finish_reason!=='stop'||
+     typeof message?.content!=='string'||Buffer.byteLength(message.content)>2400||
+     message.function_call!=null||(message.tool_calls!=null&&(!Array.isArray(message.tool_calls)||message.tool_calls.length)))
+    throw Error('Local model returned an incomplete two-file response.');
+  const usage={};
+  for(const key of ['prompt_tokens','completion_tokens','total_tokens']) {
+    const amount=body.usage?.[key];
+    if(Number.isSafeInteger(amount)&&amount>=0)usage[key]=amount;
+  }
+  return {text:message.content,usage};
 }
 
 export function requestLocalProposal({host,identity,route,scope,signal,claim}) {
@@ -91,14 +123,21 @@ async function requestOwnedAnswer({host, identity, route, scope, signal, claim, 
   const request = await expect('model-request');
   if (request.promptDigest !== scope.promptDigest) throw Error('OpenCode requested a different scope.');
   signal.throwIfAborted();
+  let peerReleased=false;
+  const connectUpstream=review?connectApprovedReviewPeer(route.connectUpstream,()=>{
+    signal.throwIfAborted();
+    authorize();
+  },()=>{peerReleased=true;}):route.connectUpstream;
   const broker = await createInferenceBroker(route.endpoint, {signal, model:modelName,
-    connectUpstream:route.connectUpstream, maxRequests:1});
+    connectUpstream,maxRequests:1});
   try {
     // The journal records intent before any outbound bytes. The receiver,
     // model and user message are chosen from the approved host scope.
     signal.throwIfAborted();
     authorize?.();
     claim.beginModelIntent(request.promptDigest);
+    signal.throwIfAborted();
+    authorize?.();
     const reply = await callBroker(broker, {model:modelName, stream:false,
       temperature:0, chat_template_kwargs:{enable_thinking:false},
       response_format:{type:'json_object'}, messages:[{role:'user', content:scope.prompt}]}, signal, 512);
@@ -111,22 +150,16 @@ async function requestOwnedAnswer({host, identity, route, scope, signal, claim, 
       throw Error('Local model request returned HTTP '+reply.status+' ('+
         (peer.reason??peer.stage)+', '+settlement.evidence+').');
     }
-    const body = JSON.parse(reply.body);
-    const choice = body.choices?.[0];
-    if (body.model !== modelName || body.choices?.length !== 1 || choice?.finish_reason !== 'stop' ||
-        typeof choice.message?.content !== 'string' || Buffer.byteLength(choice.message.content) > 2400 ||
-        choice.message.tool_calls?.length) throw Error('Local model returned an incomplete two-file response.');
-    const text = choice.message.content;
+    await broker.close();
+    signal.throwIfAborted();
+    const receipt=broker.settlement();
+    const {text,usage}=readCompletedLocalReply(reply,receipt);
     const opinion=review?decodeReviewOpinion(text):null;
     const candidate=review?null:validateProposal(text,scope.original);
-    const usage = {};
-    for (const key of ['prompt_tokens','completion_tokens','total_tokens']) {
-      const amount = body.usage?.[key];
-      if (Number.isSafeInteger(amount) && amount >= 0) usage[key] = amount;
-    }
     host.sendModelMessage(identity, {type:'completion', text, finish:'stop', usage});
     const proposal = await expect('proposal');
     if (proposal.text !== text) throw Error('The OpenCode result differed from the local model response.');
+    signal.throwIfAborted();
     let written;
     if(review)await expect('review-done');
     else {
@@ -136,11 +169,7 @@ async function requestOwnedAnswer({host, identity, route, scope, signal, claim, 
           fileNames.some(name => written.fileDigests[name] !== sha(candidate[name])))
         throw Error('The isolated workspace did not reproduce the approved candidate.');
     }
-    await broker.close();
     signal.throwIfAborted();
-    const receipt = broker.settlement();
-    if (receipt.state !== 'settled' || receipt.completed !== 1 || receipt.dispatched !== 1)
-      throw Error('The local model response did not settle exactly once.');
     if(review) {
       const opinionHash=sha(text);
       claim.append({state:'review-opinion',reviewedArtifactHash:scope.artifactHash,opinionHash,usage});
@@ -148,5 +177,13 @@ async function requestOwnedAnswer({host, identity, route, scope, signal, claim, 
     }
     claim.append({state:'proposal', fileDigests:written.fileDigests, usage});
     return {candidate, fileDigests:written.fileDigests, usage, receipt};
-  } finally { await broker.close(); }
+  } finally {
+    await broker.close();
+    if(review) {
+      const facts=broker.settlement();
+      const modelOutcome=!peerReleased?'not-dispatched'
+        : facts.closed&&facts.state==='settled'&&facts.dispatched===1&&facts.completed===1?'settled':'unknown';
+      claim.recordModelSettlement?.(modelOutcome);
+    }
+  }
 }

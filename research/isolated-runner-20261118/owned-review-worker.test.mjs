@@ -30,6 +30,7 @@ async function setup(t,{cleanup='verified',review,authorize=()=>{}}={}) {
     const {prepareTwoFileReviewScope}=await import('./owned-qwen.mjs');
     const {promptDigest}=prepareTwoFileReviewScope({patch,artifactHash});
     claim.beginModelIntent(promptDigest);
+    claim.recordModelSettlement?.('settled');
     return {reviewedArtifactHash:boundHash,opinionHash:digest('synthetic opinion'),opinion:{verdict:'looks-correct',comment:'SYNTHETIC_COMMENT'},
       receipt:{state:'settled',dispatched:1,completed:1}};
   });
@@ -52,7 +53,7 @@ test('the host journals the reviewer identity, verifies cleanup and refuses a se
   const journal=readFileSync(join(journalDirectory,files[0]),'utf8');
   assert.doesNotMatch(journal,/SYNTHETIC_COMMENT|diff --git/);
   const rows=journal.trim().split('\n').map(line=>JSON.parse(line));
-  assert.deepEqual(rows.map(row=>row.state),['claimed','launching','owned','model-intent','review-completed']);
+  assert.deepEqual(rows.map(row=>row.state),['claimed','launching','owned','model-intent','review-model-settlement','review-completed']);
   assert.equal(rows[0].scope.requestId,input.job.requestId);
   assert.equal(rows[0].scope.artifactHash,artifactHash);
   assert.equal(result.receiptId,rows[0].id);
@@ -86,6 +87,17 @@ test('the held worker cannot release after approval vanishes during setup',async
   assert.deepEqual(events,['start','stop']);
 });
 
+test('the held worker rechecks approval after its identity is durably recorded',async t=>{
+  let checks=0;
+  const {run,calls,journalDirectory}=await setup(t,{authorize(){if(++checks===3)throw Error('Approval expired');}});
+  assert.equal((await run()).outcome,'failed');
+  assert.deepEqual(calls,['start','stop']);
+  const path=join(journalDirectory,readdirSync(journalDirectory)[0]);
+  const rows=readFileSync(path,'utf8').trim().split('\n').map(line=>JSON.parse(line));
+  assert.ok(rows.some(row=>row.state==='owned'));
+  assert.ok(rows.every(row=>row.state!=='model-intent'));
+});
+
 test('a release with a different identity keeps the worker slot held',async t=>{
   const {run,input,calls}=await setup(t);
   const host={...input.host,async start(args){
@@ -104,4 +116,33 @@ test('artifact metadata cannot replace the owned route, signal, or journal autho
     authorize:()=>assert.fail('artifact supplied authority')};
   assert.equal((await run({artifact})).outcome,'passed');
   assert.deepEqual(calls,['start','released','model','stop']);
+});
+
+test('Stop after model intent keeps the host held when guest termination is the only proof',async t=>{
+  const {prepareTwoFileReviewScope}=await import('./owned-qwen.mjs');
+  const setupRun=await setup(t,{review:async ({claim})=>{
+    claim.beginModelIntent(prepareTwoFileReviewScope({patch,artifactHash}).promptDigest);
+    setupRun.control.abort();
+    throw Error('connection ended');
+  }});
+  const result=await setupRun.run();
+  assert.equal(result.outcome,'unknown');
+  assert.equal(result.cleanup,'unknown');
+  const path=join(setupRun.journalDirectory,readdirSync(setupRun.journalDirectory)[0]);
+  const terminal=JSON.parse(readFileSync(path,'utf8').trim().split('\n').at(-1));
+  assert.equal(terminal.workerCleanup,'verified');
+  assert.equal(terminal.modelOutcome,'unknown');
+});
+
+test('a positively undispatched model attempt can settle Stop once the guest exits',async t=>{
+  const {prepareTwoFileReviewScope}=await import('./owned-qwen.mjs');
+  const setupRun=await setup(t,{review:async ({claim})=>{
+    claim.beginModelIntent(prepareTwoFileReviewScope({patch,artifactHash}).promptDigest);
+    setupRun.control.abort();
+    claim.recordModelSettlement?.('not-dispatched');
+    throw Error('peer refused');
+  }});
+  const result=await setupRun.run();
+  assert.equal(result.outcome,'stopped');
+  assert.equal(result.cleanup,'verified');
 });

@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import {once} from 'node:events';
+import {createServer} from 'node:http';
+import {createInferenceBroker} from '../../harness/inference-broker.mjs';
 import {digest} from './runner-lifecycle.mjs';
 import {ownedModelRoute} from './owned-model-connection.mjs';
+import {callBroker} from './pilot.mjs';
 import * as worker from './owned-qwen.mjs';
 
 const fixturePatch = (prefix='') => ['limits.py','measurement.py'].map(file=>[
@@ -60,4 +64,87 @@ test('review approval is rechecked at model intent after the worker requests the
     claim:{beginModelIntent:()=>assert.fail('unexpected intent')}}),/no longer current/);
   assert.equal(checks,2);
   assert.deepEqual(frames.map(frame=>frame.type),['scope']);
+});
+
+test('review rechecks the grant after the model-intent journal write',async()=>{
+  let reads=0,recorded=false;
+  const expected=worker.prepareTwoFileReviewScope({patch,artifactHash});
+  const host={readModelMessage:async()=>++reads===1?{type:'ready'}:{type:'model-request',promptDigest:expected.promptDigest},
+    sendModelMessage(_identity,message){assert.equal(message.type,'scope');}};
+  await assert.rejects(worker.requestLocalReview({host,identity:{},route:model(45123),patch,artifactHash,
+    signal:new AbortController().signal,authorize(){if(recorded)throw Error('Grant expired while persisting');},
+    claim:{beginModelIntent(){recorded=true;}}}),/expired while persisting/);
+  assert.equal(recorded,true);
+});
+
+test('a verified peer receives no upstream request socket after approval expires during connection',()=>{
+  let connected,released=false,destroyed=false;
+  const socket={destroy(){destroyed=true;}};
+  const gate=worker.connectApprovedReviewPeer((_options,callback)=>{connected=callback;},
+    ()=>{throw Error('approval expired');},()=>{released=true;});
+  let result;
+  gate({},(error,value)=>{result={error,value};});
+  connected(null,socket);
+  assert.match(result.error.message,/approval/i);
+  assert.equal(result.value,undefined);
+  assert.equal(destroyed,true);
+  assert.equal(released,false);
+});
+
+test('review prompt and opinion accept their exact byte and character limits',()=>{
+  const scope=worker.prepareTwoFileReviewScope({patch,artifactHash});
+  const scopeFrame={op:'model-data',nonce:'f'.repeat(36),
+    message:{type:'scope',mode:'review',request:scope.request,fileDigests:scope.fileDigests}};
+  const room=3500-Buffer.byteLength(JSON.stringify(scopeFrame))-1;
+  const limitPatch=patch+'+'+'a'.repeat(room-1);
+  assert.ok(worker.prepareTwoFileReviewScope({patch:limitPatch,artifactHash:digest(limitPatch)}));
+  assert.throws(()=>worker.prepareTwoFileReviewScope({patch:limitPatch+'a',artifactHash:digest(limitPatch+'a')}),/checked patch/i);
+  const opinion={verdict:'looks-correct',comment:'x'.repeat(500)};
+  const text=JSON.stringify(opinion).padEnd(2400);
+  assert.deepEqual(worker.decodeReviewOpinion(text),opinion);
+  assert.throws(()=>worker.decodeReviewOpinion(text+' '),/review opinion/i);
+  assert.throws(()=>worker.decodeReviewOpinion(Buffer.from(JSON.stringify(opinion))),/review opinion/i);
+});
+
+test('only settled model replies without tool or legacy function calls can be relayed',()=>{
+  const receipt={state:'settled',completed:1,dispatched:1};
+  const content='{"verdict":"looks-correct","comment":"Scoped opinion."}';
+  const reply=fields=>({body:JSON.stringify({model:worker.modelName,choices:[{finish_reason:'stop',message:{content,...fields}}],
+    usage:{prompt_tokens:8,completion_tokens:4,total_tokens:12}})});
+  assert.deepEqual(worker.readCompletedLocalReply(reply({tool_calls:[]}),receipt),
+    {text:content,usage:{prompt_tokens:8,completion_tokens:4,total_tokens:12}});
+  assert.throws(()=>worker.readCompletedLocalReply(reply({}),{...receipt,state:'unknown'}),/settle/);
+  for(const fields of [{tool_calls:[{id:'unknown'}]},{tool_calls:'unexpected'},{function_call:{name:'unknown'}}])
+    assert.throws(()=>worker.readCompletedLocalReply(reply(fields),receipt),/incomplete/);
+});
+
+test('the broker rejects malformed upstream UTF-8 before the candidate review text is read',async t=>{
+  const content='{"verdict":"looks-correct","comment":"synthetic opinion"}';
+  const payload=Buffer.from(JSON.stringify({model:worker.modelName,
+    choices:[{index:0,finish_reason:'stop',message:{content}}]}));
+  const provider=createServer((request,response)=>{
+    request.resume();
+    response.writeHead(200,{'Content-Type':'application/json'});
+    response.end(payload);
+  });
+  provider.listen(0,'127.0.0.1');
+  await once(provider,'listening');
+  t.after(()=>new Promise(resolve=>provider.close(resolve)));
+  const upstream='http://127.0.0.1:'+provider.address().port;
+  const getReply=async()=>{
+    const signal=AbortSignal.timeout(3000);
+    const broker=await createInferenceBroker(upstream,{model:worker.modelName,maxRequests:1,signal});
+    try {
+      const reply=await callBroker(broker,{model:worker.modelName,stream:false,
+        messages:[{role:'user',content:'synthetic'}]},signal);
+      return {reply,settlement:broker.settlement()};
+    } finally {await broker.close();}
+  };
+  const valid=await getReply();
+  assert.equal(worker.readCompletedLocalReply(valid.reply,valid.settlement).text,content);
+  payload[payload.indexOf('synthetic opinion')]=0xff;
+  const malformed=await getReply();
+  assert.equal(malformed.reply.status,200);
+  assert.equal(malformed.settlement.state,'unknown');
+  assert.throws(()=>worker.readCompletedLocalReply(malformed.reply,malformed.settlement),/settle/);
 });

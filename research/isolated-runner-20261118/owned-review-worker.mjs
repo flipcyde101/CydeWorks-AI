@@ -28,7 +28,7 @@ export async function executeOwnedReviewer({job,artifact,host,route,journalDirec
   });
   const nonce=randomUUID();
   const receipt={requestId,role:'reviewer',scopeHash,receiptId:journal.id};
-  let worker,cleanup='unknown',proposal,intent=false,releaseMismatch=false;
+  let worker,workerCleanup='unknown',modelOutcome='not-dispatched',proposal,intent=false,releaseMismatch=false;
   try {
     try {
       journal.beginDispatch(nonce);
@@ -38,35 +38,47 @@ export async function executeOwnedReviewer({job,artifact,host,route,journalDirec
         signal.throwIfAborted();
         authorize();
         journal.append({state:'owned',identity:worker});
+        signal.throwIfAborted();
+        authorize();
       }});
       if(!worker||!released||digestIdentity(released)!==digestIdentity(worker)) {
         releaseMismatch=true;
         throw Error('The released worker did not match its durable identity.');
       }
       signal.throwIfAborted();
-      const claim={...journal,beginModelIntent(promptDigest){
-        journal.beginModelIntent(promptDigest);
-        intent=true;
-      }};
+      const claim={...journal,
+        beginModelIntent(promptDigest){
+          modelOutcome='unknown';
+          journal.beginModelIntent(promptDigest);
+          intent=true;
+        },
+        recordModelSettlement(outcome){
+          if(!intent)return;
+          if(!['not-dispatched','settled','unknown'].includes(outcome))throw Error('Invalid model settlement.');
+          journal.append({state:'review-model-settlement',modelOutcome:outcome});
+          modelOutcome=outcome;
+        },
+      };
       proposal=await requestReview({host,identity:worker,route,patch,artifactHash,layout,signal,claim,authorize});
     } catch {
       // The filesystem claim is retained even when work or publication is uncertain.
     } finally {
       if(worker) {
-        try {if((await host.stopAndVerify(worker)).cleanup==='verified'&&!releaseMismatch)cleanup='verified';}
+        try {if((await host.stopAndVerify(worker)).cleanup==='verified'&&!releaseMismatch)workerCleanup='verified';}
         catch { /* An unconfirmed exit must hold the worker slot. */ }
       }
     }
-    if(cleanup==='verified'&&!signal.aborted&&intent&&proposal?.reviewedArtifactHash===scope.artifactHash&&
+    const cleanup=workerCleanup==='verified'&&modelOutcome!=='unknown'?'verified':'unknown';
+    if(cleanup==='verified'&&!signal.aborted&&modelOutcome==='settled'&&proposal?.reviewedArtifactHash===scope.artifactHash&&
        sha256(proposal.opinionHash)&&['looks-correct','needs-review'].includes(proposal.opinion?.verdict)&&
        proposal.receipt?.state==='settled'&&proposal.receipt.dispatched===1&&proposal.receipt.completed===1) {
       const artifactHash=proposal.opinionHash;
-      journal.append({state:'review-completed',cleanup,reviewedArtifactHash:scope.artifactHash,
+      journal.append({state:'review-completed',cleanup,workerCleanup,modelOutcome,reviewedArtifactHash:scope.artifactHash,
         opinionHash:artifactHash,verdict:proposal.opinion.verdict});
       return {...receipt,cleanup,outcome:'passed',artifactHash,reviewedArtifactHash:scope.artifactHash};
     }
     const outcome=cleanup!=='verified'?'unknown':signal.aborted?'stopped':'failed';
-    journal.append({state:'review-interrupted',cleanup,outcome});
+    journal.append({state:'review-interrupted',cleanup,workerCleanup,modelOutcome,outcome});
     return {...receipt,cleanup,outcome};
   } finally {journal.close();}
 }
