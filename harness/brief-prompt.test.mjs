@@ -333,6 +333,47 @@ test('a copied Work note cannot add citation links or unsafe directional control
   }
 });
 
+test('cited briefs preserve the source of a reported status claim',()=>{
+  const attributed='Sourcing note: Alex wrote that Vendor North confirmed June 6.';
+  const hold='Vendor North email copied by Bea: June 6 is on hold until Friday, pending a deposit.';
+  const work=briefPrompt.prepareWorkCitedBrief(attributed+'\n'+hold);
+  const evaluation=briefPrompt.buildCitedBriefPrompt({
+    taskText:'What booking status is supported?',
+    sourceText:'[1] '+attributed+'\n[2] '+hold,
+  });
+  const encode=(...points)=>JSON.stringify({points,projection:null});
+  const preserving=[
+    {text:attributed,refs:['1']},
+    {text:'North remains on hold until Friday, pending a deposit.',refs:['2']},
+  ];
+  for(const draft of [work.draft,evaluation]){
+    const accepted=briefPrompt.renderCitedBrief(encode(...preserving),draft);
+    assert.match(accepted.proposedAnswer,/Alex wrote that Vendor North confirmed June 6 \[1\]/);
+    assert.match(accepted.proposedAnswer,/on hold until Friday, pending a deposit \[2\]/);
+    for(const promoted of [
+      {text:'Vendor North confirmed June 6.',refs:['1']},
+      {text:'Vendor North has confirmed June 6 but is on hold until Friday due to a pending deposit.',refs:['1','2']},
+      {text:attributed,refs:['1','2']},
+    ]) assert.throws(()=>briefPrompt.renderCitedBrief(encode(promoted),draft),/brief/i);
+  }
+  assert.match(work.instructions,/quote the complete sentence/);
+  assert.match(evaluation.prompt,/quote the complete sentence/);
+});
+
+test('an exact attributed quote keeps its inner punctuation and one citation',()=>{
+  const note='Alex wrote that the status was “Confirmed.”';
+  const {draft}=briefPrompt.prepareWorkCitedBrief(note+'\nAnother note.');
+  const render=text=>briefPrompt.renderCitedBrief(JSON.stringify({
+    points:[{text,refs:['1']}],projection:null,
+  }),draft);
+  assert.equal(render(note).proposedAnswer,'- '+note+' [1].');
+  assert.throws(()=>render('The status was “Confirmed.”'),/brief/i);
+  const unsafe='Alex wrote that the status was “Confirmed [2].”';
+  assert.throws(()=>briefPrompt.renderCitedBrief(JSON.stringify({
+    points:[{text:unsafe,refs:['1']}],projection:null,
+  }),briefPrompt.prepareWorkCitedBrief(unsafe+'\nAnother note.').draft),/brief/i);
+});
+
 test('a grouped point renders only when it exactly quotes the complete cited note',()=>{
   const draft=briefPrompt.buildCitedBriefPrompt({
     taskText:'Summarize trial status.',
