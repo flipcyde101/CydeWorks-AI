@@ -133,6 +133,7 @@ const PROVIDER_STATES = new Set(['fresh', 'stale', 'unknown']);
 // Quota-capable sources in the registered Provider Usage v1 catalog.
 const PROVIDER_QUOTA_SOURCES = new Map([
   ['codex-app-server', {providers: ['codex'], accounts: ['default']}],
+  ['claude-code', {providers: ['claude'], accounts: ['default']}],
   ['t3-status', {providers: ['claude', 'antigravity']}],
   ['t3-grok-bot', {providers: ['grok-bot'], accounts: ['default']}],
   ['antigravity-profile', {providers: ['antigravity'], accounts: ['google-1', 'google-2']}],
