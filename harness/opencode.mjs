@@ -157,7 +157,7 @@ export function createOpenCode({executablePath=executable,workspaceRoot=root,io=
     if(backend==='ollama')return (await provider.models()).map(model=>({...model,backend:'ollama'}));
     throw Error('Choose a supported local model route.');
   },
-  async run(task,{signal,progress,terminal,attemptId,beforeContextDispatch}) {
+  async run(task,{signal,progress,terminal,attemptId,readReviewedContext,beforeContextDispatch}) {
     if(!candidate)throw Error('Set an absolute path to the OpenCode executable.');
     const cited=task.kind==='brief'?prepareWorkCitedBrief(task.source,task.request):null;
     const dir=resolve(workspaceRoot,attemptId);
@@ -172,7 +172,8 @@ export function createOpenCode({executablePath=executable,workspaceRoot=root,io=
     if(!endpoint)throw Error('The selected local model endpoint is unavailable.');
     const briefAgent=task.backend==='llamacpp'&&cited?'cydeworks-brief':null;
     const broker=await brokerFactory(endpoint,{signal,model:task.model,
-      ...(briefAgent?{responseFormat:cited.draft.responseFormat}:{})});
+      ...(briefAgent?{responseFormat:cited.draft.responseFormat}:{}),
+      ...(beforeContextDispatch?{maxRequests:1,beforeUpstreamDispatch:beforeContextDispatch}:{})});
     try {
       const config={
         enabled_providers:['harness-ollama'],model,small_model:model,autoupdate:false,share:'disabled',
@@ -195,7 +196,7 @@ export function createOpenCode({executablePath=executable,workspaceRoot=root,io=
         OPENCODE_DISABLE_DEFAULT_PLUGINS:'true',OPENCODE_DISABLE_LSP_DOWNLOAD:'true',
         OPENCODE_DISABLE_NONINTERACTIVE_TTY:'true'});
       signal.throwIfAborted();
-      const reviewedContext=beforeContextDispatch?.();
+      const reviewedContext=readReviewedContext?.();
       const child=spawnProcess(candidate,['run','--pure','--format','json','--model',model,
         ...(briefAgent?['--agent',briefAgent]:[]),'--file',input,'--title','CydeWorks AI approved task'],{
         cwd:dir,env,windowsHide:true,stdio:['pipe','pipe','pipe'],

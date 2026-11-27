@@ -12,6 +12,29 @@ async function backend(t,handler) {
   return 'http://127.0.0.1:'+server.address().port;
 }
 
+test('revocation blocks a pending model send and an approved send cannot repeat',async t=>{
+  let calls=0,checks=0,revoked=true;
+  const target=await backend(t,(req,res)=>{calls++;req.resume();res.end('{}');});
+  const broker=await createInferenceBroker(target,{model:'synthetic-model',maxRequests:1,
+    beforeUpstreamDispatch(){checks++;if(revoked)throw Error('Synthetic revocation');}});
+  t.after(()=>broker.close());
+  const send=async()=>{
+    const response=await fetch(broker.endpoint+'/v1/chat/completions',{method:'POST',
+      body:JSON.stringify({model:'synthetic-model'}),headers:{'x-cydeworks-local':broker.token}});
+    await response.text();
+    return response.status;
+  };
+  assert.equal(await send(),409);
+  assert.equal(calls,0);
+  assert.equal(broker.settlement().dispatched,0);
+  // Turn the synthetic guard back on to demonstrate the independent one-request limit.
+  revoked=false;
+  assert.equal(await send(),200);
+  assert.equal(await send(),409);
+  assert.equal(calls,1);
+  assert.equal(checks,2);
+});
+
 test('the inference broker blocks redirects without forwarding their location',async t=>{
   let requests=0;
   const target=await backend(t,(_req,res)=>{requests++;res.writeHead(307,{location:'https://example.invalid/private'});res.end();});

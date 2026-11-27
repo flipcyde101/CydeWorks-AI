@@ -303,7 +303,7 @@ function createSseTracker(expectedChoices,tryReserveObservation,releaseObservati
   };
 }
 
-export async function createInferenceBroker(destination,{signal,model,connectUpstream,maxRequests=Infinity,responseFormat}={}) {
+export async function createInferenceBroker(destination,{signal,model,connectUpstream,maxRequests=Infinity,responseFormat,beforeUpstreamDispatch}={}) {
   let target;
   try {target=new URL(destination);} catch {throw Error('Invalid local model endpoint.');}
   if(target.protocol!=='http:'||target.hostname!=='127.0.0.1'||target.username||target.password||
@@ -329,6 +329,8 @@ export async function createInferenceBroker(destination,{signal,model,connectUps
   }
   if(maxRequests!==Infinity && (!Number.isSafeInteger(maxRequests)||maxRequests<1))
     throw Error('Invalid request limit.');
+  if(beforeUpstreamDispatch!==undefined&&typeof beforeUpstreamDispatch!=='function')
+    throw Error('Invalid dispatch guard.');
   let dispatched=0;
   let completedCount=0;
   let unknownCount=0;
@@ -399,6 +401,11 @@ export async function createInferenceBroker(destination,{signal,model,connectUps
       }
       const expectedChoices=parseExpectedChoices(parsed);
       if(dispatched>=maxRequests){rejectedBeforeDispatch++;outgoing.writeHead(409);outgoing.end();return;}
+      try {
+        beforeUpstreamDispatch?.();
+      } catch {
+        rejectedBeforeDispatch++;outgoing.writeHead(409);outgoing.end();return;
+      }
       dispatched++;
 
       if(activeEntries.size>=MAX_ACTIVE_ENTRIES) {

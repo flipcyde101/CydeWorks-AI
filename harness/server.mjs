@@ -426,13 +426,19 @@ async function execute(task, run) {
     const result = await adapter.run({...task,backend}, {
       attemptId:attempt.id,
       signal,
-      ...(run.context?{beforeContextDispatch(){
-        signal.throwIfAborted();
-        const context=reviewedContext(run.context);
-        contextEntries=context.entryContents.map(content=>content.replace(/\r\n?/g,'\n').trim());
-        recordDispatch();
-        return context.promptText;
-      }}:{}),
+      ...(run.context?{
+        readReviewedContext(){
+          signal.throwIfAborted();
+          const context=reviewedContext(run.context);
+          contextEntries=context.entryContents.map(content=>content.replace(/\r\n?/g,'\n').trim());
+          return context.promptText;
+        },
+        beforeContextDispatch(){
+          signal.throwIfAborted();
+          reviewedContext(run.context);
+          recordDispatch();
+        },
+      }:{}),
       progress(chars) { if (chars !== run.chars) { run.chars=chars; run.lastActivity=now(); } },
       terminal(message) { addTerminal(run,message); },
     });

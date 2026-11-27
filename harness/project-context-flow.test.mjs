@@ -160,7 +160,9 @@ test('HTTP task context is reviewed for one scope and denied if revoked before d
 test('OpenCode adds the exact reviewed context to stdin prompt only when supplied',()=>{
   const task={kind:'brief',request:'Synthetic brief request'};
   const text='Approved synthetic content\nQuoted "value"';
-  const basic=approvedPrompt(task),reviewed=approvedPrompt(task,text);
+  const cited={instructions:'Required structured brief format'};
+  const basic=approvedPrompt(task,cited),reviewed=approvedPrompt(task,cited,text);
+  assert.ok(reviewed.startsWith(cited.instructions));
   assert.doesNotMatch(basic,/reviewedProjectContext/);
   assert.ok(reviewed.startsWith(basic));
   assert.deepEqual(JSON.parse(reviewed.split('\n').at(-1)),{reviewedProjectContext:text});
@@ -173,7 +175,7 @@ test('OpenCode rechecks context after asynchronous preparation and before starti
     spawnProcess(){spawned=true;throw Error('Should not spawn');},
     brokerFactory:async()=>({endpoint:'http://127.0.0.1:1',token:'synthetic',close(){closed=true;}})});
   await assert.rejects(adapter.run({kind:'change',source:'synthetic',model:'fixture'},{
-    attemptId:'synthetic',signal:AbortSignal.timeout(1000),beforeContextDispatch(){
+    attemptId:'synthetic',signal:AbortSignal.timeout(1000),readReviewedContext(){
       assert.equal(lastHomePrepared,true);throw Error('Review the selected context again.');
     },
   }),/Review the selected context again/);
