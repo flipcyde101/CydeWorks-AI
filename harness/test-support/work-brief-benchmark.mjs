@@ -39,9 +39,17 @@ export async function requireDisposableOpenCodeState() {
     throw Error('OpenCode benchmark state needs read-only source and isolated writable scratch.');
 }
 
-function registeredCases() {
+function registeredCases(caseIds) {
   const {tracked,holdout}=briefQualificationInputs();
-  return [...tracked,...holdout].map(({caseId,taskText,sourceText})=>{
+  let cases=[...tracked,...holdout];
+  if(caseIds!==undefined){
+    const invalid=()=>Error('Select a nonempty set of unique registered brief case IDs.');
+    if(!Array.isArray(caseIds)||!caseIds.length||caseIds.length>cases.length)throw invalid();
+    const requested=new Set(caseIds);
+    cases=cases.filter(({caseId})=>requested.has(caseId));
+    if(cases.length!==caseIds.length)throw invalid();
+  }
+  return cases.map(({caseId,taskText,sourceText})=>{
     const source=sourceText.split('\n').filter(line=>line.trim()).map((line,index)=>{
       const prefix='['+(index+1)+'] ';
       if(!line.startsWith(prefix))throw Error('Unexpected registered brief numbering.');
@@ -152,7 +160,7 @@ async function finishAttempt(api,path,id,engine,timeoutMs) {
 
 // Preapproved synthetic cases only. The caller owns the sandbox and model.
 // Work creates the attempts and receipts. The reviewer owns every decision.
-export async function runWorkBriefBenchmark({route,providerPort,opencodePath,onCase=()=>{},timeoutMs=180000}) {
+export async function runWorkBriefBenchmark({route,providerPort,opencodePath,caseIds,onCase=()=>{},timeoutMs=180000}) {
   const {model,engine,backend}=route??{};
   const llama=backend==='llamacpp';
   const identityField=llama?'fingerprint':'digest';
@@ -164,8 +172,8 @@ export async function runWorkBriefBenchmark({route,providerPort,opencodePath,onC
     (engine==='opencode'&&(typeof opencodePath!=='string'||!isAbsolute(opencodePath)))||
     !Number.isSafeInteger(timeoutMs)||timeoutMs<1000||timeoutMs>180000||typeof onCase!=='function')
     throw Error('A pinned local Work model and bounded benchmark options are required.');
+  const cases=registeredCases(caseIds);
   if(engine==='opencode')await requireDisposableOpenCodeState();
-  const cases=registeredCases();
   const key=randomBytes(32).toString('hex');
   const env=Object.fromEntries(['PATH','HOME','TMPDIR','LC_ALL','SystemRoot','WINDIR','ComSpec','PATHEXT']
     .filter(name=>process.env[name]!==undefined).map(name=>[name,process.env[name]]));

@@ -5,6 +5,7 @@ import {once} from 'node:events';
 import {mkdtemp,writeFile,rm,symlink,unlink} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {briefQualificationInputs} from './brief-qualification.mjs';
 import {createLlamaCpp} from './llamacpp.mjs';
 import {disposableOpenCodeMounts,isPort,requireDisposableOpenCodeState,runWorkBriefBenchmark}
   from './test-support/work-brief-benchmark.mjs';
@@ -110,11 +111,28 @@ test('the Work benchmark refuses a changed model identity before dispatch',{time
   assert.equal(received.length,0);
 });
 
+test('targeted replay runs only registered IDs in registry order and retains the no-source control',{timeout:15000},async t=>{
+  const {port,received}=await loopbackModel(t);
+  const options={route:{model,engine:'ollama',backend:'ollama',modelDigest:digest},providerPort:port};
+  for(const caseIds of [[],['B04','B04'],['B99'],['B04',null],Array(1),'B04']){
+    await assert.rejects(runWorkBriefBenchmark({...options,caseIds}),/registered brief case IDs/i);
+  }
+  assert.equal(received.length,0);
+  const recorded=[];
+  const rows=await runWorkBriefBenchmark({...options,caseIds:['H05','B20','B04'],onCase:row=>recorded.push(row.caseId)});
+  assert.deepEqual(recorded,['B04','B20','H05']);
+  assert.deepEqual(rows.map(row=>row.caseId),recorded);
+  assert.deepEqual(rows[1],{caseId:'B20',state:'missing-source',dispatched:false});
+  assert.deepEqual(received.map(row=>row.request),[rentalRequest,'Explain the variance for the owner.']);
+});
+
 test('the Work benchmark records an unknown outcome and holds the rest of the batch',{timeout:15000},async t=>{
   const {port,received}=await loopbackModel(t,{unknown:true});
   const checkpoints=[];
+  const {tracked,holdout}=briefQualificationInputs();
   const result=await runWorkBriefBenchmark({
     route:{model,engine:'ollama',backend:'ollama',modelDigest:digest},
+    caseIds:[...tracked,...holdout].map(input=>input.caseId),
     providerPort:port,onCase:row=>{checkpoints.push({...row});row.outcomeKnown=true;},
   });
   assert.equal(received.length,1);
