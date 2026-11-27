@@ -303,7 +303,7 @@ function createSseTracker(expectedChoices,tryReserveObservation,releaseObservati
   };
 }
 
-export async function createInferenceBroker(destination,{signal,model,connectUpstream,maxRequests=Infinity}={}) {
+export async function createInferenceBroker(destination,{signal,model,connectUpstream,maxRequests=Infinity,responseFormat}={}) {
   let target;
   try {target=new URL(destination);} catch {throw Error('Invalid local model endpoint.');}
   if(target.protocol!=='http:'||target.hostname!=='127.0.0.1'||target.username||target.password||
@@ -311,6 +311,14 @@ export async function createInferenceBroker(destination,{signal,model,connectUps
     throw Error('Invalid local model endpoint.');
   if(typeof model!=='string'||!model||model.length>100||/[\u0000-\u001f\u007f]/.test(model))
     throw Error('Invalid approved model.');
+  let approvedFormat;
+  if(responseFormat!==undefined) {
+    if(responseFormat?.type!=='json_object'||responseFormat.schema?.type!=='object')
+      throw Error('Invalid approved response format.');
+    const encoded=JSON.stringify(responseFormat);
+    if(Buffer.byteLength(encoded)>MAX_BODY_BYTES)throw Error('Approved response format exceeds the request limit.');
+    approvedFormat=JSON.parse(encoded);
+  }
   signal?.throwIfAborted();
   const token=randomBytes(32).toString('hex');
   const expected=Buffer.from(token);
@@ -383,6 +391,12 @@ export async function createInferenceBroker(destination,{signal,model,connectUps
       if(!parsed||typeof parsed!=='object'||Array.isArray(parsed)||parsed.model!==model) {
         rejectedBeforeDispatch++;outgoing.writeHead(403);outgoing.end();return;
       }
+      // A host-approved schema takes precedence over the CLI request format.
+      const upstreamBody=approvedFormat
+        ? Buffer.from(JSON.stringify({...parsed,response_format:approvedFormat})) : body;
+      if(upstreamBody.length>MAX_BODY_BYTES) {
+        rejectedBeforeDispatch++;outgoing.writeHead(413);outgoing.end();return;
+      }
       const expectedChoices=parseExpectedChoices(parsed);
       if(dispatched>=maxRequests){rejectedBeforeDispatch++;outgoing.writeHead(409);outgoing.end();return;}
       dispatched++;
@@ -437,7 +451,7 @@ export async function createInferenceBroker(destination,{signal,model,connectUps
         outgoing.once('close',()=>{
           if(!outgoing.writableFinished){settleOverflow('client-aborted');upstream.destroy();}
         });
-        upstream.end(body);
+        upstream.end(upstreamBody);
         return;
       }
 
@@ -608,7 +622,7 @@ export async function createInferenceBroker(destination,{signal,model,connectUps
           upstream.destroy();
         }
       });
-      upstream.end(body);
+      upstream.end(upstreamBody);
     });
     incoming.once('close',()=>{
       if(!handled) {

@@ -167,7 +167,8 @@ export function createOpenCode({executablePath=executable,workspaceRoot=root,io=
     await io.writeFile(input,source,{flag:'wx'});
     const endpoint=task.backend==='llamacpp'?llamaProvider.endpoint:ollamaEndpoint;
     if(!endpoint)throw Error('The selected local model endpoint is unavailable.');
-    const broker=await brokerFactory(endpoint,{signal,model:task.model});
+    const broker=await brokerFactory(endpoint,{signal,model:task.model,
+      ...(task.backend==='llamacpp'&&cited?{responseFormat:cited.draft.responseFormat}:{})});
     try {
       const config={
         enabled_providers:['harness-ollama'],model,small_model:model,autoupdate:false,share:'disabled',

@@ -80,10 +80,15 @@ test('an invalid configured executable cannot be run even through the adapter di
 
 test('the OpenCode route renders only an independently cited brief from its attached scope',async()=>{
   const capture={};
-  const run=async response=>{
+  const run=async (response,backend)=>{
     const adapter=createOpenCode({executablePath:resolve('synthetic-opencode.exe'),
       workspaceRoot:resolve('synthetic-work'),io:{mkdir:async()=>{},writeFile:async(_file,text)=>{capture.source=text;}},
-      brokerFactory:async()=>({endpoint:'http://127.0.0.1:45678',token:'synthetic-token',close:async()=>{}}),
+      llamaProvider:{endpoint:'http://127.0.0.1:12349'},
+      brokerFactory:async(endpoint,options)=>{
+        capture.brokerOptions=options;
+        capture.destination=endpoint;
+        return {endpoint:'http://127.0.0.1:45678',token:'synthetic-token',close:async()=>{}};
+      },
       spawnProcess:(_file,args)=>{
         const child=new EventEmitter();
         child.stdin=new PassThrough();child.stdout=new PassThrough();child.stderr=new PassThrough();child.kill=()=>{};
@@ -97,12 +102,13 @@ test('the OpenCode route renders only an independently cited brief from its atta
         return child;
       }});
     return adapter.run({kind:'brief',source:'The gate is closed.\n\nPat will reopen it after review.',
-      request:'Summarize without adding actions.',model:'synthetic'},
+      request:'Summarize without adding actions.',model:'synthetic',backend},
       {signal:new AbortController().signal,progress(){},terminal(){},attemptId:'synthetic-attempt'});
   };
   const result=await run('{"points":[{"text":"The gate is closed.","refs":["1"]},{"text":"Pat will reopen it after review.","refs":["2"]}],"projection":null}');
   assert.equal(result.artifact.content,'- The gate is closed [1].\n- Pat will reopen it after review [2].');
   assert.equal(result.settled,true);
+  assert.equal(capture.brokerOptions.responseFormat,undefined);
   assert.equal(capture.source,'[1] The gate is closed.\n[2] Pat will reopen it after review.');
   assert.match(capture.prompt,/points and projection/);
   assert.match(capture.prompt,/Summarize without adding actions/);
@@ -114,6 +120,11 @@ test('the OpenCode route renders only an independently cited brief from its atta
     assert.equal(held.settled,true);
     assert.doesNotMatch(JSON.stringify(held),/CANARY/);
   }
+  const local=await run('{"points":[{"text":"The gate is closed.","refs":["1"]}],"projection":null}','llamacpp');
+  assert.equal(local.artifact.content,'- The gate is closed [1].');
+  assert.equal(capture.destination,'http://127.0.0.1:12349');
+  assert.equal(capture.brokerOptions.responseFormat.type,'json_object');
+  assert.deepEqual(capture.brokerOptions.responseFormat.schema.properties.points.items.properties.refs.items.enum,['1','2']);
 });
 
 test('OpenCode sends a selected llama.cpp route to its configured loopback endpoint',async()=>{

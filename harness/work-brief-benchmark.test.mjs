@@ -184,7 +184,7 @@ test('the Work benchmark requires disposable OpenCode state before a broker run'
     'const source=readFileSync(process.argv[process.argv.indexOf("--file")+1],"utf8");',
     'const prompt=readFileSync(0,"utf8");',
     'const reply=await fetch(option.options.baseURL+"/chat/completions",{method:"POST",redirect:"error",',
-    'headers:option.options.headers,body:JSON.stringify({model,messages:[{role:"user",content:prompt},{role:"user",content:source}]})});',
+    'headers:option.options.headers,body:JSON.stringify({model,response_format:{type:"text"},messages:[{role:"user",content:prompt},{role:"user",content:source}]})});',
     'if(!reply.ok)throw Error("Synthetic broker request failed.");',
     'const result=(await reply.json()).choices[0].message.content;',
     'console.log(JSON.stringify({type:"text",part:{text:result}}));',
@@ -207,5 +207,8 @@ test('the Work benchmark requires disposable OpenCode state before a broker run'
   assert.match(bill.proposal.content,/Trial ends June 15 \[1\]/);
   const vendor=calls.find(({body})=>body.messages[0].content.includes('which vendor can be booked'));
   assert.match(vendor.body.messages[1].content,/\[1\].*Alex wrote that/);
+  assert.equal(vendor.body.response_format?.type,'json_object');
+  assert.deepEqual(vendor.body.response_format.schema.properties.points.items.properties.refs.items.enum,['1','2','3']);
+  assert.equal(vendor.body.response_format.schema.properties.projection.type,'null');
   t.diagnostic('The disposable state mount admitted 24 pinned synthetic broker requests.');
 });

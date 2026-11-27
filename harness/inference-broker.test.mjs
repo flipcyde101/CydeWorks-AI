@@ -24,6 +24,45 @@ test('the inference broker blocks redirects without forwarding their location',a
   assert.equal(requests,1);
 });
 
+test('the broker bounds and snapshots the approved local response format',async t=>{
+  const requests=[];
+  const target=await backend(t,async (req,res)=>{
+    const chunks=[];for await(const chunk of req)chunks.push(chunk);
+    requests.push(JSON.parse(Buffer.concat(chunks).toString()));
+    res.end('{"choices":[{"index":0,"finish_reason":"stop","message":{"content":"{}"}}]}');
+  });
+  const format={type:'json_object',schema:{type:'object',properties:{field:{type:'string'}}}};
+  const broker=await createInferenceBroker(target,{model:'synthetic-model',responseFormat:format});
+  t.after(()=>broker.close());
+  format.schema.properties.field.type='number';
+  const send=body=>fetch(broker.endpoint+'/v1/chat/completions',{method:'POST',
+    headers:{'x-cydeworks-local':broker.token},body:JSON.stringify({model:'synthetic-model',...body})});
+  const approved=await send({response_format:{type:'text'}});
+  assert.equal(approved.status,200);
+  await approved.text();
+  const pinned=requests[0].response_format;
+  assert.deepEqual(pinned,{type:'json_object',schema:{type:'object',properties:{field:{type:'string'}}}});
+  const finalOverhead=Buffer.byteLength(JSON.stringify({model:'synthetic-model',padding:'',response_format:pinned}));
+  const atLimit=await send({padding:'x'.repeat(2000000-finalOverhead)});
+  assert.equal(atLimit.status,200);
+  await atLimit.text();
+  const rejected=await send({padding:'x'.repeat(1999950)});
+  assert.equal(rejected.status,413);
+  await rejected.text();
+  assert.equal(requests.length,2);
+  const rejectFormat=(responseFormat,message)=>assert.rejects(async()=>{
+    const unexpected=await createInferenceBroker(target,{model:'synthetic-model',responseFormat});
+    await unexpected.close();
+  },message);
+  for(const responseFormat of [{type:'text',schema:{type:'object'}},{type:'json_object',schema:{type:'number'}}])
+    await rejectFormat(responseFormat,/approved response format/i);
+  const limitFormat={type:'json_object',schema:{type:'object',description:''}};
+  limitFormat.schema.description='x'.repeat(2000000-Buffer.byteLength(JSON.stringify(limitFormat)));
+  const exact=await createInferenceBroker(target,{model:'synthetic-model',responseFormat:limitFormat});
+  await exact.close();
+  await rejectFormat({type:'json_object',schema:{type:'object',description:'x'.repeat(2000000)}},/request limit/i);
+});
+
 test('the inference broker forwards only the approved chat endpoint and streams its response',async t=>{
   let body='',calls=0,tokenForwarded=false;
   const target=await backend(t,(req,res)=>{
