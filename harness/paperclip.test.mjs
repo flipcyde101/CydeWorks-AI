@@ -167,11 +167,11 @@ test('rejects missing and malformed issue input', () => {
     assert.deepEqual(codes(plan({ companyId: badId })), ['invalid-identifier'], `companyId ${String(badId)}`);
   }
 
-  for (const badTitle of [42, null, {}, '', '   ', 'two\nlines', 'tab\there', 'nul\u0000byte', 'bidi‮flip', 'lone\uD800surrogate', 'sep arator']) {
+  for (const badTitle of [42, null, {}, '', '   ', 'two\nlines', 'tab\there', 'nul\u0000byte', 'bidi\u202eflip', 'lone\uD800surrogate', 'sep\u2028arator', 'sep\u2029arator']) {
     assert.deepEqual(codes(plan({ title: badTitle })), ['invalid-title'], `title ${JSON.stringify(badTitle)}`);
   }
 
-  for (const badDescription of [42, {}, [], 'nul\u0000byte', 'esc\u001Bseq', 'bidi‮flip', 'lone\uDC00surrogate']) {
+  for (const badDescription of [42, {}, [], 'nul\u0000byte', 'esc\u001Bseq', 'bidi\u202eflip', 'lone\uDC00surrogate']) {
     assert.deepEqual(codes(plan({ description: badDescription })), ['invalid-description'], `description ${JSON.stringify(badDescription)}`);
   }
 

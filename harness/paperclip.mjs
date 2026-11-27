@@ -39,8 +39,8 @@ export const PAPERCLIP_DRAFT_LIMITS = Object.freeze({
 
 const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
 const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
-const BIDI_CONTROL = /[‪-‮⁦-⁩]/;
-const TITLE_CONTROL = /[\u0000-\u001F\u007F-\u009F  ]/;
+const BIDI_CONTROL = /[\u202a-\u202e\u2066-\u2069]/;
+const TITLE_CONTROL = /[\u0000-\u001F\u007F-\u009F\u2028\u2029]/;
 const DESCRIPTION_CONTROL = /[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F-\u009F]/;
 
 const MESSAGES = Object.freeze({
