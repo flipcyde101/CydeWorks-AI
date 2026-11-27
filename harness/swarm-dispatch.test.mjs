@@ -461,3 +461,13 @@ test('another plan cannot reset a shared local parent allowance',async t=>{
   assert.equal((await other.runNext(independent.id,sourceHash)).status,'completed');
   assert.deepEqual(calls.map(job=>job.role),['builder','builder','reviewer']);
 });
+
+test('a zero-token parent cap records the approved scope but prevents every worker claim',async t=>{
+  const {dispatcher,calls}=await setup(t);
+  const draft=dispatcher.create({...plan(),parentCompletionTokenCap:0});
+  assert.equal(draft.plan.parentCompletionTokenCap,0);
+  approve(dispatcher,draft);
+  await assert.rejects(dispatcher.runNext(draft.id,sourceHash),/parent completion token allowance/i);
+  assert.deepEqual(calls,[]);
+  assert.ok(dispatcher.view(draft.id).nodes.every(node=>node.status==='pending'));
+});
