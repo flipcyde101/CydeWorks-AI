@@ -171,7 +171,17 @@ function contextEntry(action,data) {
       }
       return library.proposeEntryVersion(proposal);
     }
-    if(action==='approve')return library.approveEntry({...input,approvedBy:'owner-local'});
+    if(action==='approve'){
+      const {expectedApprovalId,...decision}=input;
+      if(expectedApprovalId!==undefined){
+        if(expectedApprovalId!==null&&(typeof expectedApprovalId!=='string'||!/^appr-[1-9]\d*$/.test(expectedApprovalId)))
+          fail(400,'Choose a valid context approval.');
+        const current=library.getEntry({projectId:DEFAULT_PROJECT_ID,entryId:decision.entryId});
+        if(!current||(current.approval?.approvalId??null)!==expectedApprovalId)
+          fail(409,'The context approval changed. Review the current entry before approving.');
+      }
+      return library.approveEntry({...decision,approvedBy:'owner-local'});
+    }
     return library.revokeEntry({...input,revokedBy:'owner-local'});
   } catch(error) {
     if(error.status===503||error.status===409)throw error;
@@ -201,7 +211,7 @@ function runContextInputs(task,route,selection) {
   if(route.attempt.provider==='fixture'||(task.projectId??DEFAULT_PROJECT_ID)!==DEFAULT_PROJECT_ID)
     fail(409,'Project context is available for the current workspace’s local model routes.');
   return {projectId:DEFAULT_PROJECT_ID,taskId:task.id,entryIds:selection.entryIds,
-    scopeHash:hash(JSON.stringify([task.version,route.scopeBinding]))};
+    scopeHash:hash(JSON.stringify(['cydeworks.project-context.session.v1',session,task.version,route.scopeBinding]))};
 }
 function reviewedContext(inputs) {
   try {return projectContext().resolveRunContext(inputs);}

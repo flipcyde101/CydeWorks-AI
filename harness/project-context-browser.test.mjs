@@ -7,7 +7,8 @@ const route={key:'local-a',id:'qwen3:1.7b',engine:'ollama',backend:'ollama',type
   identity:{kind:'digest',value:'b'.repeat(64)},revision:'c'.repeat(64),readiness:{eligible:true}};
 const entries=['a','b'];
 const preview={projectId:'default-workspace',taskId:'task-a',bindingDigest:'d'.repeat(64),
-  included:[{entryId:'b'},{entryId:'a'}],promptText:'<b>CONTEXT_TEXT_CANARY</b>'};
+  included:[{entryId:'b',revisionId:'f'.repeat(64),approvalId:'appr-2'},
+    {entryId:'a',revisionId:'e'.repeat(64),approvalId:'appr-1'}],promptText:'<b>CONTEXT_TEXT_CANARY</b>'};
 
 test('context preview is stale when the task, route, or exact selection changes',()=>{
   const reviewed=approval.captureContextReview(task,route,entries,preview);

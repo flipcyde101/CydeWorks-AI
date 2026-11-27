@@ -63,7 +63,7 @@ test('context previews clear on route changes and delayed results cannot return 
     identity:{value:'a'.repeat(64)},readiness:{eligible:true}};
   const alternative={...route,key:'local-b',id:'other-local-model'};
   const preview={projectId:'default-workspace',taskId:'a',bindingDigest:'b'.repeat(64),
-    included:[{entryId:'format'}],promptText:'SYNTHETIC_CONTEXT_PREVIEW'};
+    included:[{entryId:'format',revisionId:'a'.repeat(64),approvalId:'appr-1'}],promptText:'SYNTHETIC_CONTEXT_PREVIEW'};
   let request=0;
   const view=await browser({getTask:id=>Promise.resolve({...draft(id),sourceHash:'c'.repeat(64),attempts:[]}),
     listRoutes:async()=>({routes:[route,alternative],suggestion:{routeKey:route.key}}),
@@ -100,7 +100,7 @@ test('the context approval sends one exact reviewed digest without prompt text',
     listRoutes:async()=>({routes:[route],suggestion:{routeKey:route.key}}),
     listProjectContext:async()=>({entries:[{entryId:'approved-note',status:'approved'}]}),
     previewProjectContext:async()=>({projectId:'default-workspace',taskId:'a',bindingDigest:digest,
-      included:[{entryId:'approved-note'}],promptText:'CONTEXT_SHOULD_NOT_BE_IN_RUN_BODY'}),
+      included:[{entryId:'approved-note',revisionId:'e'.repeat(64),approvalId:'appr-1'}],promptText:'CONTEXT_SHOULD_NOT_BE_IN_RUN_BODY'}),
     async run(taskId,body){
       requests.push({taskId,body});
       return {...subject,status:'running',attempts:[{id:'attempt'}]};
@@ -118,6 +118,36 @@ test('the context approval sends one exact reviewed digest without prompt text',
   assert.equal(JSON.stringify(requests[0].body.contextEntryIds),'["approved-note"]');
   assert.doesNotMatch(JSON.stringify(requests),/CONTEXT_SHOULD_NOT_BE_IN_RUN_BODY/);
   assert.equal(view.state.projectContext,null);
+});
+
+test('a newer selected entry clears an old review and a refused refresh cannot expose a duplicate approval',async()=>{
+  const route={key:'local-a',id:'qwen3:1.7b',type:'local',engine:'ollama',backend:'ollama',
+    identity:{value:'a'.repeat(64)},readiness:{eligible:true}};
+  const subject={...draft('a'),sourceHash:'c'.repeat(64),attempts:[]};
+  const older='e'.repeat(64),newer='f'.repeat(64);
+  let writes=0;
+  const view=await browser({getTask:async()=>subject,listRoutes:async()=>({routes:[route],suggestion:{routeKey:route.key}}),
+    async listProjectContext(){
+      if(writes)throw Error('Synthetic library refresh failure');
+      return {entries:[{entryId:'approved-note',status:'approved'}]};
+    },
+    inspectProjectContext:async()=>({entryId:'approved-note',revisionId:newer,status:'pending-approval',approval:null}),
+    previewProjectContext:async()=>({projectId:'default-workspace',taskId:'a',bindingDigest:'d'.repeat(64),
+      included:[{entryId:'approved-note',revisionId:older,approvalId:'appr-1'}],promptText:'SYNTHETIC_PREVIOUS_TEXT'}),
+    async saveProjectContext(){writes++;}});
+  view.go('#/task/a');
+  await turn();
+  await view.actions.loadProjectContext();
+  view.actions.toggleProjectContext('approved-note',true);
+  await view.actions.previewProjectContext();
+  view.actions.setApprove(true);
+  await view.actions.inspectProjectContext('approved-note');
+  assert.equal(view.state.projectContext.review,null);
+  assert.equal(view.state.approve,false);
+  assert.equal(JSON.stringify(view.state.projectContext.entryIds),'["approved-note"]');
+  await view.actions.saveProjectContext('approve',{entryId:'approved-note'});
+  assert.equal(writes,1);
+  assert.equal(view.state.projectContext.detail,null);
 });
 
 test('Lock signaled by a superseded task read conceals the active session', async () => {

@@ -81,7 +81,10 @@ test('HTTP task context is reviewed for one scope and denied if revoked before d
   const preview=(task,status=200)=>json(path(task)+'/context-preview',{...approval(task),...selected},status);
   const first=await draft();
   await preview(first,409);
-  await json(library+'/approve',{entryId:entry.entryId,version:entry.provenance.version,expectedDigest:entry.approvalDigest});
+  const approveEntry={entryId:entry.entryId,version:entry.provenance.version,
+    expectedDigest:entry.approvalDigest,expectedApprovalId:null};
+  await json(library+'/approve',approveEntry);
+  await json(library+'/approve',approveEntry,409);
   const review=await preview(first);
   assert.ok(review.promptText.includes(contextText));
   assert.match(review.bindingDigest,/^[a-f0-9]{64}$/);
@@ -112,6 +115,14 @@ test('HTTP task context is reviewed for one scope and denied if revoked before d
   assert.match(providerBodies[0].messages[0].content,/reviewedProjectContext/);
   assert.doesNotMatch(JSON.stringify(firstResult),/SYNTHETIC_CONTEXT_CANARY/);
   assert.equal((await json(path(first)+'/receipt')).available,true);
+  const reviewedBeforeLock=await preview(second);
+  await json('/api/session/lock',{});
+  const unlocked=await request('/api/session',{key});assert.equal(unlocked.status,200);
+  cookie=unlocked.headers.get('set-cookie').split(';')[0];
+  const replayAfterLock=await json(path(first)+'/run',submission);
+  assert.equal(replayAfterLock.runSubmission.replayed,true);
+  await json(path(second)+'/run',{...approval(second),...selected,requestId:randomUUID(),
+    contextBindingDigest:reviewedBeforeLock.bindingDigest},409);
 
   for(const field of ['summary','content','rawContent']) {
     const echo=await draft(),echoReview=await preview(echo);

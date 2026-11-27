@@ -78,7 +78,7 @@ function entryDetail(entry,actions,locked,state) {
         title:'Approve this context revision?',opener:event.currentTarget,confirmLabel:'Approve revision',holds:contextHolds,
         lines:['This revision can be selected for a task. Each run still needs your approval for its exact inputs.'],
         onConfirm:()=>actions.saveProjectContext('approve',{entryId:entry.entryId,version:entry.version,
-          expectedDigest:entry.approvalDigest,expectedRevisionId:entry.revisionId}),
+          expectedDigest:entry.approvalDigest,expectedRevisionId:entry.revisionId,expectedApprovalId:entry.approval?.approvalId??null}),
       })}):null,
       entry.status!=='revoked'?button('Revise entry',{kind:'quiet',disabled:locked,onClick:event=>editEntry(actions,event.currentTarget,entry)}):null,
       entry.status!=='revoked'?button('Revoke entry',{kind:'danger',disabled:locked,onClick:event=>confirmDialog({

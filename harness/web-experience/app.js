@@ -584,6 +584,11 @@ const actions = {
     if(!id||!inTaskView(id)||!state.projectContext)return;
     const detail=fresh(epoch,await adapter.inspectProjectContext(entryId));
     if(!inTaskView(id)||!state.projectContext)return;
+    const reviewed=state.projectContext.review?.entryProof.find(entry=>entry.entryId===entryId);
+    if(reviewed&&(detail.status!=='approved'||detail.revisionId!==reviewed.revisionId||detail.approval?.approvalId!==reviewed.approvalId)){
+      clearContextReview();
+      clearApproval('A selected context entry changed. Review it before approving this attempt.');
+    }
     updateProjectContext({...state.projectContext,detail});
     state.pendingFocus='#context-entry-heading';
   }),
@@ -597,7 +602,8 @@ const actions = {
   saveProjectContext: (action,body,onSaved) => act(async epoch => {
     const id=state.task?.id;
     if(!id||!inTaskView(id)||!state.projectContext)return;
-    clearContextReview();clearApproval();
+    updateProjectContext({...state.projectContext,review:null,detail:null});
+    clearApproval();
     fresh(epoch,await adapter.saveProjectContext(action,body));
     const {entries}=fresh(epoch,await adapter.listProjectContext());
     if(!inTaskView(id)||!state.projectContext)return;

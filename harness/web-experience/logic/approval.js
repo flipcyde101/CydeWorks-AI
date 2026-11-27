@@ -72,16 +72,19 @@ export function contextRouteEligible(route) {
 }
 
 export function captureContextReview(task,route,entryIds,preview) {
-  const included=Array.isArray(preview?.included)?preview.included.map(entry=>entry?.entryId):[];
+  const included=Array.isArray(preview?.included)?preview.included:[];
   if(!task || !contextRouteEligible(route) || !Array.isArray(entryIds) || !entryIds.length || entryIds.length>64 ||
       !entryIds.every(id=>typeof id==='string'&&contextId.test(id)) || new Set(entryIds).size!==entryIds.length ||
       preview?.projectId!=='default-workspace' || preview.taskId!==task.id ||
       typeof preview.bindingDigest!=='string' || !contextDigest.test(preview.bindingDigest) || typeof preview.promptText!=='string' ||
       !preview.promptText || preview.promptText.length>262144 ||
-      !same([...entryIds].sort(),[...included].sort()))
+      !same([...entryIds].sort(),included.map(entry=>entry?.entryId).sort()) ||
+      !included.every(entry=>typeof entry?.revisionId==='string'&&contextDigest.test(entry.revisionId)&&
+        typeof entry.approvalId==='string'&&/^appr-[1-9]\d*$/.test(entry.approvalId)))
     throw Error('The project context preview could not be verified.');
   return Object.freeze({scope:Object.freeze(scopeIdentity(task)),route:Object.freeze(routeFacts(route)),
-    entryIds:Object.freeze([...entryIds].sort()),bindingDigest:preview.bindingDigest,promptText:preview.promptText});
+    entryIds:Object.freeze([...entryIds].sort()),bindingDigest:preview.bindingDigest,promptText:preview.promptText,
+    entryProof:Object.freeze(included.map(({entryId,revisionId,approvalId})=>Object.freeze({entryId,revisionId,approvalId})))});
 }
 
 export function matchesContextReview(review,task,route,entryIds) {

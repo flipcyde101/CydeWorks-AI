@@ -1,7 +1,7 @@
 [
   {
     "file": "app.js",
-    "sha256": "d0197144459bd96ccbd299d296901f02c281a0047708888f64f9f2f965ac521b"
+    "sha256": "e31cd19915493c1f9b66cda683bccc32d1edc39487e2184add15bbf3bff25ef0"
   },
   {
     "file": "favicon.svg",
@@ -57,7 +57,7 @@
   },
   {
     "file": "logic/approval.js",
-    "sha256": "76e9b47ed2ef8fe46f32fd213b5378a103e218d99d1940cc136b704125dd4682"
+    "sha256": "799fed919c7fead404d5338cb373da4236adfc92b4fa14654199ec1ca69daf76"
   },
   {
     "file": "logic/parity.js",
@@ -169,6 +169,6 @@
   },
   {
     "file": "views/project-context.js",
-    "sha256": "04efc1de0ad8851b715c2e41e527a617f7102eb8552a27304c015ffb76bb44a2"
+    "sha256": "340894000b79ffe3ae59e7f5412c1a4d8fa008a0fe987bcdc6ed4ad2c9fc9796"
   }
 ]
