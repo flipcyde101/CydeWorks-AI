@@ -237,10 +237,16 @@ test('the owned reply requires the exact model and a single finished, tool-free 
   const model='qwen25-coder-1.5b',text='é'.repeat(1200);
   const choice={finish_reason:'stop',message:{content:text,tool_calls:[]}};
   const body={model,choices:[choice],usage:{prompt_tokens:0,completion_tokens:2,total_tokens:-1}};
-  const read=value=>readOwnedModelReply(JSON.stringify(value),model);
+  const receipt={state:'settled',dispatched:1,completed:1,records:[{format:'json',responseComplete:true}]};
+  const read=value=>readOwnedModelReply(JSON.stringify(value),model,receipt);
   assert.deepEqual(read(body),{text,usage:{prompt_tokens:0,completion_tokens:2}});
-  assert.throws(()=>readOwnedModelReply('invalid synthetic response',model),
+  assert.throws(()=>readOwnedModelReply('invalid synthetic response',model,receipt),
     {message:'Local model returned invalid response JSON.'});
+  for (const invalid of [{...receipt,state:'unknown'},{...receipt,dispatched:2},{...receipt,completed:0},
+    {...receipt,records:[{format:'sse',responseComplete:true}]},
+    {...receipt,records:[{format:'json',responseComplete:false}]}]) {
+    assert.throws(()=>readOwnedModelReply(JSON.stringify(body),model,invalid),/did not settle exactly once/);
+  }
   for(const invalid of [
     null,{...body,model:modelName},{...body,model:undefined},{...body,choices:undefined},
     {...body,choices:{0:choice,length:1}},{...body,choices:[]},{...body,choices:[choice,choice]},
@@ -250,6 +256,7 @@ test('the owned reply requires the exact model and a single finished, tool-free 
     {...body,choices:[{...choice,message:{content:text+'x'}}]},
     {...body,choices:[{...choice,message:{content:text,tool_calls:[{}]}}]},
     {...body,choices:[{...choice,message:{content:text,tool_calls:{}}}]},
+    {...body,choices:[{...choice,message:{content:text,function_call:{name:'synthetic'}}}]},
   ]) assert.throws(()=>read(invalid),/incomplete two-file response/);
 });
 

@@ -29,17 +29,22 @@ export function ownedModelPayload(model, prompt) {
     response_format:{type:'json_object'}, messages:[{role:'user', content:prompt}]};
 }
 
-export function readOwnedModelReply(rawBody, model) {
+export function readOwnedModelReply(rawBody, model, receipt) {
+  const record = receipt.records[0];
+  if (receipt.state !== 'settled' || receipt.completed !== 1 || receipt.dispatched !== 1 ||
+      record?.format !== 'json' || record.responseComplete !== true)
+    throw Error('The local model response did not settle exactly once as complete JSON.');
   let body;
   try { body = JSON.parse(rawBody); }
   catch { throw Error('Local model returned invalid response JSON.'); }
   const choices = body?.choices;
   const choice = choices?.[0];
-  const text = choice?.message?.content;
-  const tools = choice?.message?.tool_calls;
+  const message = choice?.message;
+  const text = message?.content;
+  const tools = message?.tool_calls;
   if (body?.model !== model || !Array.isArray(choices) || choices.length !== 1 ||
       choice?.finish_reason !== 'stop' || typeof text !== 'string' || Buffer.byteLength(text) > 2400 ||
-      (tools != null && (!Array.isArray(tools) || tools.length > 0)))
+      message?.function_call != null || (tools != null && (!Array.isArray(tools) || tools.length > 0)))
     throw Error('Local model returned an incomplete two-file response.');
   const usage = {};
   for (const key of ['prompt_tokens','completion_tokens','total_tokens']) {
@@ -83,7 +88,10 @@ export async function requestLocalProposal({host, identity, route, scope, signal
       throw Error('Local model request returned HTTP '+reply.status+' ('+
         (peer.reason??peer.stage)+', '+settlement.evidence+').');
     }
-    const {text,usage} = readOwnedModelReply(reply.body,model);
+    await broker.close();
+    signal.throwIfAborted();
+    const receipt = broker.settlement();
+    const {text,usage} = readOwnedModelReply(reply.body,model,receipt);
     const candidate = validateProposal(text, scope.original);
     host.sendModelMessage(identity, {type:'completion', text, finish:'stop', usage});
     const proposal = await expect('proposal');
@@ -94,11 +102,6 @@ export async function requestLocalProposal({host, identity, route, scope, signal
     if (!written.fileDigests || Object.keys(written.fileDigests).length !== fileNames.length ||
         fileNames.some(name => written.fileDigests[name] !== sha(candidate[name])))
       throw Error('The isolated workspace did not reproduce the approved candidate.');
-    await broker.close();
-    signal.throwIfAborted();
-    const receipt = broker.settlement();
-    if (receipt.state !== 'settled' || receipt.completed !== 1 || receipt.dispatched !== 1)
-      throw Error('The local model response did not settle exactly once.');
     claim.append({state:'proposal', fileDigests:written.fileDigests, usage});
     return {candidate, fileDigests:written.fileDigests, usage, receipt};
   } finally { await broker.close(); }
