@@ -141,3 +141,24 @@ test('a grouped point is split only when it quotes its complete cited note in or
     [group,['3'],'x'.repeat(20_001)],
   ]) assert.throws(()=>render(text,refs,notes));
 });
+
+test('selecting either sentence preserves the complete numbered note once, in source order',()=>{
+  const draft=briefPrompt.buildEvidenceSelectionPrompt({
+    taskText:'Summarize only the relevant notes.',
+    sourceText:'[1] RSVP count is 31. Vendor minimum is 35 plates with 48-hour notice.\n\n'+
+      '[2] Registrations close on Friday.\n\n[3] Finance asked for a quote. No quote is in these notes.',
+  });
+  const render=ids=>briefPrompt.renderSelectedEvidence(JSON.stringify({sentenceIds:ids}),draft);
+  const group='- RSVP count is 31 [1].\n- Vendor minimum is 35 plates with 48-hour notice [1].';
+  assert.equal(render(['S1']),group);
+  assert.equal(render(['S2','S1']),group);
+  assert.equal(render(['S5','S2']),
+    '- Finance asked for a quote [3].\n- No quote is in these notes [3].\n'+group);
+  assert.doesNotMatch(render(['S2']),/Friday/);
+});
+
+test('evidence rendering refuses a selection whose full source notes exceed the brief bound',()=>{
+  const sourceText='[1] '+Array.from({length:8},(_,i)=>'Fact '+i+'.').join(' ');
+  const draft=briefPrompt.buildEvidenceSelectionPrompt({taskText:'Summarize',sourceText});
+  assert.throws(()=>briefPrompt.renderSelectedEvidence('{"sentenceIds":["S1"]}',draft),/complete evidence.*limit/i);
+});

@@ -2,8 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { briefQualificationInputs, scoreBriefQualification } from './brief-qualification.mjs';
-import { BRIEF_EVALUATION_LIMITS } from './brief-evaluation.mjs';
+import { briefEvidencePrompts, briefQualificationInputs, scoreBriefQualification } from './brief-qualification.mjs';
+import { BRIEF_EVALUATION_LIMITS, scoreHoldoutSyntheticCase, scoreTrackedSyntheticCase } from './brief-evaluation.mjs';
 import {
   buildHoldoutSyntheticBriefMap,
   buildTrackedSyntheticBriefMap,
@@ -76,4 +76,51 @@ test('qualification CLI reads valid JSON up to its limit and rejects invalid inp
   const invalidResult = run(['score'], invalidUtf8);
   assert.equal(invalidResult.status, 1);
   assert.equal(invalidResult.stdout, '');
+});
+
+test('the qualification CLI renders a model selection from the registered case without rewriting source',()=>{
+  const path=fileURLToPath(new URL('./brief-qualification.mjs',import.meta.url));
+  const run=(caseId,sentenceIds)=>spawnSync(process.execPath,[path,'render-evidence'],{
+    input:JSON.stringify({caseId,response:JSON.stringify({sentenceIds})}),encoding:'utf8',timeout:4000,
+  });
+  const lunch=run('H01',['S1','S4']);
+  assert.equal(lunch.status,0);
+  assert.deepEqual(JSON.parse(lunch.stdout),{caseId:'H01',briefText:
+    '- RSVP count is 31 [1].\n- Vendor minimum is 35 plates with 48-hour notice [1].\n'+
+    '- No deposit has been paid [3].\n- Pat will call the vendor after final RSVPs [3].'});
+  const renewal=run('H02',['S3']);
+  assert.equal(renewal.status,0);
+  assert.deepEqual(JSON.parse(renewal.stdout),{caseId:'H02',briefText:
+    '- Finance asked for a quote before approving renewal [2].\n- No quote is in these notes [2].'});
+  for(const result of [run('H01',['S99']),run('B20',['S1']),run('H99',['S1'])]){
+    assert.equal(result.status,1);
+    assert.equal(result.stdout,'');
+  }
+});
+
+// Keep source clock punctuation attached to its own citation in both output and scoring.
+test('registered clock abbreviations stay in their cited claim through qualification',async()=>{
+  const {renderQualifiedSelectedEvidence}=await import('./brief-qualification.mjs');
+  const cases=briefEvidencePrompts();
+  for(const [caseId,noteId,clock,score,suite] of [
+    ['H03',2,'9 a.m. for',scoreHoldoutSyntheticCase,cases.holdout],
+    ['B17',1,'10 a.m. slot',scoreTrackedSyntheticCase,cases.tracked],
+    ['B04',2,'8:30 a.m.',scoreTrackedSyntheticCase,cases.tracked],
+  ]){
+    const prepared=suite.find(item=>item.caseId===caseId);
+    const id=prepared.evidence.find(item=>item.sourceId===noteId).id;
+    const {briefText}=renderQualifiedSelectedEvidence({caseId,response:JSON.stringify({sentenceIds:[id]})});
+    assert.ok(briefText.includes(clock));
+    const actual=score(caseId,{briefText}).claims;
+    assert.equal(actual.length,briefText.split('\n').length);
+    assert.ok(actual.every(claim=>claim.citedNoteIds.includes(noteId)));
+  }
+  const sample=scoreHoldoutSyntheticCase('H03',buildHoldoutSyntheticBriefMap().H03).claims;
+  assert.equal(sample.length,2);
+  assert.deepEqual(sample[1].citedNoteIds,[2,3]);
+  const separate=scoreHoldoutSyntheticCase('H03',{
+    briefText:'Guest arrives Tuesday 9 a.m. iPhone check-in opens later [2].',
+  }).claims;
+  assert.equal(separate.length,2);
+  assert.deepEqual(separate[0].citedNoteIds,[]);
 });
