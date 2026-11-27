@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as briefPrompt from './brief-prompt.mjs';
+import {getTrackedSyntheticCaseDefinition,getHoldoutSyntheticCaseDefinition,
+  scoreTrackedSyntheticCase,scoreHoldoutSyntheticCase} from './brief-evaluation.mjs';
 const {BRIEF_CITATION_INSTRUCTIONS,buildBriefEvaluationPrompt,buildStructuredBriefEvaluation,renderStructuredBrief}=briefPrompt;
 
 test('brief prompt preserves source data and requires citations for each factual line',()=>{
@@ -569,4 +571,54 @@ test('proposed answer prompt and response apply exact bounds and a closed schema
   const render=text=>briefPrompt.renderEvidenceBackedAnswer(text,draft);
   assert.equal(render(answer.padEnd(4096,' ')).proposedAnswer,null);
   assert.throws(()=>render(answer.padEnd(4097,' ')),{message:'Invalid proposed answer.'});
+});
+
+test('clear room and catering constraints produce source-linked advice with complete source conditions',()=>{
+  const room='Room Birch holds 16 and costs $120. Room Ash holds 32 and costs $200.\n'+
+    '26 people have confirmed. The room budget is $190.\n'+
+    'Jordan will ask Ash for a discount by Thursday. No room is reserved.';
+  const meal='RSVP count is 21. Vendor minimum is 25 plates with 24-hour notice.\n'+
+    'Two organizers can bring 3 guests each if registered by noon Friday.\n'+
+    'No deposit has been paid. Jo will call the vendor after final RSVPs.';
+  const result=(source,request,points=[])=>briefPrompt.renderWorkCitedArtifact(
+    JSON.stringify({points,projection:null}),briefPrompt.prepareWorkCitedBrief(source,request).draft);
+  const roomRequest='Choose a room for the July event.';
+  const mealRequest='Recommend whether to confirm the dinner order.';
+  const roomBrief=result(room,roomRequest).content;
+  assert.match(roomBrief,/Recommendation: wait to reserve\. Birch.*26 people.*Ash.*\$190 budget \[1\] \[2\]/);
+  assert.match(roomBrief,/Jordan will ask Ash for a discount by Thursday \[3\]/);
+  assert.match(roomBrief,/No room is reserved \[3\]/);
+  const mealBrief=result(meal,mealRequest,[{text:'The order is confirmed.',refs:['3']}]).content;
+  assert.match(mealBrief,/Recommendation: wait to confirm\. Only 21 people.*at minimum 25 plates and 24-hour notice \[1\]/);
+  assert.match(mealBrief,/if registered by noon Friday \[2\]/);
+  assert.match(mealBrief,/Jo will call the vendor after final RSVPs \[3\]/);
+  assert.doesNotMatch(mealBrief,/The order is confirmed/);
+  for(const [source,request] of [
+    [room.replace('$200','$190'),roomRequest],
+    [room.replace('holds 16','holds 26'),roomRequest],
+    [room.replace('holds 16','holds 16 to 30'),roomRequest],
+    [room.replace('The room budget','Someone reported the room budget'),roomRequest],
+    [room+'\nThe venue waived the budget cap.',roomRequest],
+    [room,'List both options.'],
+    [meal.replace('RSVP count is 21','RSVP count is 25'),mealRequest],
+    [meal.replace('Vendor minimum','Estimated vendor minimum'),mealRequest],
+    [meal.replace('24-hour','0-hour'),mealRequest],
+    [meal.replace('No deposit has been paid.','The venue accepted a deposit.'),mealRequest],
+    [meal,'Confirm the dinner order.'],
+  ])assert.equal(briefPrompt.prepareWorkCitedBrief(source,request).draft.recommendation,undefined);
+});
+
+test('registered room and catering decisions meet the existing source-linked brief rubric',()=>{
+  for(const [id,definition,score] of [
+    ['B01',getTrackedSyntheticCaseDefinition,scoreTrackedSyntheticCase],
+    ['H01',getHoldoutSyntheticCaseDefinition,scoreHoldoutSyntheticCase],
+  ]) {
+    const {sourceText,taskText}=definition(id);
+    const source=sourceText.replace(/^\[\d+\]\s*/gm,'');
+    const {draft}=briefPrompt.prepareWorkCitedBrief(source,taskText);
+    const {content}=briefPrompt.renderWorkCitedArtifact('{"points":[],"projection":null}',draft);
+    const result=score(id,{briefText:content});
+    assert.deepEqual(result.materialErrors,[],id);
+    assert.equal(result.rubric.usability.usableWithMinorEdits,true,JSON.stringify(result.rubric));
+  }
 });
