@@ -429,6 +429,13 @@ test('the bridge accepts ordinary and null-prototype host records only', () => {
     unitSelections: input.unitSelections.map(wrap),
   })), expected);
 
+  const callableRecord = () => {};
+  delete callableRecord.name;
+  delete callableRecord.length;
+  Object.setPrototypeOf(callableRecord, null);
+  Object.assign(callableRecord, input);
+  assert.equal(recommendSubscriptionRoute(callableRecord).projectionDigest, null);
+
   const customPrototype = Object.assign(Object.create({ inherited: true }), input);
   assert.equal(recommendSubscriptionRoute(customPrototype).projectionDigest, null);
 });
