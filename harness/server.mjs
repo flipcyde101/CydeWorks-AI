@@ -31,7 +31,7 @@ import {artifactDownloadRequest,acceptedArtifactDownload} from './artifact-downl
 import {presentSubmittedCost,reviewSubmittedHandoff} from './contributor-api.mjs';
 import {loadBrowserAssets} from './browser-assets.mjs';
 import {summarizeReceiptExports} from './receipt-analytics.mjs';
-import {createProjectContextLibrary} from './project-context.mjs';
+import {openStoredProjectContext} from './project-context-store.mjs';
 import {DEFAULT_PROJECT_ID} from './workspace-projects.mjs';
 
 const root = dirname(fileURLToPath(import.meta.url));
@@ -134,7 +134,8 @@ const all = () => list.all().map(row => JSON.parse(row.data));
 const now = () => new Date().toISOString();
 const hash = value => createHash('sha256').update(value).digest('hex');
 const providers = {fixture, ollama, opencode};
-const projectContext=createProjectContextLibrary();
+let contextStore;
+try {contextStore=openStoredProjectContext(db);} catch { /* Keep unrelated workspace functions accessible. */ }
 let active;
 
 function save(task, event) {
@@ -146,16 +147,22 @@ function save(task, event) {
 function fail(status, message) {
   throw Object.assign(Error(message), {status});
 }
+function projectContext() {
+  if(!contextStore)fail(503,'Project context storage is unavailable.');
+  return contextStore;
+}
 function contextEntry(action,data) {
   if(['projectId','approvedBy','revokedBy'].some(key=>Object.hasOwn(data,key)))
     fail(400,'Context entries use the current workspace and authenticated owner.');
   const input={...data,projectId:DEFAULT_PROJECT_ID};
   try {
-    if(action==='register')return projectContext.registerEntry(input);
-    if(action==='revise')return projectContext.proposeEntryVersion(input);
-    if(action==='approve')return projectContext.approveEntry({...input,approvedBy:'owner-local'});
-    return projectContext.revokeEntry({...input,revokedBy:'owner-local'});
-  } catch {
+    const library=projectContext();
+    if(action==='register')return library.registerEntry(input);
+    if(action==='revise')return library.proposeEntryVersion(input);
+    if(action==='approve')return library.approveEntry({...input,approvedBy:'owner-local'});
+    return library.revokeEntry({...input,revokedBy:'owner-local'});
+  } catch(error) {
+    if(error.status===503)throw error;
     fail(400,'The context entry request is invalid. Review its current version and digest.');
   }
 }
@@ -185,8 +192,11 @@ function runContextInputs(task,route,selection) {
     scopeHash:hash(JSON.stringify([task.version,route.scopeBinding]))};
 }
 function reviewedContext(inputs) {
-  try {return projectContext.resolveRunContext(inputs);}
-  catch {fail(409,'Review the selected context again. Its approval or task scope changed.');}
+  try {return projectContext().resolveRunContext(inputs);}
+  catch(error) {
+    if(error.status===503)throw error;
+    fail(409,'Review the selected context again. Its approval or task scope changed.');
+  }
 }
 function need(value, max, label, allowEmpty = false) {
   if (typeof value !== 'string' || value.length > max || (!allowEmpty && !value.trim())) fail(400,'Invalid ' + label + '.');
@@ -524,8 +534,8 @@ const server=http.createServer(async (req,res) => {
       return data;
     };
     if(path==='/api/project-context'&&req.method==='GET') {
-      const entries=projectContext.listEntries({projectId:DEFAULT_PROJECT_ID}).map(({content,...entry})=>entry);
-      return send(200,{entries,lifetime:'service-session'});
+      const entries=projectContext().listEntries({projectId:DEFAULT_PROJECT_ID}).map(({content,...entry})=>entry);
+      return send(200,{entries,lifetime:database===':memory:'?'service-session':'workspace'});
     }
     const contextAction=/^\/api\/project-context\/(register|revise|approve|revoke)$/.exec(path)?.[1];
     if(contextAction&&req.method==='POST')
@@ -817,8 +827,11 @@ const server=http.createServer(async (req,res) => {
       const route=runRoute(task,data);
       const inputs=runContextInputs(task,route,readRunContextSelection(data,{preview:true}));
       let preview;
-      try {preview=projectContext.previewRunContext(inputs);}
-      catch {fail(409,'Only current approved context can be reviewed for this task.');}
+      try {preview=projectContext().previewRunContext(inputs);}
+      catch(error) {
+        if(error.status===503)throw error;
+        fail(409,'Only current approved context can be reviewed for this task.');
+      }
       return send(200,preview);
     } else if (action==='run') {
       if (active || twoFile?.isActive?.()) fail(409,'Another attempt is still active.');
