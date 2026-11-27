@@ -340,7 +340,8 @@ function reviewedConstraintDecision(request,notes) {
     if(first===second||![first,second].includes(action[1])||![firstSeats,secondSeats,people].every(number=>Number(number)>0)||
        Number(firstSeats)>=Number(people)||Number(firstCost)>Number(budget)||
        Number(secondSeats)<Number(people)||Number(secondCost)<=Number(budget))return null;
-    return 'Recommendation: wait to reserve. '+first+' is below the required capacity for '+people+
+    // One sentence keeps the advice and its rationale under the same citation.
+    return 'Recommendation: wait to reserve because '+first+' is below the required capacity for '+people+
       ' people, and '+second+' is over the $'+budget+' budget [1] [2].';
   }
   if(!/^(?:recommend whether to confirm|should we confirm) (?:the )?(?:lunch|dinner|catering|meal) order$/i.test(approved))return null;
@@ -350,7 +351,7 @@ function reviewedConstraintDecision(request,notes) {
   if(!counts||!possible.test(limits)||!action.test(followUp))return null;
   const [,rsvps,minimum,notice]=counts;
   if(Number(rsvps)>=Number(minimum)||Number(notice)<=0)return null;
-  return 'Recommendation: wait to confirm. Only '+rsvps+' people have RSVP’d, and the vendor needs at minimum '+minimum+
+  return 'Recommendation: wait to confirm because only '+rsvps+' people have RSVP’d, and the vendor needs at minimum '+minimum+
     ' plates and '+notice+'-hour notice [1].';
 }
 

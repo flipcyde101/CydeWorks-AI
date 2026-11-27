@@ -585,11 +585,11 @@ test('clear room and catering constraints produce source-linked advice with comp
   const roomRequest='Choose a room for the July event.';
   const mealRequest='Recommend whether to confirm the dinner order.';
   const roomBrief=result(room,roomRequest).content;
-  assert.match(roomBrief,/Recommendation: wait to reserve\. Birch.*26 people.*Ash.*\$190 budget \[1\] \[2\]/);
+  assert.match(roomBrief,/Recommendation: wait to reserve because Birch.*26 people.*Ash.*\$190 budget \[1\] \[2\]/);
   assert.match(roomBrief,/Jordan will ask Ash for a discount by Thursday \[3\]/);
   assert.match(roomBrief,/No room is reserved \[3\]/);
   const mealBrief=result(meal,mealRequest,[{text:'The order is confirmed.',refs:['3']}]).content;
-  assert.match(mealBrief,/Recommendation: wait to confirm\. Only 21 people.*at minimum 25 plates and 24-hour notice \[1\]/);
+  assert.match(mealBrief,/Recommendation: wait to confirm because only 21 people.*at minimum 25 plates and 24-hour notice \[1\]/);
   assert.match(mealBrief,/if registered by noon Friday \[2\]/);
   assert.match(mealBrief,/Jo will call the vendor after final RSVPs \[3\]/);
   assert.doesNotMatch(mealBrief,/The order is confirmed/);
@@ -637,7 +637,7 @@ test('room advice applies each capacity and budget boundary independently',()=>{
   const request='Choose a room for the July event.';
   const prepare=source=>briefPrompt.prepareWorkCitedBrief(source,request).draft;
   const response=JSON.stringify({points:[{text:'No room is reserved.',refs:['3']}],projection:null});
-  const recommendation='Recommendation: wait to reserve. Birch is below the required capacity for 26 people, '+
+  const recommendation='Recommendation: wait to reserve because Birch is below the required capacity for 26 people, '+
     'and Ash is over the $190 budget [1] [2].';
   assert.equal(prepare(room).recommendation,recommendation,'baseline');
   const rejected=[
@@ -671,6 +671,50 @@ test('room advice applies each capacity and budget boundary independently',()=>{
     '- Jordan will ask Ash for a discount by Thursday [3].',
     '- No room is reserved [3].',
   ].join('\n'));
+});
+
+// Mirrors the sentence boundary Work uses to place citation marks (task.js briefPassages),
+// including its handling of citations that trail the sentence punctuation.
+function workPassages(proposal) {
+  const segmenter=new Intl.Segmenter('en',{granularity:'sentence'});
+  const passages=[];
+  let pending='';
+  for(const {segment} of segmenter.segment(proposal)) {
+    const trailing=pending.trim()&&!/[\r\n\v\f\u0085  ]\s*$/.test(pending)
+      ?segment.match(/^(?:[ \t]*\[\d+\])+(?:[ \t]*[.!?])?[ \t]*/)?.[0]:null;
+    if(trailing){
+      pending+=trailing;
+      if(trailing.length===segment.length)continue;
+    }
+    if(pending)passages.push(pending);
+    pending=segment.slice(trailing?.length??0);
+  }
+  if(pending)passages.push(pending);
+  return passages.filter(passage=>/[\p{L}\p{N}]/u.test(passage));
+}
+
+test('room and catering recommendations keep advice and rationale in one cited sentence for Work',()=>{
+  for(const [id,definition,score,lead] of [
+    ['B01',getTrackedSyntheticCaseDefinition,scoreTrackedSyntheticCase,/^Recommendation: wait to reserve because Cedar .*\[1\] \[2\]\.$/],
+    ['H01',getHoldoutSyntheticCaseDefinition,scoreHoldoutSyntheticCase,/^Recommendation: wait to confirm because only 31 .*\[1\]\.$/],
+  ]) {
+    const {sourceText,taskText}=definition(id);
+    const source=sourceText.replace(/^\[\d+\]\s*/gm,'');
+    const {draft}=briefPrompt.prepareWorkCitedBrief(source,taskText);
+    const {content}=briefPrompt.renderWorkCitedArtifact('{"points":[],"projection":null}',draft);
+    const [recommendation,...evidence]=content.split('\n');
+    assert.match(recommendation,lead,id);
+    // The lead line is one Work passage, and every passage in the brief carries a citation.
+    assert.deepEqual(workPassages(recommendation).map(passage=>passage.trim()),[recommendation],id);
+    for(const passage of workPassages(content))assert.match(passage,/\[\d+\]/,id+': '+passage);
+    // The scorer sees the same unit: one claim holding the lead statement and its citation.
+    const claims=score(id,{briefText:content}).claims;
+    const leadClaims=claims.filter(claim=>/^Recommendation\b/.test(claim.text));
+    assert.equal(leadClaims.length,1,id);
+    assert.ok(leadClaims[0].citedNoteIds.length>0,id);
+    assert.ok(claims.every(claim=>claim.citedNoteIds.length>0),id);
+    assert.ok(evidence.length>0,id);
+  }
 });
 
 test('registered room and catering decisions meet the existing source-linked brief rubric',()=>{
