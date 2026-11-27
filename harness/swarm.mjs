@@ -254,7 +254,7 @@ export class SwarmCoordinator {
       if(!row)fail('Swarm not found.');
       checkDispatchMode(JSON.parse(row.definition),true);
       const node=this.readNodes.all(id).find(item=>item.node_id===nodeId);
-      if(!node||node.status!=='running'||node.claim!==claim||!['running','stopping'].includes(row.status))
+      if(!node||node.status!=='running'||node.claim!==claim||!['running','stopping','needs-attention'].includes(row.status))
         fail('Stop requires the current worker controller.');
       const previous=this.readStop.get(id);
       if(previous?.node_id===nodeId)return;

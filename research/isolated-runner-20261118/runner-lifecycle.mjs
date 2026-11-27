@@ -53,8 +53,12 @@ export function claimRun(path, scope) {
 }
 
 export function reconcileClaim(path, expected) {
+  try {return reconcileClaimText(readFileSync(path,'utf8'),expected);}
+  catch {return {replayAllowed:false,state:'unresolved',...(expected===undefined?{}:{bound:false})};}
+}
+
+export function reconcileClaimText(text, expected) {
   try {
-    const text = readFileSync(path, 'utf8');
     if (!text.endsWith('\n')) throw Error('Truncated claim.');
     const lines = text.slice(0,-1).split('\n');
     const rows = lines.map(line => JSON.parse(line));

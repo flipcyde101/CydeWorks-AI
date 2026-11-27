@@ -19,7 +19,7 @@ const completed=job=>({requestId:job.requestId,role:job.role,scopeHash:job.scope
   receiptId:job.role==='builder'?'builder-proof':'reviewer-proof',artifactHash:job.role==='builder'?patchHash:reviewHash,
   ...(job.reviewedArtifactHash?{reviewedArtifactHash:job.reviewedArtifactHash}:{})});
 
-async function setup(t,worker,{durable=false,recoverReview}={}) {
+async function setup(t,worker,{durable=false,recoverReview,clock}={}) {
   const {createSwarmDispatch}=await import('./swarm-dispatch.mjs');
   const directory=durable?mkdtempSync(join(tmpdir(),'swarm-test-')):null;
   const db=new DatabaseSync(directory?join(directory,'swarm.sqlite'):':memory:');
@@ -28,7 +28,7 @@ async function setup(t,worker,{durable=false,recoverReview}={}) {
     for(const connection of connections)connection.close();
     if(directory)rmSync(directory,{recursive:true,force:true});
   });
-  const coordinator=new SwarmCoordinator(db);
+  const coordinator=new SwarmCoordinator(db,{clock});
   const calls=[];
   const runner={
     recoverReview,
@@ -40,7 +40,7 @@ async function setup(t,worker,{durable=false,recoverReview}={}) {
   const open=instance=>createSwarmDispatch({coordinator:instance,runner,localRoute:route});
   return {db,dispatcher:open(coordinator),open,calls,
     reopen:()=>{const connection=new DatabaseSync(join(directory,'swarm.sqlite'));connections.push(connection);
-      return open(new SwarmCoordinator(connection));}};
+      return open(new SwarmCoordinator(connection,{clock}));}};
 }
 
 const approve=(dispatch,draft)=>dispatch.approve(draft.id,draft.planHash,sourceHash);
@@ -112,6 +112,24 @@ test('a live Stop invalidates success and records verified cleanup before holdin
   assert.equal(calls.length,1);
 });
 
+test('Stop records verified cleanup even when cancellation prevents a usable result',async t=>{
+  let settle;
+  const {dispatcher}=await setup(t,job=>new Promise(resolve=>{
+    settle=()=>resolve({...completed(job),outcome:'failed',artifactHash:null});
+    job.signal.addEventListener('abort',settle,{once:true});
+  }));
+  const draft=dispatcher.create(plan());
+  approve(dispatcher,draft);
+  const running=dispatcher.runNext(draft.id,sourceHash);
+  try {
+    dispatcher.stop(draft.id);
+    assert.equal((await running).nodes[0].receipt.outcome,'stopped');
+  } finally {
+    settle();
+    await running;
+  }
+});
+
 test('Stop between stages prevents the reviewer from starting',async t=>{
   const {dispatcher,calls}=await setup(t);
   const draft=dispatcher.create(plan());
@@ -122,8 +140,32 @@ test('Stop between stages prevents the reviewer from starting',async t=>{
   assert.equal(calls.length,1);
 });
 
+test('an expired approval can block another dispatch without disabling Stop on the live claim',async t=>{
+  let now=0,complete;
+  const {dispatcher}=await setup(t,job=>new Promise(resolve=>{
+    complete=()=>resolve(completed(job));
+    job.signal.addEventListener('abort',complete,{once:true});
+  }),{clock:()=>now});
+  const draft=dispatcher.create(plan());
+  approve(dispatcher,draft);
+  const running=dispatcher.runNext(draft.id,sourceHash);
+  try {
+    now=500000;
+    await assert.rejects(dispatcher.runNext(draft.id,sourceHash),/expired/i);
+    assert.equal(dispatcher.view(draft.id).status,'needs-attention');
+    assert.equal(dispatcher.stop(draft.id).status,'stopping');
+    assert.equal((await running).status,'stopped');
+  } finally {
+    complete();
+    await running;
+  }
+});
+
 test('a missing cleanup receipt holds the pair and prevents another plan from claiming the host',async t=>{
-  const {dispatcher,calls}=await setup(t,job=>({...completed(job),cleanup:'unknown'}));
+  let recoveryReads=0;
+  const {dispatcher,calls}=await setup(t,job=>({...completed(job),cleanup:'unknown'}),{
+    recoverReview(){recoveryReads++;return null;},
+  });
   const first=dispatcher.create(plan());
   const second=dispatcher.create({...plan(),parentTaskId:'task-synthetic-2'});
   approve(dispatcher,first);
@@ -132,6 +174,8 @@ test('a missing cleanup receipt holds the pair and prevents another plan from cl
   assert.equal(state.status,'needs-recovery');
   assert.equal(state.nodes[0].status,'unknown');
   assert.equal(state.nodes[1].status,'pending');
+  assert.equal((await dispatcher.recoverReview(first.id)).status,'needs-recovery');
+  assert.equal(recoveryReads,0);
   await assert.rejects(dispatcher.runNext(second.id,sourceHash),/worker|claim|recovery/i);
   assert.equal(calls.length,1);
 });
@@ -194,24 +238,27 @@ test('restart between stages preserves the builder receipt and holds the reviewe
 });
 
 test('restart adopts one bound reviewer completion without a second dispatch',async t=>{
-  let resume,receipt;
+  let resume,receipt,reads=0;
   const {dispatcher,reopen,calls}=await setup(t,job=>{
     if(job.role==='builder')return completed(job);
     receipt=completed(job);
     return new Promise(resolve=>{resume=()=>resolve(receipt);});
-  },{durable:true,recoverReview:async job=>job.requestId===receipt.requestId?receipt:null});
+  },{durable:true,recoverReview:async job=>{reads++;return job.requestId===receipt.requestId?receipt:null;}});
   const draft=dispatcher.create(plan());
   approve(dispatcher,draft);
   await dispatcher.runNext(draft.id,sourceHash);
   const inflight=dispatcher.runNext(draft.id,sourceHash);
   const restarted=reopen();
   restarted.recoverInterrupted();
-  const result=await restarted.recoverReview(draft.id);
-  assert.equal(result.status,'completed');
-  assert.equal(result.nodes[1].artifactHash,reviewHash);
-  assert.equal(result.nodes[1].receipt.receiptId,'reviewer-proof');
-  assert.deepEqual(await restarted.recoverReview(draft.id),result);
-  resume();
+  let result;
+  try {
+    result=await restarted.recoverReview(draft.id);
+    assert.equal(result.status,'completed');
+    assert.equal(result.nodes[1].artifactHash,reviewHash);
+    assert.equal(result.nodes[1].receipt.receiptId,'reviewer-proof');
+    assert.deepEqual(await restarted.recoverReview(draft.id),result);
+    assert.equal(reads,1);
+  } finally {resume();}
   assert.deepEqual(await inflight,result);
   assert.equal(calls.length,2);
 });

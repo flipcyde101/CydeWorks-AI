@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {mkdtempSync,readFileSync,readdirSync,rmSync,writeFileSync} from 'node:fs';
+import fs from 'node:fs';
+import {syncBuiltinESMExports} from 'node:module';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
@@ -148,6 +150,60 @@ test('a missing, partial, or mismatched completion anchor leaves the journal unr
   writeFileSync(path,original);
   rmSync(anchor);
   assert.equal(read(),null);
+});
+
+test('a reader cannot see a complete anchor while its private write is flushing',async t=>{
+  const {run,read,journalDirectory}=await setup(t);
+  const original=fs.fsyncSync;
+  let checked=false;
+  fs.fsyncSync=fd=>{
+    const pending=readdirSync(journalDirectory).find(name=>name.endsWith('.pending'));
+    if(pending&&fs.statSync(join(journalDirectory,pending)).ino===fs.fstatSync(fd).ino) {
+      checked=true;
+      assert.equal(read(),null);
+      throw Error('synthetic checkpoint flush failure');
+    }
+    return original(fd);
+  };
+  syncBuiltinESMExports();
+  try {
+    await assert.rejects(run(),/synthetic checkpoint flush failure/);
+    assert.equal(checked,true);
+    assert.equal(read(),null);
+    assert.ok(readdirSync(journalDirectory).every(name=>name.endsWith('.review.jsonl')));
+  } finally {fs.fsyncSync=original;syncBuiltinESMExports();}
+});
+
+test('checkpoint publication never replaces an existing file',async t=>{
+  const {run,read,input,journalDirectory}=await setup(t);
+  const anchor=join(journalDirectory,input.job.requestId+'.review.jsonl.complete');
+  writeFileSync(anchor,'existing checkpoint');
+  await assert.rejects(run(),/EEXIST/);
+  assert.equal(readFileSync(anchor,'utf8'),'existing checkpoint');
+  assert.equal(read(),null);
+  assert.equal(readdirSync(journalDirectory).some(name=>name.endsWith('.pending')),false);
+});
+
+test('the recovery descriptor stops at the bound even if the journal grows during the read',async t=>{
+  const {run,read,input,journalDirectory}=await setup(t);
+  await run();
+  const journal=join(journalDirectory,input.job.requestId+'.review.jsonl');
+  const inode=fs.statSync(journal).ino;
+  const original=fs.readSync;
+  let changed=false,bytes=0;
+  fs.readSync=(fd,...args)=>{
+    if(fs.fstatSync(fd).ino!==inode)return original(fd,...args);
+    if(!changed){changed=true;fs.appendFileSync(journal,' '.repeat(70000));}
+    const count=original(fd,...args);
+    bytes+=count;
+    return count;
+  };
+  syncBuiltinESMExports();
+  try {
+    assert.equal(read(),null);
+    assert.equal(changed,true);
+    assert.ok(bytes>0&&bytes<=65537);
+  } finally {fs.readSync=original;syncBuiltinESMExports();}
 });
 
 test('a mismatched artifact or writer scope is rejected before the host reserves or starts a worker',async t=>{

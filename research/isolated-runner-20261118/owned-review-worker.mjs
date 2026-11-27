@@ -1,7 +1,7 @@
 import {randomUUID} from 'node:crypto';
-import {lstatSync,readFileSync,writeFileSync} from 'node:fs';
+import {closeSync,constants,fstatSync,fsyncSync,linkSync,lstatSync,openSync,readSync,unlinkSync,writeFileSync} from 'node:fs';
 import {isAbsolute,join} from 'node:path';
-import {claimRun,digest,reconcileClaim} from './runner-lifecycle.mjs';
+import {claimRun,digest,reconcileClaimText} from './runner-lifecycle.mjs';
 import {modelName,prepareTwoFileReviewScope,requestLocalReview} from './owned-qwen.mjs';
 import {isLauncherModelRoute} from './owned-model-connection.mjs';
 import {digestIdentity,LOCAL_QWEN_REVIEW_PROFILE,validateOwnedIdentity} from './opencode-stop-wsl.mjs';
@@ -9,10 +9,40 @@ import {digestIdentity,LOCAL_QWEN_REVIEW_PROFILE,validateOwnedIdentity} from './
 const sha256=value=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value);
 const requestPattern=/^swarm-[a-f0-9]{64}$/;
 const workerJournal=(directory,id)=>join(directory,id+'.review.jsonl');
-const fileWithin=(path,maximum)=>{
-  const stat=lstatSync(path);
-  return stat.isFile()&&stat.size>0&&stat.size<=maximum;
-};
+const sameFile=(left,right)=>left.dev===right.dev&&left.ino===right.ino&&left.size===right.size&&
+  left.mtimeNs===right.mtimeNs&&left.ctimeNs===right.ctimeNs;
+
+function readSnapshot(path,maximum) {
+  const before=lstatSync(path,{bigint:true});
+  if(!before.isFile()||before.size<1n||before.size>BigInt(maximum))throw Error('Invalid review snapshot.');
+  const fd=openSync(path,constants.O_RDONLY|(constants.O_NOFOLLOW??0)|(constants.O_NONBLOCK??0));
+  try {
+    const opened=fstatSync(fd,{bigint:true});
+    if(!opened.isFile()||!sameFile(before,opened))throw Error('The review snapshot changed.');
+    const bytes=Buffer.alloc(maximum+1);
+    let used=0;
+    while(used<bytes.length) {
+      const count=readSync(fd,bytes,used,bytes.length-used,used);
+      if(count===0)break;
+      used+=count;
+    }
+    if(used>maximum||BigInt(used)!==opened.size||!sameFile(opened,fstatSync(fd,{bigint:true})))
+      throw Error('The review snapshot changed.');
+    return new TextDecoder('utf-8',{fatal:true,ignoreBOM:true}).decode(bytes.subarray(0,used));
+  } finally {closeSync(fd);}
+}
+
+function publishCheckpoint(path,checkpoint) {
+  const temporary=path+'.'+randomUUID()+'.pending';
+  const fd=openSync(temporary,'wx',0o600);
+  try {
+    try {
+      writeFileSync(fd,JSON.stringify(checkpoint));
+      fsyncSync(fd);
+    } finally {closeSync(fd);}
+    linkSync(temporary,path+'.complete');
+  } finally {unlinkSync(temporary);}
+}
 
 function journalScope(job,scope,route) {
   const {modelSha256,workerSha256,serverSha256}=route.identity;
@@ -29,9 +59,8 @@ export function readOwnedReviewerCompletion({job,artifact,route,journalDirectory
      !isAbsolute(journalDirectory)||!isLauncherModelRoute(route))return null;
   try {
     const path=workerJournal(journalDirectory,job.requestId),anchorPath=path+'.complete';
-    if(!fileWithin(path,65536)||!fileWithin(anchorPath,2048))return null;
-    const anchor=JSON.parse(readFileSync(anchorPath,'utf8'));
-    const replay=reconcileClaim(path,anchor);
+    const anchor=JSON.parse(readSnapshot(anchorPath,2048));
+    const replay=reconcileClaimText(readSnapshot(path,65536),anchor);
     if(!replay.bound||replay.rows.length!==anchor.sequence+1)return null;
     const scope=prepareTwoFileReviewScope(artifact);
     const [initial,launch,owned]=replay.rows;
@@ -74,7 +103,7 @@ export async function executeOwnedReviewer({job,artifact,host,route,journalDirec
   const scope=prepareTwoFileReviewScope({patch,artifactHash,layout});
   const path=workerJournal(journalDirectory,requestId);
   const journal=claimRun(path,journalScope(job,scope,route));
-  const checkpoint=()=>writeFileSync(path+'.complete',JSON.stringify(journal.checkpoint()),{flag:'wx',flush:true,mode:0o600});
+  const checkpoint=()=>publishCheckpoint(path,journal.checkpoint());
   const nonce=randomUUID();
   const receipt={requestId,role:'reviewer',scopeHash,receiptId:journal.id};
   let worker,workerCleanup='unknown',modelOutcome='not-dispatched',proposal,intent=false,releaseMismatch=false;

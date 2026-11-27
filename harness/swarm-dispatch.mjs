@@ -110,10 +110,10 @@ export function createSwarmDispatch({coordinator,runner,localRoute}) {
   async function recoverReview(id) {
     const state=coordinator.view(id);
     const {builder,reviewer}=requirePair(state.plan,route);
+    if(state.status!=='needs-recovery'||typeof runner.recoverReview!=='function')return view(id);
     const built=state.nodes.find(node=>node.id===builder.id);
     const reviewState=state.nodes.find(node=>node.id===reviewer.id);
-    if(state.status!=='needs-recovery'||built.status!=='succeeded'||!built.receipt||
-       !validHash(built.artifactHash)||reviewState.status!=='unknown'||typeof runner.recoverReview!=='function')return view(id);
+    if(built.status!=='succeeded'||reviewState.status!=='unknown')return view(id);
     const job=Object.freeze({requestId:workerRequestId(id,reviewer.id),parentTaskId:state.plan.parentTaskId,
       role:'reviewer',scopeHash:state.plan.scopeHash,route,builderRequestId:built.receipt.requestId,
       reviewedArtifactHash:built.artifactHash});
