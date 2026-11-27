@@ -318,3 +318,16 @@ test('a positively undispatched model attempt can settle Stop once the guest exi
   assert.equal(recovered.outcome,'stopped');
   assert.equal(recovered.reviewedArtifactHash,artifactHash);
 });
+
+test('a reviewer cannot report settlement before recording model intent',async t=>{
+  const staged=await setup(t,{review:async ({claim})=>{
+    claim.recordModelSettlement('unknown');
+    staged.control.abort();
+    throw Error('stopped before model intent');
+  }});
+  assert.equal((await staged.run()).outcome,'stopped');
+  const path=join(staged.journalDirectory,staged.input.job.requestId+'.review.jsonl');
+  const rows=readFileSync(path,'utf8').trim().split('\n').map(line=>JSON.parse(line));
+  assert.equal(rows.some(row=>row.state==='review-model-settlement'),false);
+  assert.equal(rows.at(-1).modelOutcome,'not-dispatched');
+});

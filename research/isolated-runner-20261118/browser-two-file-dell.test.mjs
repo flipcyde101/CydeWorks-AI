@@ -375,12 +375,13 @@ test('the Dell Agents view runs one real pair, preserves review across restart, 
       assert.equal(Object.hasOwn(await read('/api/staging/two-file'),'patch'),false);
       await open(stopKey);
       const stopReplay=await read();
-      assert.equal(stopReplay.status,stopped.status);
+      assert.ok(['not-dispatched','settled','unknown'].includes(stop.modelOutcome));
+      assert.equal(stopReplay.status,stop.modelOutcome==='unknown'?'needs-recovery':'stopped');
       assert.equal(stopReplay.stopRequested,true);
       assert.equal((await post('run',binding(stopReplay))).status(),409);
       assert.equal(foreign.length,0);
       const stopReceipt={windowsStop:true,reviewerLaunched:true,liveWorkerStop:true,workerCleanup:stop.workerCleanup,slotIdle:true,
-        modelOutcome:stop.modelOutcome,controllerDisposition:stopReplay.status,stopSurvivedRestart:true,
+        modelOutcome:stop.modelOutcome,initialDisposition:stopped.status,controllerDisposition:stopReplay.status,stopSurvivedRestart:true,
         externalPageRequests:foreign.length};
       await mark('stop-and-restart-verified',stopReceipt);
       t.diagnostic(JSON.stringify(stopReceipt));
