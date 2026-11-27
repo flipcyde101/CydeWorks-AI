@@ -19,7 +19,7 @@ const completed=job=>({requestId:job.requestId,role:job.role,scopeHash:job.scope
   receiptId:job.role==='builder'?'builder-proof':'reviewer-proof',artifactHash:job.role==='builder'?patchHash:reviewHash,
   ...(job.reviewedArtifactHash?{reviewedArtifactHash:job.reviewedArtifactHash}:{})});
 
-async function setup(t,worker,{durable=false}={}) {
+async function setup(t,worker,{durable=false,recoverReview}={}) {
   const {createSwarmDispatch}=await import('./swarm-dispatch.mjs');
   const directory=durable?mkdtempSync(join(tmpdir(),'swarm-test-')):null;
   const db=new DatabaseSync(directory?join(directory,'swarm.sqlite'):':memory:');
@@ -31,6 +31,7 @@ async function setup(t,worker,{durable=false}={}) {
   const coordinator=new SwarmCoordinator(db);
   const calls=[];
   const runner={
+    recoverReview,
     async run(job) {
       calls.push(job);
       return worker?worker(job):completed(job);
@@ -190,6 +191,77 @@ test('restart between stages preserves the builder receipt and holds the reviewe
   approve(restarted,draft);
   assert.equal((await restarted.runNext(draft.id,sourceHash)).status,'completed');
   assert.deepEqual(calls.map(job=>job.role),['builder','reviewer']);
+});
+
+test('restart adopts one bound reviewer completion without a second dispatch',async t=>{
+  let resume,receipt;
+  const {dispatcher,reopen,calls}=await setup(t,job=>{
+    if(job.role==='builder')return completed(job);
+    receipt=completed(job);
+    return new Promise(resolve=>{resume=()=>resolve(receipt);});
+  },{durable:true,recoverReview:async job=>job.requestId===receipt.requestId?receipt:null});
+  const draft=dispatcher.create(plan());
+  approve(dispatcher,draft);
+  await dispatcher.runNext(draft.id,sourceHash);
+  const inflight=dispatcher.runNext(draft.id,sourceHash);
+  const restarted=reopen();
+  restarted.recoverInterrupted();
+  const result=await restarted.recoverReview(draft.id);
+  assert.equal(result.status,'completed');
+  assert.equal(result.nodes[1].artifactHash,reviewHash);
+  assert.equal(result.nodes[1].receipt.receiptId,'reviewer-proof');
+  assert.deepEqual(await restarted.recoverReview(draft.id),result);
+  resume();
+  assert.deepEqual(await inflight,result);
+  assert.equal(calls.length,2);
+});
+
+test('durable Stop precedes the signal and wins over a completed review recovered after restart',async t=>{
+  let resume,receipt,restarted,stopObserved;
+  const {dispatcher,reopen,calls}=await setup(t,job=>{
+    if(job.role==='builder')return completed(job);
+    receipt=completed(job);
+    job.signal.addEventListener('abort',()=>{stopObserved=restarted.view(draft.id).status;},{once:true});
+    return new Promise(resolve=>{resume=()=>resolve(receipt);});
+  },{durable:true,recoverReview:()=>receipt});
+  const draft=dispatcher.create(plan());
+  approve(dispatcher,draft);
+  await dispatcher.runNext(draft.id,sourceHash);
+  const inflight=dispatcher.runNext(draft.id,sourceHash);
+  restarted=reopen();
+  dispatcher.stop(draft.id);
+  assert.equal(stopObserved,'stopping');
+  restarted.recoverInterrupted();
+  const result=await restarted.recoverReview(draft.id);
+  assert.equal(result.status,'stopped');
+  assert.equal(result.nodes[1].receipt.outcome,'stopped');
+  assert.equal(result.nodes[1].artifactHash,null);
+  assert.equal(result.nodes[1].receipt.reviewedArtifactHash,undefined);
+  resume();
+  assert.deepEqual(await inflight,result);
+  assert.equal(calls.length,2);
+});
+
+test('restart retains the worker hold for incomplete or cross-artifact review evidence',async t=>{
+  let resume,receipt;
+  const {dispatcher,reopen,calls}=await setup(t,job=>{
+    if(job.role==='builder')return completed(job);
+    receipt=completed(job);
+    return new Promise(resolve=>{resume=()=>resolve(receipt);});
+  },{durable:true,recoverReview:()=>({...receipt,reviewedArtifactHash:'d'.repeat(64)})});
+  const draft=dispatcher.create(plan());
+  approve(dispatcher,draft);
+  await dispatcher.runNext(draft.id,sourceHash);
+  const inflight=dispatcher.runNext(draft.id,sourceHash);
+  const restarted=reopen();
+  restarted.recoverInterrupted();
+  assert.equal((await restarted.recoverReview(draft.id)).status,'needs-recovery');
+  const next=restarted.create({...plan(),parentTaskId:'task-synthetic-2'});
+  approve(restarted,next);
+  await assert.rejects(restarted.runNext(next.id,sourceHash),/worker|claim|recovery/i);
+  resume();
+  assert.equal((await inflight).status,'needs-recovery');
+  assert.equal(calls.length,2);
 });
 
 test('a claim refuses a projection version that changed before the write transaction',t=>{

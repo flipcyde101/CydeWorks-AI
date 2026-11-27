@@ -35,6 +35,14 @@ function checkedReceipt(id,plan,node,states,status,receipt) {
     ...(reviewsArtifact?{reviewedArtifactHash:receipt.reviewedArtifactHash}:{})};
 }
 
+function stopWins({status,artifactHash,proof},stopRequested) {
+  if(!stopRequested||status==='stopped'||status==='unknown')return {status,artifactHash,proof};
+  if(status!=='succeeded')return {status:'unknown',artifactHash:null,proof:null};
+  return {status:'stopped',artifactHash:null,proof:{
+    requestId:proof.requestId,receiptId:proof.receiptId,outcome:'stopped',cleanup:proof.cleanup,
+  }};
+}
+
 function text(value,max,label) {
   if(typeof value!=='string'||!value.trim()||value.length>max)fail('Invalid '+label+'.');
   return value.trim();
@@ -126,9 +134,12 @@ export class SwarmCoordinator {
     ); CREATE TABLE IF NOT EXISTS swarm_worker_receipts (
       swarm_id TEXT NOT NULL, node_id TEXT NOT NULL, body TEXT NOT NULL,
       PRIMARY KEY(swarm_id,node_id)
+    ); CREATE TABLE IF NOT EXISTS swarm_worker_stops (
+      swarm_id TEXT PRIMARY KEY, node_id TEXT NOT NULL
     )`);
     this.readPlan=db.prepare('SELECT * FROM swarm_plans WHERE id=?');
     this.readNodes=db.prepare('SELECT n.*,r.body AS receipt FROM swarm_nodes n LEFT JOIN swarm_worker_receipts r USING(swarm_id,node_id) WHERE n.swarm_id=?');
+    this.readStop=db.prepare('SELECT node_id FROM swarm_worker_stops WHERE swarm_id=?');
   }
   transaction(fn) {
     this.db.exec('BEGIN IMMEDIATE');
@@ -157,6 +168,7 @@ export class SwarmCoordinator {
     const rows=this.readNodes.all(id),states=new Map(rows.map(node=>[node.node_id,node]));
     const plan=JSON.parse(row.definition);
     return {id,version:row.version,status:row.status,planHash:row.digest,plan,
+      ...(plan.parentTaskId!==undefined&&this.readStop.get(id)?{stopRequested:true}:{}),
       nodes:plan.nodes.map(node=>{
         const state=states.get(node.id);
         const proof=plan.parentTaskId===undefined?null:checkedReceipt(id,plan,node,rows,state.status,storedReceipt(state.receipt));
@@ -236,6 +248,22 @@ export class SwarmCoordinator {
       return {planHash:grant.planHash,scopeHash:grant.scopeHash,grantId:grant.grantId,deadline:grant.deadline};
     });
   }
+  requestWorkerStop(id,nodeId,claim) {
+    this.transaction(()=>{
+      const row=this.readPlan.get(id);
+      if(!row)fail('Swarm not found.');
+      checkDispatchMode(JSON.parse(row.definition),true);
+      const node=this.readNodes.all(id).find(item=>item.node_id===nodeId);
+      if(!node||node.status!=='running'||node.claim!==claim||!['running','stopping'].includes(row.status))
+        fail('Stop requires the current worker controller.');
+      const previous=this.readStop.get(id);
+      if(previous?.node_id===nodeId)return;
+      if(previous)fail('Another Stop is already pending.');
+      this.db.prepare('INSERT INTO swarm_worker_stops VALUES (?,?)').run(id,nodeId);
+      this.db.prepare('UPDATE swarm_plans SET status=? WHERE id=?').run('stopping',id);
+      this.event(id,'node.stop-requested',nodeId);
+    });
+  }
   stopBetweenStages(id) {
     this.transaction(()=>{
       const row=this.readPlan.get(id);
@@ -266,12 +294,11 @@ export class SwarmCoordinator {
       if(!node||node.claim!==claim)fail('The agent claim is no longer valid.');
       const spec=plan.nodes.find(item=>item.id===nodeId);
       const proof=exclusive?checkedReceipt(id,plan,spec,before,status,receipt):null;
-      const receiptBody=proof===null?null:JSON.stringify(proof);
-      if(node.status===status&&node.artifact===artifactHash&&node.receipt===receiptBody)return {duplicate:true};
+      const out=stopWins({status,artifactHash,proof},exclusive&&this.readStop.get(id)?.node_id===nodeId);
+      const receiptBody=out.proof===null?null:JSON.stringify(out.proof);
+      if(node.status===out.status&&node.artifact===out.artifactHash&&node.receipt===receiptBody)return {duplicate:true};
       if(node.status!=='running')fail('The agent outcome conflicts with an earlier result.');
-      this.db.prepare('UPDATE swarm_nodes SET status=?,artifact=? WHERE swarm_id=? AND node_id=?').run(status,artifactHash,id,nodeId);
-      if(receiptBody!==null)this.db.prepare('INSERT INTO swarm_worker_receipts VALUES (?,?,?)').run(id,nodeId,receiptBody);
-      this.event(id,'node.'+status,nodeId);
+      this.#recordOutcome(id,nodeId,out,receiptBody,'node.'+out.status);
       const states=this.readNodes.all(id);
       const grant=this.grants.get(id),validGrant=grant&&this.clock()<grant.deadline;
       const next=states.some(item=>item.status==='unknown')?'needs-recovery'
@@ -286,9 +313,39 @@ export class SwarmCoordinator {
     if(result.closedGrant)this.grants.delete(id);
     return {duplicate:result.duplicate};
   }
+  #recordOutcome(id,nodeId,out,receiptBody,event) {
+    this.db.prepare('UPDATE swarm_nodes SET status=?,artifact=? WHERE swarm_id=? AND node_id=?')
+      .run(out.status,out.artifactHash,id,nodeId);
+    if(receiptBody!==null)this.db.prepare('INSERT INTO swarm_worker_receipts VALUES (?,?,?)').run(id,nodeId,receiptBody);
+    this.event(id,event,nodeId);
+  }
+  // Accept only a trusted terminal review for an interrupted, exactly matching
+  // projection. Recovery never restores an approval or creates another claim.
+  recoverCompletedReview(id,nodeId,{status,artifactHash=null,receipt},{expectedVersion,scopeHash}) {
+    if(status!=='stopped'&&status!=='succeeded')fail('Verified reviewer completion is required.');
+    if(status==='succeeded'?(typeof artifactHash!=='string'||!digest.test(artifactHash)):artifactHash!==null)
+      fail('The recovered reviewer artifact is invalid.');
+    this.transaction(()=>{
+      const row=this.readPlan.get(id);
+      if(!row||row.status!=='needs-recovery'||row.version!==expectedVersion)return;
+      const plan=JSON.parse(row.definition);
+      checkDispatchMode(plan,true);
+      if(plan.scopeHash!==scopeHash||row.digest!==hash(row.definition))fail('The approved source snapshot changed.');
+      const spec=plan.nodes.find(item=>item.id===nodeId),before=this.readNodes.all(id);
+      const node=before.find(item=>item.node_id===nodeId);
+      if(spec?.role!=='reviewer'||node?.status!=='unknown'||before.length!==2||
+         before.some(item=>item.node_id!==nodeId&&item.status!=='succeeded'))return;
+      const proof=checkedReceipt(id,plan,spec,before,status,receipt);
+      const out=stopWins({status,artifactHash,proof},this.readStop.get(id)?.node_id===nodeId);
+      this.#recordOutcome(id,nodeId,out,JSON.stringify(out.proof),'node.recovered');
+      this.db.prepare('UPDATE swarm_plans SET status=?,grant_id=NULL WHERE id=?')
+        .run(out.status==='stopped'?'stopped':'completed',id);
+    });
+    return this.view(id);
+  }
   recoverInterrupted() {
     return this.transaction(()=>{
-      const rows=this.db.prepare("SELECT id FROM swarm_plans WHERE grant_id IS NOT NULL OR status IN ('approved','running') OR EXISTS (SELECT 1 FROM swarm_nodes WHERE swarm_id=swarm_plans.id AND status='running')").all();
+      const rows=this.db.prepare("SELECT id FROM swarm_plans WHERE grant_id IS NOT NULL OR status IN ('approved','running','stopping') OR EXISTS (SELECT 1 FROM swarm_nodes WHERE swarm_id=swarm_plans.id AND status='running')").all();
       for(const {id} of rows) {
         this.db.prepare("UPDATE swarm_nodes SET status='unknown',claim=NULL WHERE swarm_id=? AND status='running'").run(id);
         const nodes=this.readNodes.all(id);

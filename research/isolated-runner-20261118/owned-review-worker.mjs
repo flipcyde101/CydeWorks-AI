@@ -1,17 +1,66 @@
 import {randomUUID} from 'node:crypto';
+import {lstatSync,readFileSync,writeFileSync} from 'node:fs';
 import {isAbsolute,join} from 'node:path';
-import {claimRun} from './runner-lifecycle.mjs';
+import {claimRun,digest,reconcileClaim} from './runner-lifecycle.mjs';
 import {modelName,prepareTwoFileReviewScope,requestLocalReview} from './owned-qwen.mjs';
 import {isLauncherModelRoute} from './owned-model-connection.mjs';
-import {digestIdentity,LOCAL_QWEN_REVIEW_PROFILE} from './opencode-stop-wsl.mjs';
+import {digestIdentity,LOCAL_QWEN_REVIEW_PROFILE,validateOwnedIdentity} from './opencode-stop-wsl.mjs';
 
 const sha256=value=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value);
+const requestPattern=/^swarm-[a-f0-9]{64}$/;
+const workerJournal=(directory,id)=>join(directory,id+'.review.jsonl');
+const fileWithin=(path,maximum)=>{
+  const stat=lstatSync(path);
+  return stat.isFile()&&stat.size>0&&stat.size<=maximum;
+};
+
+function journalScope(job,scope,route) {
+  const {modelSha256,workerSha256,serverSha256}=route.identity;
+  return {requestId:job.requestId,scopeHash:job.scopeHash,artifactHash:scope.artifactHash,promptDigest:scope.promptDigest,
+    model:modelName,profile:LOCAL_QWEN_REVIEW_PROFILE,modelSha256,workerSha256,serverSha256};
+}
+
+// Reopen only a terminal checkpoint in the host's private journal directory.
+// An append without its flushed completion anchor is still an uncertain attempt.
+export function readOwnedReviewerCompletion({job,artifact,route,journalDirectory}) {
+  if(job?.role!=='reviewer'||typeof job.requestId!=='string'||!requestPattern.test(job.requestId)||
+     !sha256(job.scopeHash)||!sha256(job.reviewedArtifactHash)||artifact?.artifactHash!==job.reviewedArtifactHash||
+     job.route?.engine!=='opencode'||job.route.model!==modelName||typeof journalDirectory!=='string'||
+     !isAbsolute(journalDirectory)||!isLauncherModelRoute(route))return null;
+  try {
+    const path=workerJournal(journalDirectory,job.requestId),anchorPath=path+'.complete';
+    if(!fileWithin(path,65536)||!fileWithin(anchorPath,2048))return null;
+    const anchor=JSON.parse(readFileSync(anchorPath,'utf8'));
+    const replay=reconcileClaim(path,anchor);
+    if(!replay.bound||replay.rows.length!==anchor.sequence+1)return null;
+    const scope=prepareTwoFileReviewScope(artifact);
+    const [initial,launch,owned]=replay.rows;
+    const last=replay.rows.at(-1);
+    if(initial.scopeHash!==digest(journalScope(job,scope,route))||launch?.state!=='launching'||
+       owned?.state!=='owned'||owned.identity?.profile!==LOCAL_QWEN_REVIEW_PROFILE||
+       !validateOwnedIdentity(owned.identity,launch.nonce)||last.cleanup!=='verified'||last.workerCleanup!=='verified')return null;
+    const intents=replay.rows.filter(row=>row.state==='model-intent');
+    const settlements=replay.rows.filter(row=>row.state==='review-model-settlement');
+    const settled=intents.length===1&&intents[0].promptDigest===scope.promptDigest&&settlements.length===1&&
+      intents[0].sequence<settlements[0].sequence&&settlements[0].sequence===last.sequence-1&&
+      settlements[0].modelOutcome===last.modelOutcome;
+    const result={requestId:job.requestId,role:'reviewer',scopeHash:job.scopeHash,receiptId:initial.id,
+      reviewedArtifactHash:scope.artifactHash,cleanup:'verified'};
+    if(last.state==='review-completed'&&settled&&last.modelOutcome==='settled'&&last.reviewedArtifactHash===scope.artifactHash&&
+       sha256(last.opinionHash)&&['looks-correct','needs-review'].includes(last.verdict))
+      return {...result,outcome:'passed',artifactHash:last.opinionHash};
+    const neverDispatched=!intents.length&&!settlements.length&&last.modelOutcome==='not-dispatched';
+    if(last.state==='review-interrupted'&&last.outcome==='stopped'&&
+       (neverDispatched||(settled&&['settled','not-dispatched'].includes(last.modelOutcome))))return {...result,outcome:'stopped'};
+  } catch { /* Malformed or unavailable proof cannot release a worker. */ }
+  return null;
+}
 
 // Private host entry point. The caller resolves the artifact from the protected
 // builder replay and supplies the owned runner and its dedicated journal folder.
 export async function executeOwnedReviewer({job,artifact,host,route,journalDirectory},
   {requestReview=requestLocalReview}={}) {
-  if(job?.role!=='reviewer'||typeof job.requestId!=='string'||!/^swarm-[a-f0-9]{64}$/.test(job.requestId)||
+  if(job?.role!=='reviewer'||typeof job.requestId!=='string'||!requestPattern.test(job.requestId)||
      !sha256(job.scopeHash)||!Array.isArray(job.writes)||job.writes.length||
      job.route?.engine!=='opencode'||job.route.model!==modelName||typeof job.authorize!=='function'||
      !sha256(job.reviewedArtifactHash)||artifact?.artifactHash!==job.reviewedArtifactHash||
@@ -23,10 +72,9 @@ export async function executeOwnedReviewer({job,artifact,host,route,journalDirec
   authorize();
   const {patch,artifactHash,layout}=artifact;
   const scope=prepareTwoFileReviewScope({patch,artifactHash,layout});
-  const journal=claimRun(join(journalDirectory,requestId+'.review.jsonl'),{
-    requestId,scopeHash,artifactHash:scope.artifactHash,promptDigest:scope.promptDigest,model:modelName,profile:LOCAL_QWEN_REVIEW_PROFILE,
-    modelSha256:route.identity.modelSha256,workerSha256:route.identity.workerSha256,serverSha256:route.identity.serverSha256,
-  });
+  const path=workerJournal(journalDirectory,requestId);
+  const journal=claimRun(path,journalScope(job,scope,route));
+  const checkpoint=()=>writeFileSync(path+'.complete',JSON.stringify(journal.checkpoint()),{flag:'wx',flush:true,mode:0o600});
   const nonce=randomUUID();
   const receipt={requestId,role:'reviewer',scopeHash,receiptId:journal.id};
   let worker,workerCleanup='unknown',modelOutcome='not-dispatched',proposal,intent=false,releaseMismatch=false;
@@ -77,10 +125,12 @@ export async function executeOwnedReviewer({job,artifact,host,route,journalDirec
       const artifactHash=proposal.opinionHash;
       journal.append({state:'review-completed',cleanup,workerCleanup,modelOutcome,reviewedArtifactHash:scope.artifactHash,
         opinionHash:artifactHash,verdict:proposal.opinion.verdict});
+      checkpoint();
       return {...receipt,cleanup,outcome:'passed',artifactHash,reviewedArtifactHash:scope.artifactHash};
     }
     const outcome=cleanup!=='verified'?'unknown':signal.aborted?'stopped':'failed';
     journal.append({state:'review-interrupted',cleanup,workerCleanup,modelOutcome,outcome});
+    if(outcome==='stopped')checkpoint();
     return {...receipt,cleanup,outcome};
   } finally {journal.close();}
 }

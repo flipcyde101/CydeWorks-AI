@@ -1,8 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import {mkdtempSync,readFileSync,readdirSync,rmSync} from 'node:fs';
+import {mkdtempSync,readFileSync,readdirSync,rmSync,writeFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
+import {DatabaseSync} from 'node:sqlite';
+import {SwarmCoordinator} from '../../harness/swarm.mjs';
+import {createSwarmDispatch} from '../../harness/swarm-dispatch.mjs';
 import {digest} from './runner-lifecycle.mjs';
 import {ownedModelRoute} from './owned-model-connection.mjs';
 
@@ -13,14 +16,16 @@ const route=ownedModelRoute({pid:11,port:45123,birthTicks:'638000000000000000',
   modelSha256:'a'.repeat(64),serverSha256:'b'.repeat(64),workerSha256:'c'.repeat(64)});
 
 async function setup(t,{cleanup='verified',review,authorize=()=>{}}={}) {
-  const {executeOwnedReviewer}=await import('./owned-review-worker.mjs');
+  const {executeOwnedReviewer,readOwnedReviewerCompletion}=await import('./owned-review-worker.mjs');
   const journalDirectory=mkdtempSync(join(tmpdir(),'owned-review-'));
   t.after(()=>rmSync(journalDirectory,{recursive:true,force:true}));
   const control=new AbortController(),calls=[];
   const profile='opencode-qwen-review';
   const host={profile,async start({nonce,record}){
     calls.push('start');
-    const identity={nonce,profile,init:{pid:21,start:'400'},bootId:'fixture-boot'};
+    const identity={schema:'cydeworks.opencode-stop.v1',nonce,profile,
+      init:{pid:21,start:'400',pidNs:'pid:[1234]'},bwrap:{pid:20,start:'390',pidNs:'pid:[1233]'},
+      bootId:'fixture-boot',birthIdentity:'fixture-boot:21:400:pid:[1234]',uid:65534,depth:1};
     record(identity);
     calls.push('released');
     return identity;
@@ -38,7 +43,8 @@ async function setup(t,{cleanup='verified',review,authorize=()=>{}}={}) {
   const job={requestId:'swarm-'+digest('synthetic review'),scopeHash:digest('synthetic source'),role:'reviewer',
     writes:[],route:{engine:'opencode',model:'qwen3-4b-local'},reviewedArtifactHash:artifactHash,signal:control.signal,authorize};
   const input={job,host,route,artifact:{patch,artifactHash},journalDirectory};
-  return {run:(changes={})=>executeOwnedReviewer({...input,...changes},{requestReview:readReview}),input,calls,control,journalDirectory};
+  return {run:(changes={})=>executeOwnedReviewer({...input,...changes},{requestReview:readReview}),
+    read:(changes={})=>readOwnedReviewerCompletion({...input,...changes}),input,calls,control,journalDirectory};
 }
 
 test('the host journals the reviewer identity, verifies cleanup and refuses a second launch of the same request',async t=>{
@@ -49,9 +55,9 @@ test('the host journals the reviewer identity, verifies cleanup and refuses a se
   assert.equal(result.reviewedArtifactHash,artifactHash);
   assert.equal(result.artifactHash,digest('synthetic opinion'));
   assert.deepEqual(calls,['start','released','model','stop']);
-  const files=readdirSync(journalDirectory);
-  assert.equal(files.length,1);
-  const journal=readFileSync(join(journalDirectory,files[0]),'utf8');
+  const journalName=input.job.requestId+'.review.jsonl';
+  assert.deepEqual(readdirSync(journalDirectory).sort(),[journalName,journalName+'.complete']);
+  const journal=readFileSync(join(journalDirectory,journalName),'utf8');
   assert.doesNotMatch(journal,/SYNTHETIC_COMMENT|diff --git/);
   const rows=journal.trim().split('\n').map(line=>JSON.parse(line));
   assert.deepEqual(rows.map(row=>row.state),['claimed','launching','owned','model-intent','review-model-settlement','review-completed']);
@@ -60,6 +66,88 @@ test('the host journals the reviewer identity, verifies cleanup and refuses a se
   assert.equal(result.receiptId,rows[0].id);
   await assert.rejects(run(),/EEXIST|reserved/i);
   assert.equal(calls.filter(entry=>entry==='start').length,1);
+});
+
+test('an exact durable review journal can be read after the host returns',async t=>{
+  const {run,read,input,calls}=await setup(t);
+  assert.equal(read(),null);
+  const result=await run();
+  assert.deepEqual(read(),result);
+  assert.equal(read({job:{...input.job,scopeHash:digest('wrong source')}}),null);
+  assert.equal(read({job:{...input.job,reviewedArtifactHash:digest('wrong patch')}}),null);
+  assert.equal(read({route:ownedModelRoute({...input.route.identity,modelSha256:digest('different model')})}),null);
+  assert.deepEqual(read({route:ownedModelRoute({...input.route.identity,pid:34,port:45124})}),result);
+  assert.equal(calls.filter(entry=>entry==='start').length,1);
+});
+
+for(const stop of [false,true]) {
+  test('a second controller adopts the real private journal '+(stop?'as stopped':'as completed')+' without dispatch',async t=>{
+    let firstDb,secondDb;
+    t.after(()=>{firstDb?.close();secondDb?.close();});
+    const {run,read,input,calls,journalDirectory}=await setup(t);
+    const dbPath=join(journalDirectory,'team.sqlite');
+    firstDb=new DatabaseSync(dbPath);
+    secondDb=new DatabaseSync(dbPath);
+    const checkpoint=Promise.withResolvers(),returnToController=Promise.withResolvers();
+    const selectedRoute=input.job.route,scopeHash=input.job.scopeHash;
+    const runner={
+      async run(job) {
+        if(job.role==='builder')return {requestId:job.requestId,role:'builder',scopeHash,
+          receiptId:'observed-builder',cleanup:'verified',outcome:'passed',artifactHash};
+        const result=await run({job}).catch(error=>{checkpoint.reject(error);throw error;});
+        checkpoint.resolve(result);
+        await returnToController.promise;
+        return result;
+      },
+      recoverReview(job) {
+        assert.match(job.builderRequestId,/^swarm-/);
+        return read({job});
+      },
+    };
+    const open=db=>createSwarmDispatch({coordinator:new SwarmCoordinator(db),runner,localRoute:selectedRoute});
+    const original=open(firstDb),restored=open(secondDb);
+    const draft=original.create({title:'Synthetic patch and review',parentTaskId:'recovery-fixture',scopeHash,maxConcurrent:1,nodes:[
+      {id:'build',role:'builder',request:'Propose fixed change',route:selectedRoute,dependsOn:[],writes:['limits.py','measurement.py']},
+      {id:'review',role:'reviewer',request:'Review fixed change',route:selectedRoute,dependsOn:['build'],writes:[]},
+    ]});
+    original.approve(draft.id,draft.planHash,scopeHash);
+    await original.runNext(draft.id,scopeHash);
+    const active=original.runNext(draft.id,scopeHash);
+    try {
+      assert.equal((await checkpoint.promise).outcome,'passed');
+      if(stop)original.stop(draft.id);
+      assert.equal(restored.recoverInterrupted(),1);
+      const result=await restored.recoverReview(draft.id);
+      assert.equal(result.status,stop?'stopped':'completed');
+      assert.equal(result.nodes[1].artifactHash,stop?null:digest('synthetic opinion'));
+      assert.equal(result.nodes[1].receipt.outcome,stop?'stopped':'passed');
+      assert.deepEqual(await restored.recoverReview(draft.id),result);
+    } finally {
+      returnToController.resolve();
+      await active;
+    }
+    assert.deepEqual(calls,['start','released','model','stop']);
+  });
+}
+
+test('a missing, partial, or mismatched completion anchor leaves the journal unresolved',async t=>{
+  const {run,read,input,journalDirectory}=await setup(t);
+  const result=await run();
+  const path=join(journalDirectory,input.job.requestId+'.review.jsonl');
+  const anchor=path+'.complete';
+  const complete=readFileSync(anchor,'utf8');
+  const original=readFileSync(path,'utf8');
+  for(const corrupt of ['{',JSON.stringify({...JSON.parse(complete),digest:'f'.repeat(64)})]){
+    writeFileSync(anchor,corrupt);
+    assert.equal(read(),null);
+  }
+  writeFileSync(anchor,complete);
+  assert.deepEqual(read(),result);
+  writeFileSync(path,original+'{}\n');
+  assert.equal(read(),null);
+  writeFileSync(path,original);
+  rmSync(anchor);
+  assert.equal(read(),null);
 });
 
 test('a mismatched artifact or writer scope is rejected before the host reserves or starts a worker',async t=>{
@@ -147,4 +235,7 @@ test('a positively undispatched model attempt can settle Stop once the guest exi
   const result=await setupRun.run();
   assert.equal(result.outcome,'stopped');
   assert.equal(result.cleanup,'verified');
+  const recovered=setupRun.read();
+  assert.equal(recovered.outcome,'stopped');
+  assert.equal(recovered.reviewedArtifactHash,artifactHash);
 });

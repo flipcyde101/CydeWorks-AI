@@ -54,8 +54,7 @@ export function createSwarmDispatch({coordinator,runner,localRoute}) {
   const active=new Map();
   function view(id) {
     const state=coordinator.view(id);
-    const running=active.get(id);
-    return {...state,status:running?.operatorStop?'stopping':state.status,
+    return {...state,
       nodes:state.nodes.map(node=>({...node,requestId:node.status==='pending'?null:workerRequestId(id,node.id),receipt:node.receipt??null}))};
   }
   function create(input) {
@@ -85,15 +84,14 @@ export function createSwarmDispatch({coordinator,runner,localRoute}) {
     };
     const job=Object.freeze({requestId:workerRequestId(id,claim.nodeId),parentTaskId:state.plan.parentTaskId,
       role:claim.role,scopeHash,request:claim.request,route,writes:Object.freeze(claim.writes),
-      ...(claim.nodeId===reviewer.id?{reviewedArtifactHash:built.artifactHash}:{}),signal,authorize});
-    const running={stop,operatorStop:false};
-    active.set(id,running);
+      ...(claim.nodeId===reviewer.id?{reviewedArtifactHash:built.artifactHash,builderRequestId:built.receipt.requestId}:{}),signal,authorize});
+    active.set(id,{stop,claim});
     try {
       let result;
       try {
         authorize();
         const outcome=await waitForCleanup(runner.run(job),signal);
-        result=workerResult(job,outcome,running.operatorStop,built.receipt?.receiptId);
+        result=workerResult(job,outcome,coordinator.view(id).stopRequested===true,built.receipt?.receiptId);
         if(signal.aborted&&result.status==='succeeded')result={status:'failed'};
       } catch {result={status:'unknown'};}
       const stored=coordinator.view(id);
@@ -105,9 +103,28 @@ export function createSwarmDispatch({coordinator,runner,localRoute}) {
   function stop(id) {
     const running=active.get(id);
     if(!running)return coordinator.stopBetweenStages(id);
-    running.operatorStop=true;
+    coordinator.requestWorkerStop(id,running.claim.nodeId,running.claim.claim);
     running.stop.abort();
     return view(id);
   }
-  return {create,approve,view,runNext,stop,recoverInterrupted:()=>coordinator.recoverInterrupted()};
+  async function recoverReview(id) {
+    const state=coordinator.view(id);
+    const {builder,reviewer}=requirePair(state.plan,route);
+    const built=state.nodes.find(node=>node.id===builder.id);
+    const reviewState=state.nodes.find(node=>node.id===reviewer.id);
+    if(state.status!=='needs-recovery'||built.status!=='succeeded'||!built.receipt||
+       !validHash(built.artifactHash)||reviewState.status!=='unknown'||typeof runner.recoverReview!=='function')return view(id);
+    const job=Object.freeze({requestId:workerRequestId(id,reviewer.id),parentTaskId:state.plan.parentTaskId,
+      role:'reviewer',scopeHash:state.plan.scopeHash,route,builderRequestId:built.receipt.requestId,
+      reviewedArtifactHash:built.artifactHash});
+    let outcome;
+    try {outcome=await runner.recoverReview(job);}
+    catch {return view(id);}
+    if(outcome?.reviewedArtifactHash!==job.reviewedArtifactHash)return view(id);
+    const result=workerResult(job,outcome,false,built.receipt.receiptId);
+    if(result.status!=='succeeded'&&result.status!=='stopped')return view(id);
+    coordinator.recoverCompletedReview(id,reviewer.id,result,{expectedVersion:state.version,scopeHash:job.scopeHash});
+    return view(id);
+  }
+  return {create,approve,view,runNext,stop,recoverReview,recoverInterrupted:()=>coordinator.recoverInterrupted()};
 }
