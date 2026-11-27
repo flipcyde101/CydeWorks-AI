@@ -36,6 +36,8 @@ export class UsageLedger {
       CREATE TABLE IF NOT EXISTS ledger_allocations (
         reservation_id TEXT NOT NULL REFERENCES ledger_reservations(id),
         budget_id TEXT NOT NULL REFERENCES ledger_budgets(id),PRIMARY KEY(reservation_id,budget_id));
+      CREATE TABLE IF NOT EXISTS ledger_dispatch_projects (
+        reservation_id TEXT PRIMARY KEY REFERENCES ledger_reservations(id),project_ref TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS ledger_charge_events (
         event_id TEXT PRIMARY KEY,reservation_id TEXT NOT NULL REFERENCES ledger_reservations(id),
         body TEXT NOT NULL);
@@ -171,19 +173,40 @@ export class UsageLedger {
   claimDispatch(id, scope) {
     identifier(id,'reservation id');
     const {accountRef}=optionalAccount(scope);
+    const projectRef=scope?.projectRef===undefined?undefined:identifier(scope.projectRef,'project reference');
+    if(projectRef!==undefined&&accountRef===undefined)throw Error('A dispatch project requires an account.');
     return this.transaction(()=>{
       const row=this.db.prepare('SELECT state,body FROM ledger_reservations WHERE id=?').get(id);
       if(!row)throw Error('Reservation not found.');
       if(JSON.parse(row.body).accountRef!==accountRef)throw Error('Dispatch account conflict.');
-      if(row.state!=='reserved')return {claimed:false,state:row.state};
+      if(row.state!=='reserved') {
+        const prior=this.db.prepare('SELECT project_ref FROM ledger_dispatch_projects WHERE reservation_id=?').get(id);
+        if(prior&&projectRef!==undefined&&prior.project_ref!==projectRef)
+          throw Error('Dispatch project conflict.');
+        return {claimed:false,state:row.state};
+      }
       const budgets=this.db.prepare('SELECT budget_id FROM ledger_allocations WHERE reservation_id=?').all(id);
       if(!budgets.length)throw Error('Reservation has no budgets.');
       for(const budget of budgets)if(this.getBudget(budget.budget_id).exceeded)
         return {claimed:false,state:'budget-hold'};
       this.db.prepare("UPDATE ledger_reservations SET state='dispatching',dispatch_claimed=1 WHERE id=?").run(id);
+      if(projectRef!==undefined)
+        this.db.prepare('INSERT INTO ledger_dispatch_projects VALUES (?,?)').run(id,projectRef);
       // A claim prevents duplicate dispatch; it is not an authorization decision.
       return {claimed:true,state:'dispatching'};
     });
+  }
+  readDispatchBinding({reservationId,attemptId}={}) {
+    identifier(reservationId,'reservation id');
+    identifier(attemptId,'attempt id');
+    const row=this.db.prepare(`SELECT r.body,r.currency,p.project_ref FROM ledger_reservations r
+      JOIN ledger_dispatch_projects p ON p.reservation_id=r.id
+      WHERE r.id=? AND r.attempt_id=? AND r.dispatch_claimed=1
+        AND r.state IN ('dispatching','cancellation-unsettled','settled')`).get(reservationId,attemptId);
+    if(!row)return null;
+    const reservation=JSON.parse(row.body);
+    return {reservationId,attemptId,currency:row.currency,
+      accountRef:reservation.accountRef,projectRef:row.project_ref};
   }
   markCancellation(id, scope) {
     identifier(id,'reservation id');
@@ -223,8 +246,15 @@ export class UsageLedger {
       currency:currency(input?.currency),chargeMicros:amount(input?.chargeMicros,'charge'),...optionalAccount(input)};
     if(event.accountRef!==undefined)event.chargeRef=identifier(input?.chargeRef,'charge reference');
     else if(input?.chargeRef!==undefined)throw Error('A charge reference requires an account.');
+    if(input?.projectRef!==undefined) {
+      if(event.accountRef===undefined)throw Error('A settlement project requires an account.');
+      event.projectRef=identifier(input.projectRef,'project reference');
+    }
     const body=payload(event);
     return this.transaction(()=>{
+      const binding=this.db.prepare('SELECT project_ref FROM ledger_dispatch_projects WHERE reservation_id=?')
+        .get(event.reservationId);
+      if(binding?.project_ref!==event.projectRef)throw Error('Charge project conflict.');
       const previous=this.db.prepare('SELECT body FROM ledger_charge_events WHERE event_id=?').get(event.eventId);
       if(previous) {
         if(previous.body!==body)throw Error('Charge event id conflict.');

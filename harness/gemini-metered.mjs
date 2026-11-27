@@ -5,16 +5,18 @@ const hold=reason=>({
   status:'held',reason,dispatchAttempted:false,text:null,usage:null,cost:null,
 });
 
-// The host supplies a client for a selected billing account and one approved cost ceiling.
+// The host supplies a project-bound client, approved billing account and cost ceiling.
 // It must authenticate any charge records before settling them in the ledger.
 export function createMeteredGeminiAttempt({connection,model,ledger,billing,deadlineMs=60_000,now=()=>performance.now()}={}) {
-  const {models,accountRef:connectedAccount,signal:connectionSignal}=connection??{};
+  const {models,accountRef:connectedAccount,projectRef:connectedProject,signal:connectionSignal}=connection??{};
   const generate=models?.generateContentStream;
-  const {accountRef,id,attemptId,currency,maxMicros,budgets}=billing??{};
+  const {accountRef,projectRef,id,attemptId,currency,maxMicros,budgets}=billing??{};
   if(typeof generate!=='function'||typeof now!=='function'||!(connectionSignal instanceof AbortSignal)||
       typeof accountRef!=='string'||accountRef!==connectedAccount||
-      !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$/.test(accountRef)||!Array.isArray(budgets))
-    throw TypeError('Configure an approved Gemini billing account and budget.');
+      !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$/.test(accountRef)||
+      typeof projectRef!=='string'||projectRef!==connectedProject||
+      !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,119}$/.test(projectRef)||!Array.isArray(budgets))
+    throw TypeError('Configure an approved Gemini billing account, project and budget.');
   const reservation={id,attemptId,accountRef,currency,maxMicros,budgets:[...budgets]};
   const account={accountRef};
 
@@ -53,7 +55,7 @@ export function createMeteredGeminiAttempt({connection,model,ledger,billing,dead
             releaseBeforeDispatch();
             throw Error('Dispatch stopped before claim.');
           }
-          const claim=ledger.claimDispatch(id,account);
+          const claim=ledger.claimDispatch(id,{accountRef,projectRef});
           if(!claim.claimed) {
             blocked='billing-dispatch-held';
             if(claim.state==='budget-hold')releaseBeforeDispatch();

@@ -206,3 +206,35 @@ test('two database connections cannot reserve the same budget twice', {timeout:1
     rmdirSync(dir);
   }
 });
+
+test('project evidence and dispatch claim commit together and an old claim cannot be rebound',()=>{
+  const db=new DatabaseSync(':memory:');
+  try {
+    const ledger=new UsageLedger(db);
+    const accountRef='a';
+    const projectRef='project-a';
+    ledger.createBudget({id:'budget',accountRef,currency:'USD',capMicros:100});
+    ledger.reserve({id:'legacy',attemptId:'legacy-attempt',accountRef,currency:'USD',
+      maxMicros:10,budgets:['budget']});
+    assert.equal(ledger.claimDispatch('legacy',{accountRef}).claimed,true);
+    assert.deepEqual(ledger.claimDispatch('legacy',{accountRef,projectRef}),
+      {claimed:false,state:'dispatching'});
+    assert.equal(ledger.readDispatchBinding({reservationId:'legacy',attemptId:'legacy-attempt'}),null);
+    const lookup={reservationId:'r',attemptId:'attempt'};
+    ledger.reserve({id:lookup.reservationId,attemptId:lookup.attemptId,accountRef,
+      currency:'USD',maxMicros:10,budgets:['budget']});
+    db.exec(`CREATE TRIGGER reject_project BEFORE INSERT ON ledger_dispatch_projects
+      BEGIN SELECT RAISE(ABORT,'synthetic binding failure'); END;`);
+    assert.throws(()=>ledger.claimDispatch(lookup.reservationId,{accountRef,projectRef}),
+      /synthetic binding failure/);
+    assert.equal(ledger.readDispatchBinding(lookup),null);
+    assert.deepEqual({...db.prepare('SELECT state,dispatch_claimed FROM ledger_reservations WHERE id=?')
+      .get(lookup.reservationId)},{state:'reserved',dispatch_claimed:0});
+    db.exec('DROP TRIGGER reject_project');
+    assert.equal(ledger.claimDispatch(lookup.reservationId,{accountRef,projectRef}).claimed,true);
+    assert.deepEqual(ledger.readDispatchBinding(lookup),{...lookup,accountRef,projectRef,currency:'USD'});
+    assert.throws(()=>ledger.claimDispatch(lookup.reservationId,{accountRef,projectRef:'project-b'}),
+      /dispatch project conflict/i);
+    assert.equal(ledger.readDispatchBinding({...lookup,attemptId:'other'}),null);
+  } finally {db.close();}
+});

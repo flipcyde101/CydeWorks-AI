@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
+import {mkdtempSync,unlinkSync,rmdirSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import test from 'node:test';
 import {createMeteredGeminiAttempt} from './gemini-metered.mjs';
+import {createGeminiChargeReconciler} from './gemini-charge-reconciliation.mjs';
 import {UsageLedger} from './usage-ledger.mjs';
 
 const input=(overrides={})=>({
@@ -18,9 +22,10 @@ function setup(t,generate,billing={},options={}) {
     ledger.createBudget({id:accountRef,currency:'USD',capMicros:100,accountRef});
   const connection=new AbortController();
   const run=createMeteredGeminiAttempt({
-    connection:{models:{generateContentStream:generate},accountRef:'account-a',signal:connection.signal},
+    connection:{models:{generateContentStream:generate},accountRef:'account-a',projectRef:'project-a',
+      signal:connection.signal},
     model:'gemini-stream-fixture',ledger,
-    billing:{id:'reservation',attemptId:'attempt',accountRef:'account-a',currency:'USD',
+    billing:{id:'reservation',attemptId:'attempt',accountRef:'account-a',projectRef:'project-a',currency:'USD',
       maxMicros:70,budgets:['account-a'],...billing},
     ...options,
   });
@@ -43,8 +48,16 @@ test('the Gemini SDK sees an active budget hold and replay cannot call it twice'
   assert.equal(replay.reason,'billing-reservation-exists');
   assert.equal(replay.dispatchAttempted,false);
   assert.equal(ledger.getBudget('account-a').reservedMicros,70);
-  ledger.settle({eventId:'verified-charge',reservationId:'reservation',accountRef:'account-a',
-    chargeRef:'receipt-1',chargeMicros:42,currency:'USD'});
+  const scope={reservationId:'reservation',attemptId:'attempt',accountRef:'account-a',
+    projectRef:'project-a',currency:'USD'};
+  const reader={binding:{accountRef:scope.accountRef,projectRef:scope.projectRef},
+    async readCharges() {
+      return {...this.binding,complete:true,records:[
+        {...scope,chargeRef:'receipt-1',status:'settled',amount:'0.000042'},
+      ]};
+    }};
+  const reconcile=createGeminiChargeReconciler({ledger,approved:scope,reader});
+  assert.equal((await reconcile()).status,'settled');
   assert.equal(ledger.getBudget('account-a').reservedMicros,0);
   assert.equal(ledger.getBudget('account-a').spentMicros,42);
 });
@@ -69,6 +82,63 @@ test('ineligible attempts hold before the SDK and send no request',async t=>{
 test('the selected SDK connection and billed account must match',t=>{
   assert.throws(()=>setup(t,()=>{}, {accountRef:'account-b',budgets:['account-b']}),
     /approved Gemini billing account/);
+  for(const projectRef of [undefined,'project-b','bad ref']) {
+    assert.throws(()=>setup(t,()=>{}, {projectRef}),/approved Gemini billing account, project/);
+  }
+});
+
+test('metered dispatch records its project before the SDK and reconciles after database reopen',async t=>{
+  const dir=mkdtempSync(join(tmpdir(),'gemini-dispatch-project-'));
+  const path=join(dir,'ledger.sqlite');
+  const signal=new AbortController().signal;
+  const scope={reservationId:'reservation',attemptId:'attempt',accountRef:'account-a',
+    projectRef:'project-a',currency:'USD'};
+  let db=new DatabaseSync(path);
+  t.after(()=>{db?.close();unlinkSync(path);rmdirSync(dir);});
+  let ledger=new UsageLedger(db);
+  ledger.createBudget({id:scope.accountRef,accountRef:scope.accountRef,currency:scope.currency,capMicros:100});
+  let calls=0;
+  const run=createMeteredGeminiAttempt({
+    connection:{accountRef:scope.accountRef,projectRef:scope.projectRef,signal,models:{
+      async *generateContentStream() {
+        calls++;
+        assert.deepEqual(ledger.readDispatchBinding(scope),scope);
+        yield {candidates:[{content:{parts:[{text:'Synthetic brief.'}]},finishReason:'STOP'}]};
+      },
+    }},
+    model:'gemini-stream-fixture',ledger,
+    billing:{...scope,id:scope.reservationId,maxMicros:70,budgets:[scope.accountRef]},
+  });
+  assert.equal((await run(input())).billingState,'awaiting-provider-charge');
+  assert.equal(calls,1);
+  db.close();
+  db=null;
+  db=new DatabaseSync(path);
+  ledger=new UsageLedger(db);
+  assert.deepEqual(ledger.readDispatchBinding(scope),scope);
+
+  let chargeReads=0;
+  const reconcileFor=approved=>{
+    const binding={accountRef:approved.accountRef,projectRef:approved.projectRef};
+    return createGeminiChargeReconciler({ledger,approved,reader:{
+      binding,async readCharges() {
+        chargeReads++;
+        return {...binding,complete:true,records:[
+          {...approved,chargeRef:'receipt-1',status:'settled',amount:'0.000042'},
+        ]};
+      },
+    }});
+  };
+  assert.equal((await reconcileFor({...scope,projectRef:'project-b'})()).reason,'dispatch-binding-mismatch');
+  assert.equal(chargeReads,0);
+  assert.throws(()=>ledger.settle({eventId:'unbound-write',reservationId:scope.reservationId,
+    accountRef:scope.accountRef,currency:scope.currency,chargeRef:'receipt-1',chargeMicros:42}),
+  /charge project conflict/i);
+  const reconcile=reconcileFor(scope);
+  assert.equal((await reconcile()).duplicate,false);
+  assert.equal((await reconcile()).duplicate,true);
+  assert.equal(ledger.getBudget(scope.accountRef).spentMicros,42);
+  assert.equal(ledger.getBudget(scope.accountRef).reservedMicros,0);
 });
 
 test('a missing SDK method, host revocation signal, clock or budget list rejects configuration',t=>{
@@ -80,7 +150,7 @@ test('a missing SDK method, host revocation signal, clock or budget list rejects
   assert.throws(()=>setup(t,()=>{}, {},{now:5}),/approved Gemini billing account/);
   assert.throws(()=>setup(t,()=>{}, {budgets:'account-a'}),/approved Gemini billing account/);
   assert.throws(()=>setup(t,()=>{}, {accountRef:'bad ref'},{
-    connection:{models,accountRef:'bad ref',signal},
+    connection:{models,accountRef:'bad ref',projectRef:'project-a',signal},
   }),/approved Gemini billing account/);
 });
 
