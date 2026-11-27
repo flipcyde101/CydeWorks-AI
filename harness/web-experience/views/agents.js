@@ -23,7 +23,8 @@ function renderPair(main,{state,actions},pair) {
   const running=pair.nodes.find(node=>node.status==='running');
   const completed=pair.nodes.filter(node=>node.status==='succeeded').length;
   const next=completed===0?'builder':'reviewer';
-  const label=pair.status==='running'&&!running?'Builder finished. Start the reviewer when ready.':pairState[pair.status];
+  const label=pair.status==='running'&&!running?'Builder finished. Start the reviewer when ready.':
+    pair.status==='approved'?'Ready to start the '+next:pairState[pair.status];
   const approve=['draft','needs-approval'].includes(pair.status);
   const canRun=['approved','running'].includes(pair.status)&&!running;
   const canStop=['approved','running','needs-approval'].includes(pair.status);
@@ -36,7 +37,7 @@ function renderPair(main,{state,actions},pair) {
     checkbox.addEventListener('change',()=>{approveButton.disabled=busy||!checkbox.checked;});
     return h('div',{class:'page'},
       h('div',{class:'page-head'},h('h1',null,'Agents'),h('p',null,'Run one builder and one read-only reviewer on the fixed local task.')),
-      panel('Approved scope',
+      panel('Scope and route',
         kv([['Route','OpenCode on this computer, using the pinned Qwen3 4B model'],
           ['Builder request',pair.plan.nodes[0].request],['Builder files',pair.plan.nodes[0].writes.join(', ')],
           ['Reviewer access','Checked patch only. Read-only.'],['Worker limit','One at a time.']]),

@@ -40,6 +40,23 @@ test('an explicit worker Stop before model intent supplies a bound undispatched 
   assert.equal(reserveOwnedFixture(input).dispatchAuthorized,false);
 });
 
+test('Stop during checking keeps settled inference only with the recorded proposal',async t=>{
+  for(const hasProposal of [false,true]){
+    const {input,reservation}=await stage(t);
+    const receiptId=reservation.journal.id;
+    try {
+      if(hasProposal)reservation.journal.append({state:'proposal',fileDigests:input.snapshot.fileDigests,usage:{}});
+      reservation.recordInterruption({operatorStop:true,cleanup:'verified',modelSettled:true});
+    } finally {reservation.close();}
+    const saved=inspectOwnedFixture(input);
+    assert.equal(saved.outcome,hasProposal?'stopped':'held');
+    if(hasProposal){
+      assert.equal(saved.terminal.modelOutcome,'settled');
+      assert.equal(saved.terminal.receiptId,receiptId);
+    }
+  }
+});
+
 test('explicit Stop with confirmed cleanup replays with an unknown model outcome', async t => {
   const {input, reservation} = await stage(t);
   try { reservation.recordInterruption({operatorStop: true, cleanup: 'verified'}); }

@@ -144,7 +144,7 @@ test('startup adopts an exact protected builder result and requires a new review
   assert.equal(started,1);
 });
 
-for(const modelOutcome of ['not-dispatched','unknown']) {
+for(const modelOutcome of ['not-dispatched','settled','unknown']) {
   test('builder Stop after verified guest cleanup with model outcome '+modelOutcome,async t=>{
     let replay=null;
     const {stage}=setup(t,{
@@ -159,7 +159,7 @@ for(const modelOutcome of ['not-dispatched','unknown']) {
     assert.equal((await run(stage)).nodes[0].status,'running');
     await stage.act('stop',actionBody(stage));
     await new Promise(resolve=>setImmediate(resolve));
-    const stopped=modelOutcome==='not-dispatched';
+    const stopped=modelOutcome!=='unknown';
     assert.equal(stage.status().status,stopped?'stopped':'needs-recovery');
     assert.equal(stage.holdsWorker(),!stopped);
   });

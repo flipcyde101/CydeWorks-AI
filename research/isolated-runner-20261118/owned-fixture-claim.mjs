@@ -55,12 +55,15 @@ function replayResult(journalPath, reservation, verification, layout) {
       const proof=reconcileClaim(journalPath,stop);
       const last=proof.rows?.at(-1);
       const beforeModel=last?.modelOutcome==='not-dispatched'&&!proof.rows?.some(row=>row.state==='model-intent');
+      const intent=proof.rows?.find(row=>row.state==='model-intent');
+      const settled=last?.modelOutcome==='settled'&&intent&&intent.promptDigest===proof.rows[0].scope.promptDigest&&
+        proof.rows.some(row=>row.state==='proposal'&&row.sequence>intent.sequence&&row.sequence<last.sequence);
       if(proof.bound && stop.id===checkpoint.id && stop.nonce===checkpoint.nonce &&
           stop.sequence===last.sequence && last.state==='interrupted' && last.operatorStop===true &&
-          last.cleanup==='verified' && (last.modelOutcome==='unknown'||beforeModel) &&
+          last.cleanup==='verified' && (last.modelOutcome==='unknown'||beforeModel||settled) &&
           Number.isSafeInteger(last.finishedAt) && last.finishedAt>=startedAt)
         terminal={cleanup:'verified',modelOutcome:last.modelOutcome,finishedAt:last.finishedAt,
-          ...(beforeModel?{receiptId:stop.id}:{})};
+          ...(beforeModel||settled?{receiptId:stop.id}:{})};
     } catch { /* Missing or incomplete Stop evidence remains held. */ }
   }
   const recovery=reservation.claim.state==='completed' && !result
@@ -129,9 +132,11 @@ export function reserveOwnedFixture({registryPath,journalPath,requestId,snapshot
         journal.append({state:'owned',identity,modelInstance:{pid:modelPid,port,birthTicks}});
         storeOnce(journalPath+'.owned',journal.checkpoint());
       },
-      recordInterruption({operatorStop,cleanup}) {
-        if(typeof operatorStop!=='boolean' || !['verified','unknown'].includes(cleanup))throw Error('Invalid interruption evidence.');
-        journal.append({state:'interrupted',operatorStop,cleanup,modelOutcome:modelIntent?'unknown':'not-dispatched',finishedAt:Date.now()});
+      recordInterruption({operatorStop,cleanup,modelSettled=false}) {
+        if(typeof operatorStop!=='boolean' || typeof modelSettled!=='boolean'||(modelSettled&&!modelIntent)||
+            !['verified','unknown'].includes(cleanup))throw Error('Invalid interruption evidence.');
+        const modelOutcome=modelSettled?'settled':modelIntent?'unknown':'not-dispatched';
+        journal.append({state:'interrupted',operatorStop,cleanup,modelOutcome,finishedAt:Date.now()});
         if(operatorStop && cleanup==='verified')storeOnce(journalPath+'.stopped',journal.checkpoint());
       },
       publish(checked,signal,patch) {

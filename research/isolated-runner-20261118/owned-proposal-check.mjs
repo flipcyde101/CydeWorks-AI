@@ -29,16 +29,19 @@ function attest(python, key, envelope, signal) {
       stdio:['pipe','pipe','ignore'],env:Object.fromEntries(['SystemRoot','PATH','TEMP','TMP']
         .filter(k=>typeof process.env[k]==='string').map(k=>[k,process.env[k]]))});
     let size = 0;
+    let failure = null;
     const chunks = [];
-    child.once('error',reject);
-    child.stdin.on('error',reject);
+    const rememberError = error => { failure ??= error; };
+    child.once('error',rememberError);
+    child.stdin.on('error',rememberError);
     child.stdout.on('data',chunk=>{
       size += chunk.length;
       if (size<=65536) chunks.push(chunk);
-      else { child.kill(); reject(Error('Verifier output limit exceeded.')); }
+      else { rememberError(Error('Verifier output limit exceeded.')); child.kill(); }
     });
     child.once('close',code=>{
       try {
+        if (failure) throw failure;
         if (code!==0) throw Error('Protected verifier declined the proposal (exit '+code+').');
         resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')));
       } catch (error) { reject(error); }

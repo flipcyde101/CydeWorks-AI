@@ -29,7 +29,7 @@ export function createQualifiedPairStaging({database,taskId,scopeHash,sourcePath
     if(job.requestId!==builderRequestId)return null;
     const replay=readBuilder(builderRequestId);
     const binding={requestId:job.requestId,scopeHash:job.scopeHash,role:'builder',cleanup:'verified'};
-    if(replay?.outcome==='stopped'&&replay.terminal?.cleanup==='verified'&&replay.terminal.modelOutcome==='not-dispatched')
+    if(replay?.outcome==='stopped'&&replay.terminal?.cleanup==='verified'&&['not-dispatched','settled'].includes(replay.terminal.modelOutcome))
       return {...binding,outcome:'stopped',receiptId:replay.terminal.receiptId};
     const proof=builderProof(replay);
     return proof?{...binding,outcome:'passed',receiptId:proof.receiptId,artifactHash:proof.artifact.artifactHash}:null;

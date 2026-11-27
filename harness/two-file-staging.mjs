@@ -122,8 +122,11 @@ export function createTwoFileStaging(env=process.env,{workspaceBusy}={}) {
     if(existing) {
       const stopped=existing.outcome==='stopped';
       return {...details,phase:stopped?'stopped':'held',generation:null,startedAt:existing.startedAt,
-        terminal:existing.terminal,reason:stopped?existing.terminal.modelOutcome==='not-dispatched'?
-          'Worker cleanup verified before the model request.':'Worker cleanup verified. The interrupted model outcome is unknown.':
+        terminal:existing.terminal,reason:stopped?{
+          'not-dispatched':'Worker cleanup verified before the model request.',
+          settled:'Worker cleanup and model settlement verified.',
+          unknown:'Worker cleanup verified. The interrupted model outcome is unknown.',
+        }[existing.terminal.modelOutcome]:
           'Recover the existing attempt before any new work.'};
     }
     return {...details,phase:'ready',generation:null};
@@ -132,7 +135,7 @@ export function createTwoFileStaging(env=process.env,{workspaceBusy}={}) {
     const host=createOpenCodeStopWslAdapter({profile:LOCAL_QWEN_PROFILE,guestPath:join(scratch,'opencode-stop-guest.py'),
       holdTimeoutMs:35000,stopTimeoutMs:9000});
     const signal=AbortSignal.any([job.control.signal,AbortSignal.timeout(195000),...(job.parentSignal?[job.parentSignal]:[])]);
-    let worker,cleanup=null;
+    let worker,cleanup=null,modelSettled=false;
     try {
       job.authorize?.();
       worker=await host.start({nonce:reservation.nonce,signal,record:owned=>{
@@ -144,10 +147,11 @@ export function createTwoFileStaging(env=process.env,{workspaceBusy}={}) {
       }};
       const proposal=await requestLocalProposal({host,identity:worker,route:ownedModelRoute(identity,{signal}),
         scope:snapshot,signal,claim,authorize:job.authorize});
+      modelSettled=proposal.receipt.state==='settled'&&proposal.receipt.dispatched===1&&proposal.receipt.completed===1;
       signal.throwIfAborted();
       changePhase(job,'checking');
       cleanup=await host.stopAndVerify(worker);
-      if(cleanup.cleanup!=='verified' || proposal.receipt.state!=='settled' || proposal.receipt.dispatched!==1)
+      if(cleanup.cleanup!=='verified' || !modelSettled)
         throw Error('Worker cleanup or inference settlement is incomplete.');
       const {checked,patch}=await checkOwnedProposal({python:env.CYDEWORKS_VERIFIER_PYTHON,scope:reservation.verification,
         claimId:reservation.journal.id,nonce:reservation.nonce,candidateFiles:proposal.candidate,original:snapshot.original,
@@ -159,7 +163,7 @@ export function createTwoFileStaging(env=process.env,{workspaceBusy}={}) {
         try{cleanup=await host.stopAndVerify(worker);}catch{}
       }
       try {
-        reservation.recordInterruption({operatorStop:job.operatorStop,cleanup:cleanup?.cleanup==='verified'?'verified':'unknown'});
+        reservation.recordInterruption({operatorStop:job.operatorStop,cleanup:cleanup?.cleanup==='verified'?'verified':'unknown',modelSettled});
       } catch { /* Without durable evidence the attempt stays held. */ }
     } finally {
       job.control.abort();
