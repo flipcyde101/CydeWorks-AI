@@ -95,6 +95,20 @@ export async function executeOwnedReviewer({job,artifact,host,route,journalDirec
   const nonce=randomUUID();
   const receipt={requestId,role:'reviewer',scopeHash,receiptId:journal.id};
   let worker,workerCleanup='unknown',modelOutcome='not-dispatched',proposal,intent=false,releaseMismatch=false,liveWorkerStop=false;
+  let stopping;
+  const stopWorker=()=>{
+    stopping??=(async()=>{
+      try {
+        const stop=await host.stopAndVerify(worker);
+        if(stop.cleanup==='verified'&&!releaseMismatch){
+          workerCleanup='verified';
+          const live=stop.evidence?.liveStop;
+          liveWorkerStop=stop.evidence?.confirmedAbsent===true&&live?.sameBoot===true&&
+            live.pendingModelRequest===true&&Array.isArray(live.signalled)&&live.signalled.includes('init');
+        }
+      } catch { /* An unconfirmed exit must hold the worker slot. */ }
+    })();
+  };
   try {
     try {
       journal.beginDispatch(nonce);
@@ -126,21 +140,15 @@ export async function executeOwnedReviewer({job,artifact,host,route,journalDirec
           modelOutcome=outcome;
         },
       };
+      signal.addEventListener('abort',stopWorker,{once:true});
       proposal=await requestReview({host,identity:worker,route,patch,artifactHash,layout,signal,claim,authorize});
     } catch {
       // The filesystem claim is retained even when work or publication is uncertain.
     } finally {
-      if(worker) {
-        try {
-          const stop=await host.stopAndVerify(worker);
-          if(stop.cleanup==='verified'&&!releaseMismatch){
-            workerCleanup='verified';
-            const live=stop.evidence?.liveStop;
-            liveWorkerStop=stop.evidence?.confirmedAbsent===true&&live?.sameBoot===true&&
-              live.pendingModelRequest===true&&Array.isArray(live.signalled)&&live.signalled.includes('init');
-          }
-        }
-        catch { /* An unconfirmed exit must hold the worker slot. */ }
+      signal.removeEventListener('abort',stopWorker);
+      if(worker){
+        stopWorker();
+        await stopping;
       }
     }
     const cleanup=workerCleanup==='verified'&&modelOutcome!=='unknown'?'verified':'unknown';

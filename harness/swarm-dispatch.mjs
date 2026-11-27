@@ -6,6 +6,8 @@ const validId=value=>typeof value==='string'&&idPattern.test(value);
 const validHash=value=>typeof value==='string'&&hashPattern.test(value);
 const workerTimeoutMs=195000;
 const workerCleanupMs=10000;
+// The owned reviewer can observe an already-dispatched response for 60 seconds after Stop.
+const reviewerCleanupMs=70000;
 const approvalTtlMs=420000;
 
 function requirePair(plan,localRoute) {
@@ -35,11 +37,11 @@ function workerResult(job,outcome,operatorStop,builderReceiptId) {
       ...(job.reviewedArtifactHash?{reviewedArtifactHash:job.reviewedArtifactHash}:{})}};
 }
 
-async function waitForCleanup(run,signal) {
+async function waitForCleanup(run,signal,cleanupMs) {
   let timer;
   let wait;
   const fallback=new Promise(resolve=>{
-    wait=()=>{timer=setTimeout(()=>resolve(undefined),workerCleanupMs);};
+    wait=()=>{timer=setTimeout(()=>resolve(undefined),cleanupMs);};
     if(signal.aborted)wait();
     else signal.addEventListener('abort',wait,{once:true});
   });
@@ -94,7 +96,7 @@ export function createSwarmDispatch({coordinator,runner,localRoute}) {
       let result;
       try {
         authorize();
-        const outcome=await waitForCleanup(runner.run(job),signal);
+        const outcome=await waitForCleanup(runner.run(job),signal,job.role==='reviewer'?reviewerCleanupMs:workerCleanupMs);
         result=workerResult(job,outcome,coordinator.view(id).stopRequested===true,built.receipt?.receiptId);
         if(signal.aborted&&result.status==='succeeded')result={status:'failed'};
       } catch {result={status:'unknown'};}

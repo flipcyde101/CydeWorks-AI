@@ -331,3 +331,30 @@ test('a reviewer cannot report settlement before recording model intent',async t
   assert.equal(rows.some(row=>row.state==='review-model-settlement'),false);
   assert.equal(rows.at(-1).modelOutcome,'not-dispatched');
 });
+
+test('Stop starts guest cleanup while the existing model response drains',async t=>{
+  const modelStarted=Promise.withResolvers(),drain=Promise.withResolvers(),guestStop=Promise.withResolvers();
+  const staged=await setup(t,{review:async ({claim})=>{
+    const {prepareTwoFileReviewScope}=await import('./owned-qwen.mjs');
+    claim.beginModelIntent(prepareTwoFileReviewScope({patch,artifactHash}).promptDigest);
+    modelStarted.resolve();
+    await drain.promise;
+    claim.recordModelSettlement('settled');
+  }});
+  const host={...staged.input.host,async stopAndVerify(){
+    guestStop.resolve();
+    return {cleanup:'verified',evidence:{confirmedAbsent:true,
+      liveStop:{sameBoot:true,pendingModelRequest:true,signalled:['init']}}};
+  }};
+  const pending=staged.run({host});
+  try {
+    await Promise.race([modelStarted.promise,pending.then(()=>assert.fail('model was not dispatched'))]);
+    staged.control.abort();
+    const cleanupStarted=await Promise.race([guestStop.promise.then(()=>true),new Promise(resolve=>setImmediate(()=>resolve(false)))]);
+    assert.equal(cleanupStarted,true,'guest Stop must not wait for the model drain');
+  } finally {
+    drain.resolve();
+    await pending;
+  }
+  assert.equal((await pending).outcome,'stopped');
+});

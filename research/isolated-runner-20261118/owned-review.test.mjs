@@ -71,9 +71,9 @@ test('review approval is rechecked at model intent after the worker requests the
   const host={readModelMessage:async()=>++reads===1?reviewReady:{type:'model-request',promptDigest:expected.promptDigest},
     sendModelMessage:(_identity,message)=>frames.push(message)};
   await assert.rejects(worker.requestLocalReview({host,identity:{},route:model(45123),patch,artifactHash,
-    signal:new AbortController().signal,authorize(){if(++checks===2)throw Error('Approval no longer current');},
+    signal:new AbortController().signal,authorize(){if(++checks===3)throw Error('Approval no longer current');},
     claim:{beginModelIntent:()=>assert.fail('unexpected intent')}}),/no longer current/);
-  assert.equal(checks,2);
+  assert.equal(checks,3);
   assert.deepEqual(frames.map(frame=>frame.type),['scope']);
 });
 
@@ -165,4 +165,36 @@ test('the broker rejects malformed upstream UTF-8 before the candidate review te
   assert.equal(malformed.reply.status,200);
   assert.equal(malformed.settlement.state,'unknown');
   assert.throws(()=>worker.readCompletedLocalReply(malformed.reply,malformed.settlement),/settle/);
+});
+
+test('operator abort leaves an attested socket readable for bounded model observation',async t=>{
+  const provider=createServer();
+  provider.listen(0,'127.0.0.1');
+  await once(provider,'listening');
+  t.after(()=>new Promise(resolve=>{provider.closeAllConnections();provider.close(resolve);}));
+  const controller=new AbortController();
+  const held=ownedModelRoute(model(provider.address().port).identity,{
+    signal:controller.signal,checkPeer:async()=>{},
+  });
+  const serverSocket=once(provider,'connection');
+  const socket=await new Promise((resolve,reject)=>held.connectUpstream(
+    {host:'127.0.0.1',port:provider.address().port},(error,connection)=>error?reject(error):resolve(connection)));
+  const [peer]=await serverSocket;
+  try {
+    socket.on('error',()=>{});
+    controller.abort();
+    assert.equal(socket.destroyed,false,'an attested socket must survive operator abort until its owner ends observation');
+    const read=once(socket,'data');
+    peer.write('synthetic settlement evidence');
+    assert.equal(String((await read)[0]),'synthetic settlement evidence');
+  } finally {socket.destroy();peer.destroy();}
+});
+
+test('a buffered ready frame cannot start the reviewer after Stop',async()=>{
+  const controller=new AbortController(),sent=[];
+  const host={async readModelMessage(){controller.abort();return reviewReady;},
+    sendModelMessage(_identity,message){sent.push(message.type);}};
+  await assert.rejects(worker.requestLocalReview({host,identity:{},route:model(45123),patch,artifactHash,
+    signal:controller.signal,authorize(){},claim:{}}));
+  assert.deepEqual(sent,[]);
 });

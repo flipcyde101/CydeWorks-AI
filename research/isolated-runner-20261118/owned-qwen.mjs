@@ -121,6 +121,8 @@ async function requestOwnedAnswer({host, identity, route, scope, signal, claim, 
   const ready=await expect('ready');
   if(review&&(ready.profile!==LOCAL_QWEN_REVIEW_PROFILE||ready.workReadOnly!==true))
     throw Error('The read-only reviewer profile is unavailable.');
+  signal.throwIfAborted();
+  authorize?.();
   host.sendModelMessage(identity, {type:'scope', request:scope.request, fileDigests:scope.fileDigests,
     ...(review?{mode:'review'}:{})});
   const request = await expect('model-request');
@@ -131,9 +133,18 @@ async function requestOwnedAnswer({host, identity, route, scope, signal, claim, 
     signal.throwIfAborted();
     authorize();
   },()=>{peerReleased=true;}):route.connectUpstream;
-  const broker = await createInferenceBroker(route.endpoint, {signal, model:modelName,
-    connectUpstream,maxRequests:1});
+  // After Stop, only an already-released request may finish. Its result is never relayed.
+  const observation=review?new AbortController():null;
+  const modelSignal=observation?.signal??signal;
+  let drainTimer,broker,verifiedModelReply=false;
+  const stopObserving=()=>{
+    if(!peerReleased)observation.abort(signal.reason);
+    else drainTimer=setTimeout(()=>observation.abort(signal.reason),60000);
+  };
+  if(observation)signal.addEventListener('abort',stopObserving,{once:true});
   try {
+    broker=await createInferenceBroker(route.endpoint,{signal:modelSignal,model:modelName,
+      connectUpstream,maxRequests:1});
     // The journal records intent before any outbound bytes. The receiver,
     // model and user message are chosen from the approved host scope.
     signal.throwIfAborted();
@@ -143,7 +154,7 @@ async function requestOwnedAnswer({host, identity, route, scope, signal, claim, 
     authorize?.();
     const reply = await callBroker(broker, {model:modelName, stream:false,
       temperature:0, chat_template_kwargs:{enable_thinking:false},
-      response_format:{type:'json_object'}, messages:[{role:'user', content:scope.prompt}]}, signal, 512);
+      response_format:{type:'json_object'}, messages:[{role:'user', content:scope.prompt}]}, modelSignal, 512);
     if (reply.status !== 200) {
       const settlement=broker.settlement();
       const record=settlement.records[0];
@@ -154,9 +165,10 @@ async function requestOwnedAnswer({host, identity, route, scope, signal, claim, 
         (peer.reason??peer.stage)+', '+settlement.evidence+').');
     }
     await broker.close();
-    signal.throwIfAborted();
     const receipt=broker.settlement();
     const {text,usage}=readCompletedLocalReply(reply,receipt);
+    verifiedModelReply=true;
+    signal.throwIfAborted();
     const opinion=review?decodeReviewOpinion(text):null;
     const candidate=review?null:validateProposal(text,scope.original);
     host.sendModelMessage(identity, {type:'completion', text, finish:'stop', usage});
@@ -181,11 +193,13 @@ async function requestOwnedAnswer({host, identity, route, scope, signal, claim, 
     claim.append({state:'proposal', fileDigests:written.fileDigests, usage});
     return {candidate, fileDigests:written.fileDigests, usage, receipt};
   } finally {
-    await broker.close();
-    if(review) {
+    signal.removeEventListener('abort',stopObserving);
+    clearTimeout(drainTimer);
+    await broker?.close();
+    if(review&&broker) {
       const facts=broker.settlement();
       const modelOutcome=!peerReleased?'not-dispatched'
-        : facts.closed&&facts.state==='settled'&&facts.dispatched===1&&facts.completed===1?'settled':'unknown';
+        : facts.closed&&verifiedModelReply?'settled':'unknown';
       claim.recordModelSettlement?.(modelOutcome);
     }
   }

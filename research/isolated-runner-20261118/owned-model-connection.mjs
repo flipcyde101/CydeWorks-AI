@@ -112,7 +112,8 @@ export function ownedModelRoute(model, {checkPeer, preparePeer=prepareWindowsPee
       inspector=checkPeer ? {verify:checkPeer,close(){}} : await preparePeer({model:pinned,signal:lifetime.signal});
       if (finished) {inspector.close();return;}
       report('opening-socket');
-      socket=connect({host:'127.0.0.1',port:pinned.port,signal});
+      // The operator signal owns connection setup. Once attested, the broker owns this socket.
+      socket=connect({host:'127.0.0.1',port:pinned.port,signal:lifetime.signal});
       socket.once('error',socketError);
       socket.once('close',socketClosed);
       socket.once('connect',async()=>{
