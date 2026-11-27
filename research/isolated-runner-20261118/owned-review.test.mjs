@@ -39,6 +39,8 @@ test('the reviewer response is a bounded opinion and cannot carry patch or accep
   for(const raw of [null,'null','[]','{"verdict":"accepted","comment":"OK"}',
     '{"verdict":"looks-correct","comment":"OK","patch":"unapproved"}',
     '{"verdict":"looks-correct","comment":"  "}',
+    JSON.stringify({verdict:'looks-correct',comment:'Text'+String.fromCharCode(0xd800)}),
+    JSON.stringify({verdict:'looks-correct',comment:'Text'+String.fromCharCode(1)}),
     JSON.stringify({verdict:'looks-correct',comment:'x'.repeat(501)})])
     assert.throws(()=>worker.decodeReviewOpinion(raw),/review opinion/i);
 });
