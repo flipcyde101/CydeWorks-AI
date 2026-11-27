@@ -69,7 +69,10 @@ const twoFile=process.env.BFE_STAGING_RUNNER==='qualified-qwen-two-file'
   ? (await import('./two-file-staging.mjs')).createTwoFileStaging() : null;
 const fixedWork=twoFile?.taskId && uiMode==='experience'?await import('./qualified-work.mjs'):null;
 const fixedTask=()=>fixedWork?fixedWork.projectQualifiedWork(twoFile.status()):null;
-const subscriptionAdvice = !scopedTerminal && !twoFile ? createSubscriptionAdvice({cwd: root}) : null;
+// Electron can hard-stop its utility process on quit. Enable native probing in
+// the browser preview until the Electron owner can drain this child on shutdown.
+const subscriptionAdvice = !scopedTerminal && !twoFile && !process.parentPort
+  ? createSubscriptionAdvice({cwd: root}) : null;
 if(twoFile) {
   for(const [route,file,type] of [['/two-file','index.html','text/html'],['/two-file.js','page.js','text/javascript'],['/two-file.css','style.css','text/css']])
     assets.set(route,{data:await readFile(resolve(root,'staging-web',file)),type});

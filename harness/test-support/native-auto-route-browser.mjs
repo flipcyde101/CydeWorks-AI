@@ -150,7 +150,13 @@ try {
   const interrupted=await evaluate(`(async()=>{
     const post = path => fetch(path, {method:'POST',headers:{'content-type':'application/json'},body:'{}'});
     const check = post('/api/auto-route');
-    await new Promise(resolve=>setTimeout(resolve,150));
+    let pending = false;
+    for (let i=0; i<25 && !pending; i++) {
+      const status = await (await fetch('/api/auto-route')).json();
+      pending = status.quota?.checked === true && status.quota.available === false;
+      if(!pending) await new Promise(resolve=>setTimeout(resolve,20));
+    }
+    if(!pending) throw Error('Quota read did not start before Lock');
     const lock = await post('/api/session/lock');
     return {lock:lock.status,check:(await check).status};
   })()`);
