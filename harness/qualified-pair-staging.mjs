@@ -6,7 +6,7 @@ const route=Object.freeze({engine:'opencode',model:'qwen3-4b-local'});
 const fail=(status,message)=>{throw Object.assign(Error(message),{status});};
 const hash=text=>createHash('sha256').update(text).digest('hex');
 
-function builderProof(replay) {
+export function builderProof(replay) {
   if(replay?.outcome!=='completed'||replay.terminal?.cleanup!=='verified'||replay.terminal.modelOutcome!=='settled')return null;
   const {patch,checked}=replay.result??{};
   if(typeof patch!=='string'||!patch||Buffer.byteLength(patch)>65536||hash(patch)!==checked?.patchSha256||

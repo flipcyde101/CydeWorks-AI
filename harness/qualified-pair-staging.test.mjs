@@ -2,13 +2,50 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import test from 'node:test';
 import {DatabaseSync} from 'node:sqlite';
-import {createQualifiedPairStaging} from './qualified-pair-staging.mjs';
+import {builderProof,createQualifiedPairStaging} from './qualified-pair-staging.mjs';
 
 const patch='synthetic checked patch';
 const sourceHash='a'.repeat(64),patchHash=createHash('sha256').update(patch).digest('hex'),reviewHash='c'.repeat(64);
 const actionBody=stage=>{const {id,version,planHash,scopeHash}=stage.status();return {id,version,planHash,scopeHash};};
 const approve=stage=>stage.act('approve',{...actionBody(stage),confirm:true});
 const run=stage=>stage.act('run',actionBody(stage));
+
+function workerReplay(value=patch){
+  return {outcome:'completed',terminal:{cleanup:'verified',modelOutcome:'settled'},
+    result:{patch:value,checked:{claimId:'protected-builder',patchSha256:createHash('sha256').update(value).digest('hex')}}};
+}
+
+test('builder proof requires completion, verified cleanup and model settlement independently',()=>{
+  for(const omit of [
+    replay=>{replay.outcome='held';},
+    replay=>{replay.terminal.cleanup='unknown';},
+    replay=>{replay.terminal.modelOutcome='unknown';},
+  ]){
+    const replay=workerReplay();
+    omit(replay);
+    assert.equal(builderProof(replay),null);
+  }
+});
+
+test('builder proof accepts an exact 65536-byte string and rejects malformed or oversize patch bytes',()=>{
+  const exact='é'.repeat(32768);
+  const replay=workerReplay(exact);
+  assert.deepEqual(builderProof(replay),{receiptId:'protected-builder',
+    artifact:{patch:exact,artifactHash:replay.result.checked.patchSha256}});
+  for(const value of ['',Buffer.from('synthetic patch'),exact+'x'])
+    assert.equal(builderProof(workerReplay(value)),null);
+  const mismatched=workerReplay();
+  mismatched.result.checked.patchSha256='e'.repeat(64);
+  assert.equal(builderProof(mismatched),null);
+});
+
+test('builder proof does not return an absent or non-string receipt identity',()=>{
+  for(const claimId of ['',false,123]){
+    const replay=workerReplay();
+    replay.result.checked.claimId=claimId;
+    assert.equal(builderProof(replay),null);
+  }
+});
 
 function setup(t,overrides={}) {
   const database=new DatabaseSync(':memory:');
@@ -64,6 +101,13 @@ test('the fixed plan rejects client overrides, stale actions, and an occupied wo
   setBusy(true);
   await assert.rejects(run(stage),{status:409});
   assert.deepEqual(calls,[]);
+});
+
+test('staging without an added workspace check can start the approved builder',async t=>{
+  const {stage,calls}=setup(t,{workspaceBusy:undefined});
+  await approve(stage);
+  assert.equal((await run(stage)).nodes[0].status,'succeeded');
+  assert.equal(calls.filter(item=>item[0]==='build').length,1);
 });
 
 test('a changed or incomplete builder replay holds the reviewer without forwarding bytes',async t=>{
