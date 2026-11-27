@@ -129,6 +129,8 @@ test('the reviewer launcher accepts only read-only model frames under its own pr
   });
   const adapter=createOpenCodeStopWslAdapter({profile,spawnGuest});
   const identity=await adapter.start({nonce:NONCE_1,record:()=>{}});
+  assert.equal(identity.fixtureSource,true);
+  assert.equal(identity.synthetic,false);
   const ready=await adapter.readModelMessage(identity);
   assert.deepEqual(ready,{type:'ready',profile,workReadOnly:true});
   for(const message of [{type:'apply',files:{}},{type:'scope',request:'build'},{type:'scope',mode:'build'}])
@@ -212,6 +214,8 @@ test('durable identity is persisted before dispatch releases the held namespace'
       } else if (frame.op === 'dispatch') {
         events.push('guest-dispatched');
         child.stdout.write(JSON.stringify({event: 'dispatched', nonce: frame.nonce}) + '\n');
+      } else if (frame.op === 'probe-live') {
+        child.stdout.write(JSON.stringify({event:'probe-live',nonce:frame.nonce,live:true})+'\n');
       } else if (frame.op === 'stop') {
         events.push('guest-stopped');
         child.stdout.write(
@@ -244,6 +248,7 @@ test('durable identity is persisted before dispatch releases the held namespace'
         assert.equal(rows.at(-1).state, 'owned');
         assert.equal(rows.at(-1).identity.birthIdentity, worker.birthIdentity);
         assert.equal(worker.qualificationScope, 'inert-fixture-only');
+        await assert.rejects(adapter.verifyLiveLifecycleProbe(worker),/active lifecycle probe/);
         return 'ok';
       },
     });
