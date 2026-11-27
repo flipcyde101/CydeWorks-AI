@@ -365,7 +365,7 @@ export function createOpenClawObserver({pin, port, getScope, now, requestId, max
     let timer;
     try {
       observation = await Promise.race([
-        Promise.resolve().then(() => inspect.call(port, request)),
+        Promise.resolve(inspect.call(port, request)),
         new Promise((_, reject) => {
           timer = setTimeout(() => reject(new Error('inspection timed out')), timeout);
         }),
@@ -382,5 +382,5 @@ export function createOpenClawObserver({pin, port, getScope, now, requestId, max
   }
 
   let pending = null;
-  return Object.freeze({observe: () => (pending ??= run())});
+  return Object.freeze({observe: () => (pending ??= Promise.resolve().then(run))});
 }

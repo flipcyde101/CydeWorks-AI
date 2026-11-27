@@ -362,6 +362,22 @@ test('revoke before the call never reaches the port', async () => {
   assert.deepEqual(port.forbidden, []);
 });
 
+test('revocation before scheduled observation prevents the port call', async () => {
+  let scope = ACTIVE;
+  const port = makePort(() => obsFor());
+  const observer = createOpenClawObserver({
+    pin: mkPin(), port, getScope: () => scope, now: () => NOW, requestId: 'req-1',
+  });
+  const pending = observer.observe();
+  scope = REVOKED;
+  assert.equal(observer.observe(), pending);
+  const projection = await pending;
+  assert.equal(port.calls.length, 0);
+  assert.equal(projection.state, 'blocked');
+  assert.equal(projection.reason, 'scope-revoked');
+  assert.equal(projection.resultDiscarded, false);
+});
+
 test('revoke before the result discards the result and adopts nothing', async () => {
   let reads = 0;
   const {port, projection} = await observeOnce({getScope: () => (++reads === 1 ? ACTIVE : REVOKED)});
