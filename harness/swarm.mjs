@@ -77,6 +77,7 @@ export function prepareSwarmPlan(input) {
     }
   }
   const plan={version:1,title,scopeHash:input.scopeHash,maxConcurrent:input.maxConcurrent,nodes};
+  if(input.parentTaskId!==undefined)plan.parentTaskId=text(input.parentTaskId,80,'parent task identifier');
   return {plan,planHash:hash(JSON.stringify(plan))};
 }
 
@@ -93,9 +94,12 @@ export class SwarmCoordinator {
     ); CREATE TABLE IF NOT EXISTS swarm_events (
       swarm_id TEXT NOT NULL, seq INTEGER NOT NULL, event TEXT NOT NULL, node_id TEXT, at TEXT NOT NULL,
       PRIMARY KEY(swarm_id,seq)
+    ); CREATE TABLE IF NOT EXISTS swarm_worker_receipts (
+      swarm_id TEXT NOT NULL, node_id TEXT NOT NULL, body TEXT NOT NULL,
+      PRIMARY KEY(swarm_id,node_id)
     )`);
     this.readPlan=db.prepare('SELECT * FROM swarm_plans WHERE id=?');
-    this.readNodes=db.prepare('SELECT * FROM swarm_nodes WHERE swarm_id=?');
+    this.readNodes=db.prepare('SELECT n.*,r.body AS receipt FROM swarm_nodes n LEFT JOIN swarm_worker_receipts r USING(swarm_id,node_id) WHERE n.swarm_id=?');
   }
   transaction(fn) {
     this.db.exec('BEGIN IMMEDIATE');
@@ -124,7 +128,11 @@ export class SwarmCoordinator {
     const states=new Map(this.readNodes.all(id).map(node=>[node.node_id,node]));
     const plan=JSON.parse(row.definition);
     return {id,version:row.version,status:row.status,planHash:row.digest,plan,
-      nodes:plan.nodes.map(node=>({id:node.id,status:states.get(node.id).status,artifactHash:states.get(node.id).artifact}))};
+      nodes:plan.nodes.map(node=>{
+        const state=states.get(node.id);
+        return {id:node.id,status:state.status,artifactHash:state.artifact,
+          ...(state.receipt?{receipt:JSON.parse(state.receipt)}:{})};
+      })};
   }
   approve(id,planHash,scopeHash,ttlMs=3600000) {
     if(!Number.isSafeInteger(ttlMs)||ttlMs<1||ttlMs>86400000)fail('The approval duration is invalid.');
@@ -141,7 +149,7 @@ export class SwarmCoordinator {
     this.grants.set(id,{grantId,planHash,scopeHash,deadline:this.clock()+ttlMs});
     return this.view(id);
   }
-  claimReady(id,scopeHash) {
+  claimReady(id,scopeHash,{exclusive=false,expectedVersion}={}) {
     const grant=this.grants.get(id);
     const result=this.transaction(()=>{
       const row=this.readPlan.get(id);
@@ -154,11 +162,15 @@ export class SwarmCoordinator {
         }
         return {error:'Swarm approval is missing or expired.'};
       }
-      if(!row||row.digest!==grant.planHash||hash(row.definition)!==row.digest||grant.scopeHash!==scopeHash)fail('The approved plan or source snapshot changed.');
+      if(row.digest!==grant.planHash||hash(row.definition)!==row.digest||grant.scopeHash!==scopeHash||
+        (expectedVersion!==undefined&&row.version!==expectedVersion))fail('The approved plan or source snapshot changed.');
       if(!['approved','running'].includes(row.status))fail('This swarm needs attention before further work.');
       const plan=JSON.parse(row.definition),states=new Map(this.readNodes.all(id).map(node=>[node.node_id,node]));
       if([...states.values()].some(node=>['unknown','failed'].includes(node.status)))fail('A previous agent outcome needs review.');
+      if(exclusive&&this.db.prepare("SELECT 1 FROM swarm_nodes WHERE status IN ('running','unknown') LIMIT 1").get())
+        fail('The worker is active or an earlier claim needs recovery.');
       let slots=plan.maxConcurrent-[...states.values()].filter(node=>node.status==='running').length;
+      if(exclusive)slots=Math.min(slots,1);
       const claims=[];
       for(const node of plan.nodes) {
         if(slots<=0)break;
@@ -189,24 +201,42 @@ export class SwarmCoordinator {
       return {planHash:grant.planHash,scopeHash:grant.scopeHash,grantId:grant.grantId,deadline:grant.deadline};
     });
   }
-  finish(id,nodeId,claim,{status,artifactHash=null}) {
-    if(!['succeeded','failed'].includes(status))fail('Unsupported agent outcome.');
+  stopBetweenStages(id) {
+    this.transaction(()=>{
+      const row=this.readPlan.get(id);
+      if(row?.status==='stopped')return;
+      if(!row||!['approved','running','needs-approval'].includes(row.status)||
+         this.readNodes.all(id).some(node=>['running','unknown'].includes(node.status)))
+        fail('Stop requires an idle plan or the current worker controller.');
+      this.db.prepare('UPDATE swarm_plans SET status=?,grant_id=NULL WHERE id=?').run('stopped',id);
+      this.event(id,'plan.stopped');
+    });
+    this.grants.delete(id);
+    return this.view(id);
+  }
+  finish(id,nodeId,claim,{status,artifactHash=null,receipt=null}) {
+    if(!['succeeded','failed','stopped','unknown'].includes(status))fail('Unsupported agent outcome.');
     if(status==='succeeded'&&(typeof artifactHash!=='string'||!digest.test(artifactHash)))fail('A verified artifact hash is required.');
-    if(status==='failed'&&artifactHash!==null)fail('A failed agent cannot provide an accepted artifact.');
+    if(status!=='succeeded'&&artifactHash!==null)fail('An incomplete agent cannot provide an accepted artifact.');
+    const receiptBody=receipt===null?null:JSON.stringify(receipt);
     const result=this.transaction(()=>{
       const node=this.readNodes.all(id).find(item=>item.node_id===nodeId);
       if(!node||node.claim!==claim)fail('The agent claim is no longer valid.');
-      if(node.status===status&&node.artifact===artifactHash)return {duplicate:true};
+      if(node.status===status&&node.artifact===artifactHash&&node.receipt===receiptBody)return {duplicate:true};
       if(node.status!=='running')fail('The agent outcome conflicts with an earlier result.');
       this.db.prepare('UPDATE swarm_nodes SET status=?,artifact=? WHERE swarm_id=? AND node_id=?').run(status,artifactHash,id,nodeId);
+      if(receiptBody!==null)this.db.prepare('INSERT INTO swarm_worker_receipts VALUES (?,?,?)').run(id,nodeId,receiptBody);
       this.event(id,'node.'+status,nodeId);
       const states=this.readNodes.all(id);
       const grant=this.grants.get(id),validGrant=grant&&this.clock()<grant.deadline;
-      const next=states.some(item=>item.status==='failed')?'needs-attention'
+      const next=states.some(item=>item.status==='unknown')?'needs-recovery'
+        :states.some(item=>item.status==='stopped')?'stopped'
+        :states.some(item=>item.status==='failed')?'needs-attention'
         :states.every(item=>item.status==='succeeded')?'completed'
         :validGrant?'running':states.some(item=>item.status==='running')?'needs-attention':'needs-approval';
-      this.db.prepare('UPDATE swarm_plans SET status=?,grant_id=CASE WHEN ? IN (\'completed\',\'needs-approval\') THEN NULL ELSE grant_id END WHERE id=?').run(next,next,id);
-      return {duplicate:false,closedGrant:['completed','needs-approval'].includes(next)};
+      const closedGrant=['completed','needs-approval','needs-recovery','stopped'].includes(next);
+      this.db.prepare('UPDATE swarm_plans SET status=?,grant_id=CASE WHEN ? THEN NULL ELSE grant_id END WHERE id=?').run(next,Number(closedGrant),id);
+      return {duplicate:false,closedGrant};
     });
     if(result.closedGrant)this.grants.delete(id);
     return {duplicate:result.duplicate};
