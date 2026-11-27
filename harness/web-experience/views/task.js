@@ -374,6 +374,11 @@ const briefSentenceSegmenter = new Intl.Segmenter('en', {granularity: 'sentence'
 function* briefPassages(proposal) {
   let pending = '';
   for (const {segment} of briefSentenceSegmenter.segment(proposal)) {
+    if (/[!?]['"’”][ \t]+$/.test(pending) &&
+        /^(?:in|on|at|by|to|from|for|with|before|after|during|about)\b/.test(segment)) {
+      pending += segment;
+      continue;
+    }
     // Older proposals sometimes place citations just after the sentence punctuation.
     const trailingRefs = pending.trim() && !/[\r\n\v\f\u0085\u2028\u2029]\s*$/.test(pending)
       ? segment.match(/^(?:[ \t]*\[\d+\])+(?:[ \t]*[.!?])?[ \t]*/)?.[0] : null;
