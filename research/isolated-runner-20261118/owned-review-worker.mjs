@@ -94,7 +94,7 @@ export async function executeOwnedReviewer({job,artifact,host,route,journalDirec
   const checkpoint=()=>publishTerminalCheckpoint(path+'.complete',journal.checkpoint());
   const nonce=randomUUID();
   const receipt={requestId,role:'reviewer',scopeHash,receiptId:journal.id};
-  let worker,workerCleanup='unknown',modelOutcome='not-dispatched',proposal,intent=false,releaseMismatch=false;
+  let worker,workerCleanup='unknown',modelOutcome='not-dispatched',proposal,intent=false,releaseMismatch=false,liveWorkerStop=false;
   try {
     try {
       journal.beginDispatch(nonce);
@@ -131,7 +131,15 @@ export async function executeOwnedReviewer({job,artifact,host,route,journalDirec
       // The filesystem claim is retained even when work or publication is uncertain.
     } finally {
       if(worker) {
-        try {if((await host.stopAndVerify(worker)).cleanup==='verified'&&!releaseMismatch)workerCleanup='verified';}
+        try {
+          const stop=await host.stopAndVerify(worker);
+          if(stop.cleanup==='verified'&&!releaseMismatch){
+            workerCleanup='verified';
+            const live=stop.evidence?.liveStop;
+            liveWorkerStop=stop.evidence?.confirmedAbsent===true&&live?.sameBoot===true&&
+              live.pendingModelRequest===true&&Array.isArray(live.signalled)&&live.signalled.includes('init');
+          }
+        }
         catch { /* An unconfirmed exit must hold the worker slot. */ }
       }
     }
@@ -146,7 +154,8 @@ export async function executeOwnedReviewer({job,artifact,host,route,journalDirec
       return {...receipt,cleanup,outcome:'passed',artifactHash,reviewedArtifactHash:scope.artifactHash};
     }
     const outcome=cleanup!=='verified'?'unknown':signal.aborted?'stopped':'failed';
-    journal.append({state:'review-interrupted',cleanup,workerCleanup,modelOutcome,outcome});
+    journal.append({state:'review-interrupted',cleanup,workerCleanup,modelOutcome,outcome,
+      ...(liveWorkerStop?{liveWorkerStop:true}:{})});
     if(outcome==='stopped')checkpoint();
     return {...receipt,cleanup,outcome};
   } finally {journal.close();}

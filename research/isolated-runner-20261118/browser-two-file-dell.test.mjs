@@ -363,11 +363,15 @@ test('the Dell Agents view runs one real pair, preserves review across restart, 
       assert.ok(['stopped','needs-recovery'].includes(stopped.status),'Stop must withhold the checked proposal');
       assert.equal(stopped.stopRequested,true);
       assert.equal((await observeSlot(false)).id,occupied.id);
-      const stopRows=await journal(stopped.nodes[1].requestId+'.review.jsonl');
+      const stopRows=await waitState(async()=>{
+        try{return await journal(stopped.nodes[1].requestId+'.review.jsonl');}
+        catch(error){if(error.code==='ENOENT'||error instanceof SyntaxError)return [];throw error;}
+      },rows=>rows.at(-1)?.state==='review-interrupted',40000,'The reviewer did not publish terminal Stop evidence.');
       const stop=stopRows.at(-1);
       assert.equal(count(stopRows,'model-intent'),1);
       assert.equal(stop.state,'review-interrupted');
       assert.equal(stop.workerCleanup,'verified');
+      assert.equal(stop.liveWorkerStop,true);
       assert.equal(Object.hasOwn(await read('/api/staging/two-file'),'patch'),false);
       await open(stopKey);
       const stopReplay=await read();
@@ -375,7 +379,7 @@ test('the Dell Agents view runs one real pair, preserves review across restart, 
       assert.equal(stopReplay.stopRequested,true);
       assert.equal((await post('run',binding(stopReplay))).status(),409);
       assert.equal(foreign.length,0);
-      const stopReceipt={windowsStop:true,reviewerLaunched:true,workerCleanup:stop.workerCleanup,slotIdle:true,
+      const stopReceipt={windowsStop:true,reviewerLaunched:true,liveWorkerStop:true,workerCleanup:stop.workerCleanup,slotIdle:true,
         modelOutcome:stop.modelOutcome,controllerDisposition:stopReplay.status,stopSurvivedRestart:true,
         externalPageRequests:foreign.length};
       await mark('stop-and-restart-verified',stopReceipt);

@@ -280,6 +280,29 @@ test('Stop after model intent keeps the host held when guest termination is the 
   assert.equal(terminal.modelOutcome,'unknown');
 });
 
+test('an active reviewer Stop records a signal only with verified same-boot evidence',async t=>{
+  const invalid=[{confirmedAbsent:false},{sameBoot:false},{pendingModelRequest:false},
+    {signalled:['bwrap']},{signalled:'init'},{cleanup:'unknown'}];
+  for(const variation of [...invalid,null]){
+    const {prepareTwoFileReviewScope}=await import('./owned-qwen.mjs');
+    const staged=await setup(t,{review:async ({claim})=>{
+      claim.beginModelIntent(prepareTwoFileReviewScope({patch,artifactHash}).promptDigest);
+      staged.control.abort();
+      throw Error('connection ended');
+    }});
+    const host={...staged.input.host,async stopAndVerify(){
+      const {cleanup='verified',confirmedAbsent=true,...live}=variation??{};
+      return {cleanup,evidence:{confirmedAbsent,
+        liveStop:{pendingModelRequest:true,signalled:['init'],sameBoot:true,...live}}};
+    }};
+    const result=await staged.run({host});
+    assert.equal(result.outcome,'unknown');
+    const path=join(staged.journalDirectory,staged.input.job.requestId+'.review.jsonl');
+    const terminal=JSON.parse(readFileSync(path,'utf8').trim().split('\n').at(-1));
+    assert.equal(terminal.liveWorkerStop,variation?undefined:true);
+  }
+});
+
 test('a positively undispatched model attempt can settle Stop once the guest exits',async t=>{
   const {prepareTwoFileReviewScope}=await import('./owned-qwen.mjs');
   const setupRun=await setup(t,{review:async ({claim})=>{
