@@ -389,7 +389,7 @@ test('malformed inputs always return a fixed hold with no approval authority', (
       executionAuthorized: false,
       authorityScope: 'recommendation-only',
       recommendationGrantsApproval: false,
-      existingApprovalPresent: false,
+      existingApprovalPresent: null,
       existingApprovalRouteId: null,
       matchesExistingApprovalRoute: false,
       existingApprovalMutated: false,
