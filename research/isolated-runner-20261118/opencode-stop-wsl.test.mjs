@@ -108,15 +108,19 @@ test('real OpenCode profile is disabled and tagged inert-fixture-only', async ()
 test('the reviewer launcher accepts only read-only model frames under its own profile',async()=>{
   const profile='opencode-qwen-review';
   const write=(child,frame)=>child.stdout.write(JSON.stringify(frame)+'\n');
+  let supervisor;
   const {spawnGuest,log}=createFakeSpawn({
     onServeFrame(frame,child) {
       if(frame.op==='start') {
+        supervisor=child;
         assert.equal(frame.profile,profile);
         const {digest,...identity}=makeIdentity(frame.nonce,{profile});
         write(child,{event:'held',nonce:frame.nonce,identity,digest});
       } else if(frame.op==='dispatch') {
         write(child,{event:'dispatched',nonce:frame.nonce});
         write(child,{event:'workload',data:'{"type":"ready","profile":"opencode-qwen-review","workReadOnly":true}\n'});
+      } else if(frame.op==='probe-live') {
+        write(child,{event:'probe-live',nonce:frame.nonce,live:true});
       } else if(frame.op==='stop') {
         child.stdout.end(JSON.stringify({event:'stopped',nonce:frame.nonce,cleanup:'verified',evidence:{}})+'\n');
         queueMicrotask(()=>child.emit('close',0));
@@ -138,6 +142,9 @@ test('the reviewer launcher accepts only read-only model frames under its own pr
   adapter.sendModelMessage(identity,{type:'scope',mode:'review',request:'review'});
   adapter.sendModelMessage(identity,{type:'completion',text:'opinion'});
   assert.deepEqual(log.serveFrames.filter(frame=>frame.op==='model-data').map(frame=>frame.message.type),['scope','completion']);
+  write(supervisor,{event:'stopped',nonce:identity.nonce,cleanup:'verified',evidence:{}});
+  await assert.rejects(adapter.verifyLiveLifecycleProbe(identity),/active lifecycle probe/);
+  assert.throws(()=>adapter.sendModelMessage(identity,{type:'completion'}),/active lifecycle probe/);
   assert.equal((await adapter.stopAndVerify(identity)).cleanup,'verified');
 });
 
