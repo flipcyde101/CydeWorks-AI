@@ -82,7 +82,7 @@ export function createOllama({transport=directLocalFetch}={}) {
   inspect,
   async models() {return (await inspect()).models;},
   async run(task, {signal, progress}) {
-    const cited=task.kind==='brief'?prepareWorkCitedBrief(task.source):null;
+    const cited=task.kind==='brief'?prepareWorkCitedBrief(task.source,task.request):null;
     const schema=cited?.draft.responseFormat.schema ??
       {type:'object', properties:{summary:{type:'string'},content:{type:'string'}}, required:['summary','content']};
     const system=cited?.instructions ??

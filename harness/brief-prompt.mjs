@@ -324,13 +324,54 @@ function citedBriefDraft(notes,evidence,amounts) {
     noteTexts:Object.freeze(Object.fromEntries(notes))});
 }
 
-export function prepareWorkCitedBrief(source) {
+export function prepareWorkCitedBrief(source,request) {
   if(typeof source!=='string'||source.length>5000)throw Error('Invalid approved brief source.');
   const numberedLines=source.split(/\n+/).filter(line=>line.trim()).map((text,index)=>({id:index+1,text}));
   const notes=new Map(numberedLines.map(({id,text})=>[String(id),text.trim()]));
   const evidence=collectSourceEvidence(notes,{maxSentenceLength:5000,maxSentences:5000});
-  return {draft:citedBriefDraft(notes,evidence,[]),numberedLines,
-    instructions:WORK_BRIEF_INSTRUCTIONS};
+  const draft=citedBriefDraft(notes,evidence,[]);
+  const inputs=workCalculationInputs(request,source,notes,draft.attributedSourceIds);
+  if(!inputs)return {draft,numberedLines,instructions:WORK_BRIEF_INSTRUCTIONS};
+  const operand={enum:Object.keys(inputs)};
+  const calculationSchema={type:'array',maxItems:2,items:{type:'object',additionalProperties:false,
+    required:['operation','left','right'],properties:{operation:{enum:['sum','difference']},left:operand,right:operand}}};
+  const {schema}=draft.responseFormat;
+  const responseFormat={...draft.responseFormat,schema:{...schema,
+    properties:{...schema.properties,calculations:calculationSchema}}};
+  const amounts=Object.entries(inputs).map(([id,amount])=>id+' = '+formatDollars(amount.cents)+' ['+amount.sourceId+']');
+  return {draft:Object.freeze({...draft,responseFormat,calculationInputs:inputs}),numberedLines,
+    instructions:WORK_BRIEF_INSTRUCTIONS+'\nIf the request calls for a total or difference, optionally add calculations. Use only operation (sum or difference), left and right source amount IDs. Leave the computed result out of the text points.\nUse these source amount IDs. '+amounts.join(', ')};
+}
+
+const currencyCodes=new Set(Intl.supportedValuesOf('currency'));
+
+function requestsWorkCalculation(request) {
+  if(typeof request!=='string')return false;
+  const approved=request.trim().replace(/[.!?]$/,'').replace(/^please\s+/i,'').replace(/\s+/g,' ');
+  return /^(?:calculate|compute|explain|show) (?:the )?(?:(?:budget|cost|expense|fee|invoice|price) )?(?:total|sum|difference|variance)(?: for the owner)?$/i.test(approved)||
+    /^compare (?:the )?(?:amounts|budgets|costs|expenses|fees|prices|quotes|rental options)(?: for (?:one|a|\d+) (?:demo )?(?:day|week|month))?$/i.test(approved);
+}
+
+function workCalculationInputs(request,source,notes,attributedSourceIds) {
+  if(!requestsWorkCalculation(request)||hasExplicitDenomination(source))return null;
+  const codeHints=/\b([A-Z]{3})\b|\b([a-z]{3})[ \t]*\$|\$[\p{Nd}.,\p{Zs}]+[ \t]+([a-z]{3})\b|\bin[ \t]+([a-z]{3})\b/gu;
+  if([...source.matchAll(codeHints)].some(match=>currencyCodes.has(match.slice(1).find(Boolean).toUpperCase())))return null;
+  const amounts=[];
+  for(const [sourceId,note] of notes) {
+    const statements=note.replace(/(^|[.!?]\s+)(?:the\s+)?reported spend\b/gi,'$1');
+    if(attributedSourceIds.includes(sourceId)||/\b(?:according to|wrote|said|stated|claimed|estimated|quoted|reported)\b/i.test(statements)||
+        /\b(?:per|each|hourly|daily|weekly|monthly|annually|an hour|a day|a week|a month|a year)\b|\/\s*[\p{L}\p{Nd}]/iu.test(note)||
+        /\$[\p{Nd}.,\p{Zs}]+\s+(?:a|an)\s+\p{L}/iu.test(note))continue;
+    for(const value of new Set(quantities(note))) {
+      const amount=/^\$(\d{1,12})(?:\.(\d{1,2}))?$/.exec(value);
+      if(!amount)continue;
+      if(amounts.length===12)return null;
+      const [,whole,fraction='']=amount;
+      const cents=Number(whole)*100+Number(fraction.padEnd(2,'0'));
+      amounts.push(['M'+(amounts.length+1),Object.freeze({sourceId,cents})]);
+    }
+  }
+  return amounts.length>=2?Object.freeze(Object.fromEntries(amounts)):null;
 }
 
 function formatDollars(cents) {
@@ -380,12 +421,30 @@ function usesCitedQuantities(text,refs,notes) {
   return values.every(value=>supported.has(value));
 }
 
+function renderWorkCalculations(calculations,inputs) {
+  const invalid=()=>Error('Invalid cited brief calculations.');
+  if(!inputs||!Array.isArray(calculations)||calculations.length>2)throw invalid();
+  return calculations.map(calculation=>{
+    if(!calculation||Object.keys(calculation).length!==3)throw invalid();
+    const {operation,left,right}=calculation;
+    if(!['sum','difference'].includes(operation)||typeof left!=='string'||typeof right!=='string'||
+        left===right||!Object.hasOwn(inputs,left)||!Object.hasOwn(inputs,right))throw invalid();
+    const a=inputs[left],b=inputs[right];
+    const isSum=operation==='sum';
+    const result=isSum?a.cents+b.cents:a.cents-b.cents;
+    const refs=[...new Set([a.sourceId,b.sourceId])].map(id=>'['+id+']').join('');
+    return '- For review, '+formatDollars(a.cents)+(isSum?' plus ':' minus ')+formatDollars(b.cents)+
+      ' = '+(result<0?'-':'')+formatDollars(Math.abs(result))+' '+refs+'.';
+  }).join('\n');
+}
+
 export function renderCitedBrief(text,draft,{requireCitedQuantities}={}) {
   const invalid=()=>Error('Invalid cited brief response.');
   if(typeof text!=='string'||text.length>8192)throw invalid();
   let value;
   try { value=JSON.parse(text); } catch { throw invalid(); }
-  if(!value||Object.keys(value).length!==2||!Array.isArray(value.points)||value.points.length>5||
+  const hasCalculations=Object.hasOwn(value??{},'calculations');
+  if(!value||Object.keys(value).length!==(hasCalculations?3:2)||!Array.isArray(value.points)||value.points.length>5||
       !Object.hasOwn(value,'projection'))throw invalid();
   let quotedPointCount=0;
   const lines=value.points.map(point=>{
@@ -420,11 +479,13 @@ export function renderCitedBrief(text,draft,{requireCitedQuantities}={}) {
     sourceEvidence:draft.sourceEvidence,
     projection:renderSourceProjection(value.projection,draft.projectionInputs),
     quotedPointCount,
+    ...(hasCalculations?{calculated:renderWorkCalculations(value.calculations,draft.calculationInputs)}:{}),
   };
 }
 
 export function renderWorkCitedArtifact(response,draft) {
-  const {proposedAnswer}=renderCitedBrief(response,draft,{requireCitedQuantities:true});
+  const {proposedAnswer,calculated}=renderCitedBrief(response,draft,{requireCitedQuantities:true});
   if(proposedAnswer===null)throw Error('The model did not provide a cited answer.');
-  return {summary:'Source-linked brief. Check each statement against its cited lines.',content:proposedAnswer};
+  return {summary:'Source-linked brief. Check each statement against its cited lines.',
+    content:calculated?proposedAnswer+'\n'+calculated:proposedAnswer};
 }

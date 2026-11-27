@@ -381,6 +381,64 @@ test('Work keeps invisible formatting and invalid grouping from fabricating lite
   assert.match(render('The annual cost is $12,345.50.').content,/\$12,345.50/);
 });
 
+test('Work calculates reported budget differences and delivery totals from selected source amounts',()=>{
+  const prepared=briefPrompt.prepareWorkCitedBrief('Budget was $12,000. Reported spend was $11,450.\nThe conference invoice for $900 is pending.',
+    'Explain the variance for the owner.');
+  assert.match(prepared.instructions,/M1 = \$12,000 \[1\]/);
+  const items=prepared.draft.responseFormat.schema.properties.calculations.items;
+  assert.equal(items.additionalProperties,false);
+  assert.deepEqual(items.properties.left.enum,['M1','M2','M3']);
+  const run=(draft,points,calculations)=>briefPrompt.renderWorkCitedArtifact(JSON.stringify({points,projection:null,calculations}),draft);
+  const budget=run(prepared.draft,[{text:'The conference invoice is pending.',refs:['2']}],[
+    {operation:'difference',left:'M1',right:'M2'},
+    {operation:'sum',left:'M2',right:'M3'},
+  ]);
+  assert.match(budget.content,/\$12,000 minus \$11,450 = \$550 \[1\]/);
+  assert.match(budget.content,/\$11,450 plus \$900 = \$12,350 \[1\]\[2\]/);
+  const {draft}=briefPrompt.prepareWorkCitedBrief('Option A costs $120 plus $35 delivery.\nOption B costs $145 including delivery.',
+    'Compare the rental options.');
+  const delivery=run(draft,[{text:'Option B includes delivery.',refs:['2']}],[{operation:'sum',left:'M1',right:'M2'}]);
+  assert.match(delivery.content,/\$120 plus \$35 = \$155 \[1\]/);
+});
+
+test('Work rejects unbound calculations and never replaces cited points with arithmetic',()=>{
+  const points=[{text:'Fees apply.',refs:['1']}];
+  const {draft}=briefPrompt.prepareWorkCitedBrief('Fees apply. The initial fee is $4.25 and the delivery fee is $9.50.',
+    'Calculate the fee difference.');
+  const run=(calculations,selectedPoints=points,selectedDraft=draft)=>briefPrompt.renderWorkCitedArtifact(JSON.stringify({
+    points:selectedPoints,projection:null,calculations,
+  }),selectedDraft);
+  const difference={operation:'difference',left:'M1',right:'M2'};
+  assert.match(run([difference]).content,/\$4.25 minus \$9.50 = -\$5.25 \[1\]/);
+  for(const calculations of [
+    [{...difference,right:'M4'}], [{...difference,right:'M1'}], [{...difference,operation:'multiply'}],
+    [{...difference,result:'$99'}], [difference,difference,difference],
+  ])assert.throws(()=>run(calculations),/cited brief/i);
+  assert.throws(()=>run([difference],[]),/cited answer/i);
+  const mixed=briefPrompt.prepareWorkCitedBrief('Fees apply. The amount is USD $12 and the supplier quotes CAD $12.',
+    'Compare the fees.');
+  assert.throws(()=>run([difference],points,mixed.draft),/cited brief/i);
+  const attributed=briefPrompt.prepareWorkCitedBrief('Alex wrote that the fee was $4 and delivery was $8.',
+    'Calculate the total.');
+  assert.equal(attributed.draft.responseFormat.schema.properties.calculations,undefined);
+});
+
+test('Work scopes arithmetic to the approved request and excludes identified currencies, reports and unit rates',()=>{
+  const eligible='The fees are $4 and $8.';
+  for(const [source,request] of [
+    [eligible,undefined], [eligible,'Report the approval status.'], [eligible,'Compare the approval status.'],
+    [eligible,'Compare the fees without arithmetic.'], [eligible,'Compare the prices but don’t calculate totals.'],
+    [eligible,'Compare the approval status of the two rental options.'],
+    [eligible,'Compare the fees, but leave the arithmetic out.'],
+    ['The first fee is $4 in JMD and the second is $8 in BBD.','Calculate the total.'],
+    ['The first fee is $4 in jmd and the second is $8 in bbd.','Calculate the total.'],
+    ['Alex reported a $4 fee and an $8 charge.','Calculate the total.'],
+    ['The fees are $4 per hour and $8 per day.','Calculate the total.'],
+    ['The fees are $4/30 minutes and $8/60 minutes.','Calculate the total.'],
+    ['The fees are $4 a seat and $8 a seat.','Calculate the total.'],
+  ])assert.equal(briefPrompt.prepareWorkCitedBrief(source,request).draft.responseFormat.schema.properties.calculations,undefined,source);
+});
+
 test('cited briefs preserve the source of a reported status claim',()=>{
   const attributed='Sourcing note: Alex wrote that Vendor North confirmed June 6.';
   const hold='Vendor North email copied by Bea: June 6 is on hold until Friday, pending a deposit.';

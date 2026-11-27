@@ -11,6 +11,8 @@ import {disposableOpenCodeMounts,isPort,requireDisposableOpenCodeState,runWorkBr
 
 const digest='b'.repeat(64);
 const model='qwen3:1.7b';
+const rentalRequest='Compare the rental options for one demo day.';
+const rentalCalculation=[{operation:'sum',left:'M1',right:'M2'}];
 
 test('local port and OpenCode scratch bounds reject invalid dispatch prerequisites',()=>{
   for(const value of [1,65535])assert.equal(isPort(value),true);
@@ -47,15 +49,17 @@ async function loopbackModel(t,{unknown=false,hold=false}={}) {
     if(req.method!=='POST'||req.url!=='/api/chat'){res.writeHead(404);return res.end('{}');}
     const chunks=[];
     for await(const chunk of req)chunks.push(chunk);
-    const input=JSON.parse(JSON.parse(Buffer.concat(chunks).toString()).messages[1].content);
-    received.push(input);
+    const wire=JSON.parse(Buffer.concat(chunks).toString());
+    const input=JSON.parse(wire.messages[1].content);
+    const rental=input.request===rentalRequest;
+    received.push(rental?{...input,calculationSchema:wire.format.properties.calculations}:input);
     if(unknown)return res.end('{"done":false,"message":{"content":"Unsettled output"}}');
     if(hold){res.write('{"done":false,"message":{"content":"Pending"}}\n');return;}
     const explainVendor=input.request==='Brief the owner on which vendor can be booked.';
     const points=explainVendor ? [{text:'Vendor North confirmed June 6.',refs:['1']}] :
       [{text:input.source[0].text,refs:['1']}];
     res.end(JSON.stringify({done:true,done_reason:'stop',prompt_eval_count:12,eval_count:6,
-      message:{content:JSON.stringify({points,projection:null})}}));
+      message:{content:JSON.stringify({points,projection:null,...(rental?{calculations:rentalCalculation}:{})})}}));
   });
   provider.listen(0,'127.0.0.1');
   await once(provider,'listening');
@@ -91,6 +95,10 @@ test('the Work benchmark runs all sourced cases and leaves proposals for review'
   assert.deepEqual(forwarded.source.map(row=>row.id),[1,2,3]);
   assert.match(forwarded.source[0].text,/Alex wrote that/);
   assert.match(forwarded.source[1].text,/pending a deposit/);
+  const rental=results.find(row=>row.caseId==='B04');
+  assert.equal(rental.state,'review');
+  assert.match(rental.proposal.content,/\$120 plus \$35 = \$155 \[1\]/);
+  assert.deepEqual(received.find(row=>row.request===rentalRequest).calculationSchema.items.properties.left.enum,['M1','M2','M3']);
 });
 
 test('the Work benchmark refuses a changed model identity before dispatch',{timeout:15000},async t=>{
@@ -164,7 +172,9 @@ test('the Work benchmark requires disposable OpenCode state before a broker run'
     const note=body.messages[1].content.split('\n')[0].slice(4);
     const proposed=body.messages[0].content.includes('which vendor can be booked')
       ?'Vendor North confirmed June 6.':note;
-    const content=JSON.stringify({points:[{text:proposed,refs:['1']}],projection:null});
+    const rental=body.messages[0].content.includes(rentalRequest);
+    const content=JSON.stringify({points:[{text:proposed,refs:['1']}],projection:null,
+      ...(rental?{calculations:rentalCalculation}:{})});
     res.end(JSON.stringify({choices:[{index:0,finish_reason:'stop',message:{content}}]}));
   });
   provider.listen(0,'127.0.0.1');
@@ -210,5 +220,10 @@ test('the Work benchmark requires disposable OpenCode state before a broker run'
   assert.equal(vendor.body.response_format?.type,'json_object');
   assert.deepEqual(vendor.body.response_format.schema.properties.points.items.properties.refs.items.enum,['1','2','3']);
   assert.equal(vendor.body.response_format.schema.properties.projection.type,'null');
+  const rental=result.find(row=>row.caseId==='B04');
+  assert.equal(rental.state,'review');
+  assert.match(rental.proposal.content,/\$120 plus \$35 = \$155 \[1\]/);
+  const rentalCall=calls.find(({body})=>body.messages[0].content.includes(rentalRequest));
+  assert.deepEqual(rentalCall.body.response_format.schema.properties.calculations.items.properties.left.enum,['M1','M2','M3']);
   t.diagnostic('The disposable state mount admitted 24 pinned synthetic broker requests.');
 });

@@ -156,7 +156,7 @@ export function createOpenCode({executablePath=executable,workspaceRoot=root,io=
   },
   async run(task,{signal,progress,terminal,attemptId}) {
     if(!candidate)throw Error('Set an absolute path to the OpenCode executable.');
-    const cited=task.kind==='brief'?prepareWorkCitedBrief(task.source):null;
+    const cited=task.kind==='brief'?prepareWorkCitedBrief(task.source,task.request):null;
     const dir=resolve(workspaceRoot,attemptId);
     await io.mkdir(dir,{recursive:true});
     const input=resolve(dir,'approved-input.txt');
