@@ -157,12 +157,14 @@ test('terminal polling uses the active supported stream and falls back when its 
     {provider: 'opencode', inputMode: 'read-only', connection: 'reconnecting', terminal: false, task: true},
     {provider: 'opencode', inputMode: 'read-only', reconcile: true, terminal: false, task: true},
     {provider: 'opencode', inputMode: 'read-only', staleVersion: true, terminal: true, task: true},
+    {attemptFields: {}, inputMode: 'scoped', terminal: true, task: false},
+    {attemptFields: {attempts: {provider: 'opencode'}}, inputMode: 'read-only', terminal: false, task: true},
   ];
   for (const scenario of scenarios) {
     const calls = [];
     const control = {attemptId: 'attempt-one', inputMode: scenario.inputMode};
     const task = {id: 'fixed', status: 'running', version: 2,
-      attempts: [{provider: scenario.provider}], live: {control, terminal: [{seq: 2}]}};
+      ...(scenario.attemptFields ?? {attempts: [{provider: scenario.provider}]}), live: {control, terminal: [{seq: 2}]}};
     const view = await browser({
       getTask: async id => { calls.push(['task', id]); return task; },
       terminalLive: async (...args) => {
