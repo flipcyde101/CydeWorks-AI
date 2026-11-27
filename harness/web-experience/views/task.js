@@ -369,6 +369,24 @@ function confirmPatch(ctx, attempt, opener) {
     onConfirm: () => actions.downloadAccepted('patch')});
 }
 
+const briefSentenceSegmenter = new Intl.Segmenter('en', {granularity: 'sentence'});
+
+function* briefPassages(proposal) {
+  let pending = '';
+  for (const {segment} of briefSentenceSegmenter.segment(proposal)) {
+    // Older proposals sometimes place citations just after the sentence punctuation.
+    const trailingRefs = pending.trim() && !/[\r\n\u2028\u2029][ \t]*$/.test(pending)
+      ? segment.match(/^(?:[ \t]*\[\d+\])+(?:[ \t]*[.!?])?[ \t]*/)?.[0] : null;
+    if (trailingRefs) {
+      pending += trailingRefs;
+      if (trailingRefs.length === segment.length) continue;
+    }
+    if (pending) yield pending;
+    pending = segment.slice(trailingRefs?.length ?? 0);
+  }
+  if (pending) yield pending;
+}
+
 function briefReview(source,proposal) {
   const lines=source.split(/\n+/).filter(line=>line.trim());
   const rows=lines.map((line,index)=>h('span',{id:'brief-source-'+(index+1),tabindex:'-1'},
@@ -376,18 +394,30 @@ function briefReview(source,proposal) {
   const context=disclosure('Source context','source-context',
     h('pre',{tabindex:'0','aria-label':'Numbered source lines'},rows.flatMap((row,index)=>index?[ '\n',row ]:[row])));
   const content=[];
-  let after=0;
-  for(const item of proposal.matchAll(/\[(\d+)\]/g)) {
-    const row=rows[Number(item[1])-1];
-    if(!row)continue;
-    content.push(proposal.slice(after,item.index),h('a',{
-      href:'#'+row.id,'aria-label':'Read cited source line '+Number(item[1]),
-      onclick:event=>{event.preventDefault();context.open=true;row.focus();},
-    },item[0]));
-    after=item.index+item[0].length;
+  let hasCitationGaps = false;
+  function markCitation(kind, text, explanation) {
+    hasCitationGaps = true;
+    return h('mark', {dataset: {citation: kind}, title: explanation, 'aria-description': explanation}, text);
   }
-  content.push(proposal.slice(after));
-  return {content,context};
+  for (const passage of briefPassages(proposal)) {
+    const refs = [...passage.matchAll(/\[(\d+)\]/g)];
+    if (!refs.length && /[\p{L}\p{N}]/u.test(passage)) {
+      content.push(markCitation('missing', passage, 'No source citation'));
+      continue;
+    }
+    let after = 0;
+    for (const ref of refs) {
+      const number = Number(ref[1]);
+      const row = rows[number - 1];
+      content.push(passage.slice(after, ref.index), row ? h('a', {
+        href: '#' + row.id, 'aria-label': 'Read cited source line ' + number,
+        onclick: event => { event.preventDefault(); context.open = true; row.focus(); },
+      }, ref[0]) : markCitation('invalid', ref[0], 'Citation does not point to a supplied source line'));
+      after = ref.index + ref[0].length;
+    }
+    content.push(passage.slice(after));
+  }
+  return {content, context, hasCitationGaps};
 }
 
 function reviewPanel(ctx, attempt, acceptance, locked, offerAnother) {
@@ -405,7 +435,10 @@ function reviewPanel(ctx, attempt, acceptance, locked, offerAnother) {
     h('div', {class: task.kind === 'change' ? 'compare' : 'stack'},
       task.kind === 'change' ? h('div', {class: 'stack'}, h('h3', null, 'Approved source'), h('pre', {tabindex: '0', 'aria-label': 'Approved source'}, task.source)) : null,
       h('div', {class: 'stack'}, h('h3', null, edits ? 'Proposed result (edited by you)' : 'Proposed result'),
-        h('pre', {tabindex: '0', 'aria-label': 'Proposed result', id: 'artifact'}, brief?.content??attempt.artifact.content))),
+        brief?.hasCitationGaps ? h('p', {id: 'brief-citation-note', class: 'faint'},
+          'Highlights indicate missing or invalid citations. Open a citation and verify each claim against its source.') : null,
+        h('pre', {tabindex: '0', 'aria-label': 'Proposed result', id: 'artifact',
+          'aria-describedby': brief?.hasCitationGaps ? 'brief-citation-note' : undefined}, brief?.content??attempt.artifact.content))),
     attempt.artifact.patch ? disclosure('Proposed changes as a patch', 'patch', h('pre', {tabindex: '0'}, attempt.artifact.patch)) : null,
     attempt.originalArtifact ? disclosure('Original proposal before your edits', 'original', h('pre', {tabindex: '0'}, attempt.originalArtifact.content)) : null,
     brief?.context,
