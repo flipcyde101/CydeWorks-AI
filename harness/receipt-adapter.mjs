@@ -76,7 +76,7 @@ function approvedInputProblem(identity,attempt) {
   // The original server bound six input fields. The first published preview
   // added a model digest before later versions added backend and route facts.
   // Select an older format only when every later binding field is absent.
-  if(['backend','approvedModelFingerprint','approvedRouteRevision']
+  if(['backend','approvedModelFingerprint','approvedRouteRevision','contextBindingDigest','contextPromptSha256']
       .every(key=>Object.getOwnPropertyDescriptor(attempt,key)===undefined)) {
     const digest=Object.getOwnPropertyDescriptor(attempt,'approvedModelDigest');
     if(digest) {
@@ -92,6 +92,13 @@ function approvedInputProblem(identity,attempt) {
     if(!('value' in revision)||typeof revision.value!=='string'||!DIGEST.test(revision.value))
       return 'approved-input-mismatch';
     binding.push(['routeRevision',revision.value]);
+  }
+  const context=Object.getOwnPropertyDescriptor(attempt,'contextBindingDigest');
+  const prompt=Object.getOwnPropertyDescriptor(attempt,'contextPromptSha256');
+  if(context||prompt) {
+    if(typeof context?.value!=='string'||!DIGEST.test(context.value)||
+        typeof prompt?.value!=='string'||!DIGEST.test(prompt.value))return 'approved-input-mismatch';
+    binding.push(['projectContext',context.value,prompt.value]);
   }
   return sha256(JSON.stringify(binding))===recorded?null:'approved-input-mismatch';
 }
@@ -292,10 +299,16 @@ export function adaptTaskToReceipt(task,{timebase='run-relative',charges}={}) {
   }
 
   const {kind,request,expected,filename,sourceHash}=identity;
+  const contextPrompts=[...new Set(records.map(attempt=>own(attempt,'contextPromptSha256')??null))];
+  const inputParts=[kind,request,expected,filename,sourceHash];
+  // Mixed input histories can still be analyzed, but cannot be paired as one
+  // unchanged input with another task.
+  if(contextPrompts.length>1)inputParts.push(['mixed-project-context',taskId]);
+  else if(contextPrompts[0]!==null)inputParts.push(['project-context',contextPrompts[0]]);
   const run={schemaVersion:RECEIPT_SCHEMA_VERSION,
     runId:receiptRunId(taskId),
     taskKey:derive('cwt1','cydeworks.receipt.task.v1',kind,request,expected,filename),
-    inputRevision:derive('cwi1','cydeworks.receipt.input.v1',kind,request,expected,filename,sourceHash),
+    inputRevision:derive('cwi1','cydeworks.receipt.input.v1',...inputParts),
     accepted:acceptance==='accepted',attemptsComplete,attempts:built.map(item=>item.run)};
   if(!validateReceipt(run).ok) {mark('contract-violation');return unavailable(found);}
   const version=own(task,'version');

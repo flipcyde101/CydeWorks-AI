@@ -74,6 +74,9 @@ test('a restarted workspace holds uncertain retries and preserves safe attempts'
   await mkdir(join(scratch,'.state'));
   await mkdir(join(scratch,'desktop'));
   await copyFile(join(workspace,'brief-prompt.mjs'),join(scratch,'brief-prompt.mjs'));
+  await copyFile(join(workspace,'project-context.mjs'),join(scratch,'project-context.mjs'));
+  await copyFile(join(workspace,'project-context-store.mjs'),join(scratch,'project-context-store.mjs'));
+  await copyFile(join(workspace,'workspace-projects.mjs'),join(scratch,'workspace-projects.mjs'));
   await copyFile(join(workspace,'desktop','utility-test-child.cjs'),join(scratch,'desktop','utility-test-child.cjs'));
   for (const file of ['browser-assets.mjs','receipt-analytics.mjs','receipt-analytics-contract.mjs','contributor-api.mjs','cost-presentation.mjs','portable-import-review-planner.mjs','portable-handoff-validator.mjs','portable-manifest-contract.mjs','portable-sha256.mjs','artifact-download.mjs','route-inventory.mjs','run-submission.mjs','router-evaluation-api.mjs','router-evaluator.mjs','router-evaluation-contract.mjs','connection-host.mjs','connection-readiness.mjs','connection-contract.mjs','receipt-export.mjs','receipt-adapter.mjs','receipt-contract.mjs','server.mjs','opencode.mjs','opencode-usage.mjs','providers.mjs','llamacpp.mjs','inference-broker.mjs','direct-local-fetch.mjs','readiness.mjs','patch.mjs','recovery.mjs','workspace-lock.mjs','export.mjs','attention.mjs','route.mjs','owner-lease.mjs','removal.mjs','terminal-control.mjs','draft-copy.mjs']) {
     await copyFile(join(workspace,file),join(scratch,file));
@@ -157,6 +160,21 @@ test('a restarted workspace holds uncertain retries and preserves safe attempts'
   const copiedResponse=await post('/api/tasks/'+accepted.id+'/copy-draft',copyRequest,cookie);
   assert.equal(copiedResponse.status,201);
   const copied=await copiedResponse.json();
+  const storage='/api/project-context';
+  const registered=await post(storage+'/register',{entryId:'synthetic-format',kind:'skill',
+    purposeLabel:'Synthetic format',content:'SYNTHETIC_RESTART_CONTEXT',
+    provenance:{selectionMode:'explicit',sourceKind:'owner-authored',sourceRef:'format',version:'1.0.0'}},cookie);
+  assert.equal(registered.status,201);
+  const entry=await registered.json();
+  assert.equal((await post(storage+'/approve',{entryId:entry.entryId,version:entry.version,
+    expectedDigest:entry.approvalDigest},cookie)).status,200);
+  const contextTask='/api/tasks/'+copied.task.id;
+  const contextInput={version:copied.task.version,sourceHash:copied.task.sourceHash,approve:true,
+    engine:'ollama',model:'qwen3:1.7b',modelDigest:'e'.repeat(64),contextEntryIds:[entry.entryId]};
+  const initialPreview=await post(contextTask+'/context-preview',contextInput,cookie);
+  assert.equal(initialPreview.status,200);
+  const beforeRestart=await initialPreview.json();
+  assert.match(beforeRestart.promptText,/SYNTHETIC_RESTART_CONTEXT/);
   const exited=once(child,'exit');
   child.disconnect();
   await exited;
@@ -174,6 +192,18 @@ test('a restarted workspace holds uncertain retries and preserves safe attempts'
   await Promise.race([once(child.stdout,'data'),once(child,'exit').then(([code])=>{throw Error('Restart exited '+code);})]);
   const renewed=await post('/api/session',{key});
   const renewedCookie=renewed.headers.get('set-cookie').split(';')[0];
+  const restoredLibrary=await (await fetch(origin+storage,{headers:{Cookie:renewedCookie}})).json();
+  assert.equal(restoredLibrary.lifetime,'workspace');
+  assert.equal(restoredLibrary.entries[0].status,'approved');
+  assert.equal(Object.hasOwn(restoredLibrary.entries[0],'content'),false);
+  const refused=await post(contextTask+'/run',{...contextInput,contextBindingDigest:beforeRestart.bindingDigest},renewedCookie);
+  assert.equal(refused.status,409);
+  assert.match((await refused.json()).error,/Review the selected context again/);
+  const revisionPreview=await post(contextTask+'/context-preview',contextInput,renewedCookie);
+  assert.equal(revisionPreview.status,200);
+  const afterRestart=await revisionPreview.json();
+  assert.equal(afterRestart.promptSha256,beforeRestart.promptSha256);
+  assert.notEqual(afterRestart.bindingDigest,beforeRestart.bindingDigest);
   const restored=await (await fetch(origin+'/api/tasks/'+preflight.id,{headers:{Cookie:renewedCookie}})).json();
   assert.equal(restored.status,'review');
   assert.equal(restored.attempts.length,2);

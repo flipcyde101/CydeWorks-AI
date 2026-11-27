@@ -10,7 +10,7 @@ import {shortHash} from './core/format.js';
 import {progressAfterRead} from './vendor/harness-web/progress-ui.js';
 import {announce, revalidateDialogs, closeAllDialogs} from './ui/primitives.js';
 import {readSourceFile, rememberedTask, rememberTask} from './logic/parity.js';
-import {captureApproval, approvalProblems, submissionBody, terminalTargetHolds, evidenceProblem} from './logic/approval.js';
+import {captureApproval, approvalProblems, submissionBody, terminalTargetHolds, evidenceProblem, contextRouteEligible, contextPreviewBody, captureContextReview, matchesContextReview} from './logic/approval.js';
 import {renderSidebar, renderBanner, openDemoControls, renderUnlock} from './views/shell.js';
 import {renderWork} from './views/work.js';
 import {qualifiedProgress} from './views/qualified.js';
@@ -38,6 +38,7 @@ const state = {
   path: [], tasks: [], task: null, routes: null, routeKey: null, taskAdvice: null, subscriptionQuota: null,
   // approve mirrors the checkbox. approval is the captured binding; both are cleared together.
   approve: false, approval: null, approvalNotice: null, announcedNotice: null,
+  projectContext: null, contextRevision: 0,
   pendingRun: null, anotherAttempt: null,
   connection: 'connected', failures: 0, retryAt: 0, needsReconcile: false,
   taskReadError: null, pendingNavigation: false, sourceRead: null, pendingDraft: mode.synthetic ? null : readPendingDraft(),
@@ -55,6 +56,16 @@ const selectedRoute = () => state.routes?.routes.find(route => route.key === sta
 const navigate = hash => { if (location.hash !== hash) location.hash = hash; else onRoute(); };
 function setNotice(tone, text) { state.notice = text ? {tone, text} : null; if (text) announce(text, tone === 'danger'); }
 function clearApproval(message = null) { state.approve = false; state.approval = null; state.approvalNotice = message; }
+function updateProjectContext(value) {state.projectContext=value;state.contextRevision++;}
+const inTaskView=id=>state.path[0]==='task'&&state.path[1]===id&&state.task?.id===id;
+function clearContextReview() {
+  if(state.projectContext?.review)updateProjectContext({...state.projectContext,review:null});
+}
+function currentContextReview() {
+  const context=state.projectContext;
+  return matchesContextReview(context?.review,state.task,selectedRoute(),context?.entryIds)
+    ?context.review:null;
+}
 
 // ---- Reading --------------------------------------------------------------------------------
 
@@ -70,6 +81,7 @@ function applyRoutes(inventory, {initial = false} = {}) {
     return;
   }
   const after = selectedRoute();
+  if(state.projectContext?.review&&!currentContextReview())clearContextReview();
   const material = route => route ? stableKey({...route, observedAt: null, revision: null}) : null;
   const problems = state.approval ? approvalProblems(state.approval, state.task, after) : [];
   const changed = state.approval ? problems.length > 0 : material(before) !== material(after);
@@ -94,6 +106,7 @@ async function openTask(id, current) {
   const inventory = task.qualified ? null : await ctx.adapter.listRoutes(id);
   if (!current()) return;
   state.task = task; state.lease = null; state.detached = false; state.needsReconcile = false; state.anotherAttempt = null;
+  updateProjectContext(null);
   rememberTask(storage, id);
   // Session storage first; if it is unavailable, keep the in-memory identity for this task.
   state.pendingRun = restorePendingRun(id) ?? (state.pendingRun?.taskId === id ? {...state.pendingRun, uncertain: true} : null);
@@ -149,6 +162,7 @@ function concealSession({explicit}) {
   state.lease = null; state.approve = false; state.approval = null; state.approvalNotice = null;
   state.task = null; state.tasks = []; state.routes = null; state.routeKey = null; state.cache = {};
   state.taskAdvice = null; state.subscriptionQuota = null;
+  updateProjectContext(null);
   state.notice = null; state.anotherAttempt = null; state.detached = false; state.needsReconcile = false;
   state.sourceRead = null; state.taskReadError = null; state.pendingNavigation = false;
   state.compose = {kind: state.compose?.kind ?? 'brief', title: '', request: '', source: '', filename: '', expected: '', editing: null, error: null, rev: (state.compose?.rev ?? 0) + 1};
@@ -206,6 +220,7 @@ async function loop() {
         const previous = state.task;
         if (stillViewing() && latest.id === previous?.id && latest.version >= previous.version) {
           state.task = latest;
+          if(latest.version!==previous.version)clearContextReview();
           // An approval belongs to one task version. Any newer version, from this view or another,
           // clears it. The newer values are never carried into the old approval.
           if (latest.version !== previous.version && (state.approve || state.approval)) {
@@ -542,7 +557,73 @@ const actions = {
     const page=fresh(epoch,await adapter.archiveList(previous));
     state.cache.data={...data,archive:{tasks:[...previous.tasks,...page.tasks],nextCursor:page.nextCursor}};
   }),
-  selectRoute(key) { state.routeKey = key; clearApproval(); render(); },
+  selectRoute(key) { state.routeKey = key; clearContextReview(); clearApproval(); render(); },
+  loadProjectContext: () => act(async epoch => {
+    const id=state.task?.id;
+    if(!id||!inTaskView(id))return;
+    const {entries}=fresh(epoch,await adapter.listProjectContext());
+    if(!inTaskView(id))return;
+    clearApproval();
+    updateProjectContext({entries,entryIds:state.projectContext?.entryIds??[],review:null,detail:null});
+  }),
+  toggleProjectContext(entryId,selected) {
+    const context=state.projectContext;
+    if(!context||state.busy||!state.session.unlocked)return;
+    if(selected&&!context.entries.some(entry=>entry.entryId===entryId&&entry.status==='approved'))return;
+    const entryIds=selected?[...new Set([...context.entryIds,entryId])]:context.entryIds.filter(id=>id!==entryId);
+    if(entryIds.length>64) {setNotice('warn','Choose at most 64 context entries.');render();return;}
+    updateProjectContext({...context,entryIds,review:null});
+    clearApproval();render();
+  },
+  clearProjectContextSelection() {
+    if(!state.projectContext||state.busy||!state.session.unlocked)return;
+    updateProjectContext({...state.projectContext,entryIds:[],review:null});
+    clearApproval();render();
+  },
+  inspectProjectContext: entryId => act(async epoch => {
+    const id=state.task?.id;
+    if(!id||!inTaskView(id)||!state.projectContext)return;
+    const detail=fresh(epoch,await adapter.inspectProjectContext(entryId));
+    if(!inTaskView(id)||!state.projectContext)return;
+    const reviewed=state.projectContext.review?.entryProof.find(entry=>entry.entryId===entryId);
+    if(reviewed&&(detail.status!=='approved'||detail.revisionId!==reviewed.revisionId||detail.approval?.approvalId!==reviewed.approvalId)){
+      clearContextReview();
+      clearApproval('A selected context entry changed. Review it before approving this attempt.');
+    }
+    updateProjectContext({...state.projectContext,detail});
+    state.pendingFocus='#context-entry-heading';
+  }),
+  closeProjectContextEntry() {
+    if(!state.projectContext||state.busy)return;
+    const entryId=state.projectContext.detail?.entryId;
+    updateProjectContext({...state.projectContext,detail:null});
+    if(entryId)state.pendingFocus='[data-fid="context-entry-'+entryId+'"]';
+    render();
+  },
+  saveProjectContext: (action,body,onSaved) => act(async epoch => {
+    const id=state.task?.id;
+    if(!id||!inTaskView(id)||!state.projectContext)return;
+    updateProjectContext({...state.projectContext,review:null,detail:null});
+    clearApproval();
+    fresh(epoch,await adapter.saveProjectContext(action,body));
+    const {entries}=fresh(epoch,await adapter.listProjectContext());
+    if(!inTaskView(id)||!state.projectContext)return;
+    updateProjectContext({...state.projectContext,entries,detail:null});
+    onSaved?.();
+    setNotice('info','Project context updated.');
+  }),
+  previewProjectContext: () => act(async epoch => {
+    const task=state.task,route=selectedRoute(),entryIds=state.projectContext?.entryIds??[];
+    if(!task||!inTaskView(task.id)||!entryIds.length||!contextRouteEligible(route))return;
+    clearContextReview();clearApproval();
+    const preview=fresh(epoch,await adapter.previewProjectContext(task.id,contextPreviewBody(task,route,entryIds)));
+    if(!inTaskView(task.id))return;
+    const review=captureContextReview(task,route,entryIds,preview);
+    if(!matchesContextReview(review,state.task,selectedRoute(),state.projectContext?.entryIds))return;
+    updateProjectContext({...state.projectContext,review});
+    state.pendingFocus='#project-context-preview';
+    announce('Project context preview ready.');
+  }),
   checkAutoRoute: (taskId) => act(async epoch => {
     if (!adapter.autoRoute) return;
     const version = taskId ? state.task?.version : null;
@@ -575,7 +656,9 @@ const actions = {
     if (!state.task || !route?.readiness.eligible || state.pendingRun?.uncertain) { clearApproval(); render(); return; }
     const stale = evidenceProblem(state.routes, Date.now());
     if (stale) { clearApproval('Approval is unavailable because ' + stale + '. Refresh routes first.'); render(); return; }
-    state.approval = captureApproval(state.task, route, {requestId: crypto.randomUUID()});
+    const context=currentContextReview();
+    if(state.projectContext?.entryIds.length&&!context) {clearApproval('Review the selected project context before approving.');render();return;}
+    state.approval = captureApproval(state.task, route, {requestId: crypto.randomUUID(),context});
     state.approve = true; state.approvalNotice = null;
     render();
   },
@@ -590,14 +673,19 @@ const actions = {
   // Submits the captured approval, never current values. A diverged approval is cleared, not sent.
   run: () => act(async epoch => {
     const binding = state.approval;
-    const problems = approvalProblems(binding, state.task, selectedRoute(), {inventory: state.routes, now: Date.now()});
+    const problems = approvalProblems(binding, state.task, selectedRoute(), {inventory: state.routes, now: Date.now(),context:currentContextReview()});
     if (problems.length) {
       clearApproval('Nothing was sent. Your approval no longer matches what is on screen: ' + problems.join('; ') + '. Review and approve again.');
       return;
     }
     const pending = {taskId: binding.taskId, requestId: binding.requestId, attemptNumber: binding.attemptNumber, body: submissionBody(binding)};
     clearApproval();
-    fresh(epoch, await sendRun(pending));
+    try {fresh(epoch, await sendRun(pending));}
+    catch(error) {
+      if(error.status===409&&epoch===state.sessionEpoch)clearContextReview();
+      throw error;
+    }
+    updateProjectContext(null);
     state.detached = false; state.anotherAttempt = null; state.pendingFocus = '#main h1';
     announce('Attempt started. You are observing read-only.');
     await refreshList();
@@ -750,6 +838,10 @@ function onRoute() {
   state.sourceRead = null;
   state.path = path;
   const [page, id] = path;
+  if(page!=='task'||id!==state.task?.id) {
+    if(state.approval?.context)clearApproval();
+    if(state.projectContext)updateProjectContext(null);
+  }
   if (!state.session.unlocked) { render(); return; }
   if (state.busy) {
     state.pendingNavigation = true;
@@ -797,7 +889,7 @@ function render() {
   revalidateDialogs();
   // Old route evidence must not keep an approval alive, including while the workspace is unreachable.
   const stale = state.approval ? evidenceProblem(state.routes, Date.now()) : null;
-  if (stale) clearApproval('Your approval was cleared because ' + stale + '. Refresh routes and approve again.');
+  if (stale) {clearContextReview();clearApproval('Your approval was cleared because ' + stale + '. Refresh routes and approve again.');}
   if (state.approvalNotice && state.approvalNotice !== state.announcedNotice) { state.announcedNotice = state.approvalNotice; announce(state.approvalNotice); }
   if (!state.session.unlocked) {
     sidebar.hidden = true;
