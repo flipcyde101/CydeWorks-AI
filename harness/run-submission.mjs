@@ -1,8 +1,10 @@
 import {createHash} from 'node:crypto';
+import {PROJECT_CONTEXT_LIMITS} from './project-context.mjs';
 
 const uuid=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const digest=/^[a-f0-9]{64}$/;
-const fields=new Set(['requestId','version','sourceHash','approve','model','engine','backend','modelDigest','modelFingerprint','routeRevision']);
+const fields=new Set(['requestId','version','sourceHash','approve','model','engine','backend','modelDigest','modelFingerprint',
+  'routeRevision','contextEntryIds','contextBindingDigest']);
 const invalid=()=>{throw Object.assign(Error('Use a valid, scope-bound run submission.'),{status:400});};
 export const validSubmissionId=value=>typeof value==='string'&&uuid.test(value);
 
@@ -10,6 +12,17 @@ export function approvedRouteRevision(data) {
   if(!Object.hasOwn(data,'routeRevision'))return undefined;
   if(typeof data.routeRevision!=='string'||!digest.test(data.routeRevision))invalid();
   return data.routeRevision;
+}
+
+export function readRunContextSelection(data,{preview=false}={}) {
+  const {contextEntryIds:entryIds,contextBindingDigest:bindingDigest}=data;
+  if(!preview&&!Object.hasOwn(data,'contextEntryIds')&&!Object.hasOwn(data,'contextBindingDigest'))return null;
+  if(Object.keys(data).some(key=>!fields.has(key))||!Array.isArray(entryIds)||entryIds.length===0||
+      entryIds.length>PROJECT_CONTEXT_LIMITS.maxSelectedEntries||
+      entryIds.some(id=>typeof id!=='string'||!/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(id))||
+      new Set(entryIds).size!==entryIds.length||
+      (preview?Object.hasOwn(data,'contextBindingDigest'):typeof bindingDigest!=='string'||!digest.test(bindingDigest)))invalid();
+  return {entryIds,bindingDigest};
 }
 
 export function publicAttempts(attempts) {
@@ -23,7 +36,7 @@ export function publicAttempts(attempts) {
 
 // Boundary: parsed JSON from the authenticated API. The fingerprint records
 // submission identity only. It is not permission or a model execution receipt.
-export function prepareRunSubmission(taskId,data) {
+export function prepareRunSubmission(taskId,data,context=readRunContextSelection(data)) {
   const revision=approvedRouteRevision(data);
   if(!Object.hasOwn(data,'requestId'))return null; // Legacy clients retain existing version checks.
   if(!validSubmissionId(data.requestId)||!validSubmissionId(taskId)||
@@ -45,6 +58,7 @@ export function prepareRunSubmission(taskId,data) {
     data.model,engine,backend,data.modelDigest??null,data.modelFingerprint??null];
   // Keep persisted legacy fingerprints unchanged when the optional field is absent.
   if(revision!==undefined)binding.push(['routeRevision',revision]);
+  if(context)binding.push(['projectContext',context.entryIds,context.bindingDigest]);
   const fingerprint=createHash('sha256').update(JSON.stringify(binding)).digest('hex');
   return {requestId:data.requestId,fingerprint};
 }

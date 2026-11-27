@@ -24,12 +24,15 @@ import {appendTerminalLine,createTerminalControl,terminalReplay} from './termina
 import {draftCopyHold,copiedDraftScope} from './draft-copy.mjs';
 import {inspectTaskConnections} from './connection-host.mjs';
 import {evaluateSubmittedBatch} from './router-evaluation-api.mjs';
-import {prepareRunSubmission,findRunSubmission,replayRunSubmission,submissionResult,publicAttempts,approvedRouteRevision} from './run-submission.mjs';
+import {prepareRunSubmission,findRunSubmission,replayRunSubmission,submissionResult,publicAttempts,approvedRouteRevision,
+  readRunContextSelection} from './run-submission.mjs';
 import {buildRouteInventory,routeRevision} from './route-inventory.mjs';
 import {artifactDownloadRequest,acceptedArtifactDownload} from './artifact-download.mjs';
 import {presentSubmittedCost,reviewSubmittedHandoff} from './contributor-api.mjs';
 import {loadBrowserAssets} from './browser-assets.mjs';
 import {summarizeReceiptExports} from './receipt-analytics.mjs';
+import {createProjectContextLibrary} from './project-context.mjs';
+import {DEFAULT_PROJECT_ID} from './workspace-projects.mjs';
 
 const root = dirname(fileURLToPath(import.meta.url));
 const serverRevision=createHash('sha256').update(await readFile(fileURLToPath(import.meta.url))).digest('hex');
@@ -131,6 +134,7 @@ const all = () => list.all().map(row => JSON.parse(row.data));
 const now = () => new Date().toISOString();
 const hash = value => createHash('sha256').update(value).digest('hex');
 const providers = {fixture, ollama, opencode};
+const projectContext=createProjectContextLibrary();
 let active;
 
 function save(task, event) {
@@ -141,6 +145,48 @@ function save(task, event) {
 }
 function fail(status, message) {
   throw Object.assign(Error(message), {status});
+}
+function contextEntry(action,data) {
+  if(['projectId','approvedBy','revokedBy'].some(key=>Object.hasOwn(data,key)))
+    fail(400,'Context entries use the current workspace and authenticated owner.');
+  const input={...data,projectId:DEFAULT_PROJECT_ID};
+  try {
+    if(action==='register')return projectContext.registerEntry(input);
+    if(action==='revise')return projectContext.proposeEntryVersion(input);
+    if(action==='approve')return projectContext.approveEntry({...input,approvedBy:'owner-local'});
+    return projectContext.revokeEntry({...input,revokedBy:'owner-local'});
+  } catch {
+    fail(400,'The context entry request is invalid. Review its current version and digest.');
+  }
+}
+function runRoute(task,data) {
+  const model=need(data.model,100,'model');
+  const provider=data.engine??(model==='fixture'?'fixture':'ollama');
+  if(scopedTerminal&&provider!=='fixture')fail(409,'This disposable preview uses the scoped fixture.');
+  if(!Object.hasOwn(providers,provider)||(provider==='fixture')!==(model==='fixture'))fail(400,'Choose a supported route.');
+  const backend=provider==='fixture'?'fixture':data.backend??'ollama';
+  if(!['fixture','ollama','llamacpp'].includes(backend)||(backend==='llamacpp'&&provider!=='opencode')||
+      (backend==='fixture'&&provider!=='fixture'))fail(400,'Choose a supported local model route.');
+  const approvedModelDigest=provider==='fixture'||backend==='llamacpp'?null:data.modelDigest;
+  const approvedModelFingerprint=backend==='llamacpp'?data.modelFingerprint:null;
+  const approvedIdentity=backend==='llamacpp'?approvedModelFingerprint:approvedModelDigest;
+  if(provider!=='fixture'&&!matchesModelIdentity(approvedIdentity,approvedIdentity))
+    fail(400,'Refresh routes and select a model with available identity information.');
+  const revision=approvedRouteRevision(data);
+  const scopeBinding=[task.sourceHash,task.request,task.expected,task.kind,model,provider,backend,approvedIdentity];
+  if(revision!==undefined)scopeBinding.push(['routeRevision',revision]);
+  return {scopeBinding,attempt:{model,provider,backend,approvedModelDigest,approvedModelFingerprint,
+    ...(revision!==undefined?{approvedRouteRevision:revision}:{})}};
+}
+function runContextInputs(task,route,selection) {
+  if(route.attempt.provider==='fixture'||(task.projectId??DEFAULT_PROJECT_ID)!==DEFAULT_PROJECT_ID)
+    fail(409,'Project context is available for the current workspace’s local model routes.');
+  return {projectId:DEFAULT_PROJECT_ID,taskId:task.id,entryIds:selection.entryIds,
+    scopeHash:hash(JSON.stringify([task.version,route.scopeBinding]))};
+}
+function reviewedContext(inputs) {
+  try {return projectContext.resolveRunContext(inputs);}
+  catch {fail(409,'Review the selected context again. Its approval or task scope changed.');}
 }
 function need(value, max, label, allowEmpty = false) {
   if (typeof value !== 'string' || value.length > max || (!allowEmpty && !value.trim())) fail(400,'Invalid ' + label + '.');
@@ -310,11 +356,13 @@ async function execute(task, run) {
     } else attempt.modelDigest=selected.digest;
     attempt.quantization = selected.quantization ?? null;
     run.controller.signal.throwIfAborted();
-    attempt.execution.phase='dispatching';
-    attempt.execution.dispatchedAt=now();
-    // Persist before crossing the provider boundary. A crash after this point
-    // is conservatively treated as an unknown outcome.
-    save(task,'attempt.dispatching');
+    function recordDispatch() {
+      attempt.execution.phase='dispatching';
+      attempt.execution.dispatchedAt=now();
+      // A crash beyond this point is conservatively treated as unknown.
+      save(task,'attempt.dispatching');
+    }
+    if(!run.context)recordDispatch();
     const signal=AbortSignal.any([run.controller.signal, AbortSignal.timeout(120000)]);
     if(run.relay) {
       await run.relay.run({signal,terminal:message=>addTerminal(run,message),recordProgress(completed,total){
@@ -331,6 +379,12 @@ async function execute(task, run) {
     const result = await adapter.run({...task,backend}, {
       attemptId:attempt.id,
       signal,
+      ...(run.context?{beforeContextDispatch(){
+        signal.throwIfAborted();
+        const context=reviewedContext(run.context);
+        recordDispatch();
+        return context.promptText;
+      }}:{}),
       progress(chars) { if (chars !== run.chars) { run.chars=chars; run.lastActivity=now(); } },
       terminal(message) { addTerminal(run,message); },
     });
@@ -455,6 +509,13 @@ const server=http.createServer(async (req,res) => {
       requireSession();
       return data;
     };
+    if(path==='/api/project-context'&&req.method==='GET') {
+      const entries=projectContext.listEntries({projectId:DEFAULT_PROJECT_ID}).map(({content,...entry})=>entry);
+      return send(200,{entries,lifetime:'service-session'});
+    }
+    const contextAction=/^\/api\/project-context\/(register|revise|approve|revoke)$/.exec(path)?.[1];
+    if(contextAction&&req.method==='POST')
+      return send(contextAction==='register'?201:200,contextEntry(contextAction,await authenticatedBody()));
     if(path==='/api/staging/two-file' || path.startsWith('/api/staging/two-file/')) {
       if(!twoFile) fail(404,'This workspace has no staged coding task.');
       if(path==='/api/staging/two-file' && req.method==='GET') return send(200,twoFile.status());
@@ -623,7 +684,7 @@ const server=http.createServer(async (req,res) => {
       const created=createDraft(await authenticatedBody());
       return send(created.status,view(created.task));
     }
-    const match=/^\/api\/tasks\/([a-f0-9-]{36})(?:\/(scope|run|cancel|review|revise|export|receipt|artifact|terminal|removal-preview|remove|copy-draft|archive|restore|apply))?$/.exec(path);
+    const match=/^\/api\/tasks\/([a-f0-9-]{36})(?:\/(scope|context-preview|run|cancel|review|revise|export|receipt|artifact|terminal|removal-preview|remove|copy-draft|archive|restore|apply))?$/.exec(path);
     if (!match) fail(404,'Route not found.');
     const [,id,action]=match;
     if(action==='apply') {
@@ -675,7 +736,8 @@ const server=http.createServer(async (req,res) => {
     const row=find.get(id);
     if (!row) fail(404,'Task not found.');
     const task=JSON.parse(row.data);
-    const submission=action==='run'?prepareRunSubmission(id,data):null;
+    const selection=action==='run'?readRunContextSelection(data):null;
+    const submission=action==='run'?prepareRunSubmission(id,data,selection):null;
     const recordedAttempt=action==='run'?replayRunSubmission(task,submission):null;
     if(recordedAttempt)return send(200,{...view(task),runSubmission:submissionResult(task,recordedAttempt,true)});
     if(action==='copy-draft') {
@@ -736,6 +798,14 @@ const server=http.createServer(async (req,res) => {
       Object.assign(task,scope(data));
       save(task,'scope.updated');
       return send(200,view(task));
+    } else if(action==='context-preview') {
+      if(data.sourceHash!==task.sourceHash)fail(409,'Review the current task snapshot.');
+      const route=runRoute(task,data);
+      const inputs=runContextInputs(task,route,readRunContextSelection(data,{preview:true}));
+      let preview;
+      try {preview=projectContext.previewRunContext(inputs);}
+      catch {fail(409,'Only current approved context can be reviewed for this task.');}
+      return send(200,preview);
     } else if (action==='run') {
       if (active || twoFile?.isActive?.()) fail(409,'Another attempt is still active.');
       if (['running','cancelling','review'].includes(task.status)) fail(409,'Resolve the current attempt before starting another.');
@@ -743,24 +813,19 @@ const server=http.createServer(async (req,res) => {
       if (hold) fail(409,hold);
       if (task.attempts.length>=20) fail(409,'This task has reached its 20-attempt capacity.');
       if (data.approve!==true || data.sourceHash!==task.sourceHash) fail(409,'Confirm the current source snapshot.');
-      task.model=need(data.model,100,'model');
-      const provider=data.engine ?? (task.model==='fixture'?'fixture':'ollama');
-      if(scopedTerminal&&provider!=='fixture')fail(409,'This disposable preview uses the scoped fixture.');
-      if (!Object.hasOwn(providers,provider) || (provider==='fixture')!==(task.model==='fixture')) fail(400,'Choose a supported route.');
-      const backend=provider==='fixture'?'fixture':data.backend??'ollama';
-      if(!['fixture','ollama','llamacpp'].includes(backend)||(backend==='llamacpp'&&provider!=='opencode')||
-          (backend==='fixture'&&provider!=='fixture'))fail(400,'Choose a supported local model route.');
-      const approvedModelDigest=provider==='fixture'||backend==='llamacpp'?null:data.modelDigest;
-      const approvedModelFingerprint=backend==='llamacpp'?data.modelFingerprint:null;
-      const approvedIdentity=backend==='llamacpp'?approvedModelFingerprint:approvedModelDigest;
-      if(provider!=='fixture'&&!matchesModelIdentity(approvedIdentity,approvedIdentity))
-        fail(400,'Refresh routes and select a model with available identity information.');
-      const revision=approvedRouteRevision(data);
-      const scopeBinding=[task.sourceHash,task.request,task.expected,task.kind,task.model,provider,backend,approvedIdentity];
-      if(revision!==undefined)scopeBinding.push(['routeRevision',revision]);
-      const attempt={id:randomUUID(), model:task.model,provider,started:now(),status:'running', usage:null,
-        backend,approvedModelDigest,approvedModelFingerprint,
-        ...(revision!==undefined?{approvedRouteRevision:revision}:{}),scopeHash:hash(JSON.stringify(scopeBinding))};
+      const route=runRoute(task,data);
+      const attempt={...route.attempt,id:randomUUID(),started:now(),status:'running',usage:null};
+      const scopeBinding=[...route.scopeBinding];
+      let context;
+      if(selection) {
+        context={...runContextInputs(task,route,selection),expectedBindingDigest:selection.bindingDigest};
+        const {bindingDigest,promptSha256}=reviewedContext(context);
+        attempt.contextBindingDigest=bindingDigest;
+        attempt.contextPromptSha256=promptSha256;
+        scopeBinding.push(['projectContext',bindingDigest,promptSha256]);
+      }
+      attempt.scopeHash=hash(JSON.stringify(scopeBinding));
+      task.model=attempt.model;
       attempt.execution={phase:'claimed',claimId:attempt.id,claimedAt:now()};
       const relay=scopedTerminal?.create();
       if(relay)attempt.terminalMode='scoped';
@@ -770,7 +835,7 @@ const server=http.createServer(async (req,res) => {
       save(task,'attempt.approved_and_started');
       attempt.terminal=[];
       const run={taskId:id,attemptId:attempt.id,get version(){return task.version;},
-        controller:new AbortController(),chars:0,lastActivity:now(),terminal:attempt.terminal,relay,
+        controller:new AbortController(),chars:0,lastActivity:now(),terminal:attempt.terminal,relay,context,
         persistTerminal:at=>saveRow.run(id,at,JSON.stringify(task)),
         control:createTerminalControl(attempt.id,{relay})};
       addTerminal(run,'Scope approved. Checking the selected route.');

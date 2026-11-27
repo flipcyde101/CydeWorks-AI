@@ -7,8 +7,8 @@
 // Every public method copies caller input into inert library-owned data before
 // reading the clock or state, and runs under a non-reentrant lock, so caller
 // code (Proxy traps or the clock) cannot interleave with state checks and
-// transitions. This library remains disconnected from live callers: a future
-// adapter must authenticate the owner and derive projectId from trusted state.
+// transitions. The HTTP adapter authenticates the owner and derives projectId
+// from trusted workspace state.
 //
 // No filesystem, network, process, environment, credential, UI, or runtime
 // execution dependencies.

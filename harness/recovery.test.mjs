@@ -74,6 +74,8 @@ test('a restarted workspace holds uncertain retries and preserves safe attempts'
   await mkdir(join(scratch,'.state'));
   await mkdir(join(scratch,'desktop'));
   await copyFile(join(workspace,'brief-prompt.mjs'),join(scratch,'brief-prompt.mjs'));
+  await copyFile(join(workspace,'project-context.mjs'),join(scratch,'project-context.mjs'));
+  await copyFile(join(workspace,'workspace-projects.mjs'),join(scratch,'workspace-projects.mjs'));
   await copyFile(join(workspace,'desktop','utility-test-child.cjs'),join(scratch,'desktop','utility-test-child.cjs'));
   for (const file of ['browser-assets.mjs','receipt-analytics.mjs','receipt-analytics-contract.mjs','contributor-api.mjs','cost-presentation.mjs','portable-import-review-planner.mjs','portable-handoff-validator.mjs','portable-manifest-contract.mjs','portable-sha256.mjs','artifact-download.mjs','route-inventory.mjs','run-submission.mjs','router-evaluation-api.mjs','router-evaluator.mjs','router-evaluation-contract.mjs','connection-host.mjs','connection-readiness.mjs','connection-contract.mjs','receipt-export.mjs','receipt-adapter.mjs','receipt-contract.mjs','server.mjs','opencode.mjs','opencode-usage.mjs','providers.mjs','llamacpp.mjs','inference-broker.mjs','direct-local-fetch.mjs','readiness.mjs','patch.mjs','recovery.mjs','workspace-lock.mjs','export.mjs','attention.mjs','route.mjs','owner-lease.mjs','removal.mjs','terminal-control.mjs','draft-copy.mjs']) {
     await copyFile(join(workspace,file),join(scratch,file));
