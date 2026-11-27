@@ -837,6 +837,27 @@ class OpenCodeStopGuestUnitTests(unittest.TestCase):
         self.assertEqual(argv[argv.index("--") + 1:],
                          [sandbox.PYTHON, "-I", "-B", "/stop-guest.py", "bootstrap-opencode"])
 
+    def test_read_only_reviewer_remounts_the_work_tree_without_changing_builder(self):
+        class ReviewSandbox(CommandSandbox):
+            def command(self, mode, source=None):
+                self.assert_mode = mode
+                self.assert_source = source
+                return [
+                    "/fake-bwrap", "--unshare-all", "--die-with-parent", "--tmpfs", "/work",
+                    "--", self.PYTHON, "-I", "-B", "/guest.py", mode,
+                ]
+        sandbox = ReviewSandbox()
+        reviewer = GUEST.build_command("opencode-qwen-review", sandbox, "/fake-bwrap", 6)
+        builder = GUEST.build_command("opencode-qwen-two-file", sandbox, "/fake-bwrap", 6)
+        self.assertEqual(sandbox.assert_mode, "generate")
+        self.assertEqual(sandbox.assert_source, ROOT / "fixture-repo")
+        prefix = reviewer[:reviewer.index("--")]
+        self.assertIn(["--remount-ro", "/work"], [prefix[i:i+2] for i in range(len(prefix)-1)])
+        self.assertIn(["--remount-ro", "/"], [prefix[i:i+2] for i in range(len(prefix)-1)])
+        self.assertNotIn("--remount-ro", builder)
+        self.assertEqual(reviewer[-1], "bootstrap-qwen-review")
+        self.assertEqual(builder[-1], "bootstrap-qwen")
+
     def test_lifecycle_probe_checks_fresh_fixture_heartbeat_and_live_member(self):
         proc = FakeProc()
         proc.add(420, "99002", "pid:[4026532500]", ppid=419, nspid=(420, 1))

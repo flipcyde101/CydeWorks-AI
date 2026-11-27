@@ -4,6 +4,7 @@ import {createInferenceBroker} from '../../harness/inference-broker.mjs';
 import {callBroker, validateProposal} from './pilot.mjs';
 import {isLauncherModelRoute} from './owned-model-connection.mjs';
 import {fixtureSourcePaths,validatePatchAllowlist} from './verified-patch.mjs';
+import {LOCAL_QWEN_REVIEW_PROFILE} from './opencode-stop-wsl.mjs';
 
 export const modelName = 'qwen3-4b-local';
 export const fileNames = Object.freeze(['limits.py', 'measurement.py']);
@@ -117,7 +118,9 @@ async function requestOwnedAnswer({host, identity, route, scope, signal, claim, 
     if (value?.type !== type) throw Error('Unexpected message from the owned worker, expected ' + type + '.');
     return value;
   };
-  await expect('ready');
+  const ready=await expect('ready');
+  if(review&&(ready.profile!==LOCAL_QWEN_REVIEW_PROFILE||ready.workReadOnly!==true))
+    throw Error('The read-only reviewer profile is unavailable.');
   host.sendModelMessage(identity, {type:'scope', request:scope.request, fileDigests:scope.fileDigests,
     ...(review?{mode:'review'}:{})});
   const request = await expect('model-request');

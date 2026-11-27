@@ -14,6 +14,7 @@ const fixturePatch = (prefix='') => ['limits.py','measurement.py'].map(file=>[
 ].join('\n')).join('');
 const patch=fixturePatch();
 const artifactHash=digest(patch);
+const reviewReady={type:'ready',profile:'opencode-qwen-review',workReadOnly:true};
 const model=port=>ownedModelRoute({pid:11,port,birthTicks:'638000000000000000',
   modelSha256:'a'.repeat(64),serverSha256:'b'.repeat(64),workerSha256:'c'.repeat(64)});
 
@@ -48,18 +49,26 @@ test('the reviewer response is a bounded opinion and cannot carry patch or accep
 test('the review relay refuses a changed prompt before model intent or completion',async()=>{
   const frames=[];
   let messages=0;
-  const host={readModelMessage:async()=>++messages===1?{type:'ready'}:{type:'model-request',promptDigest:'wrong'},
+  const host={readModelMessage:async()=>++messages===1?reviewReady:{type:'model-request',promptDigest:'wrong'},
     sendModelMessage:(_identity,message)=>frames.push(message)};
   await assert.rejects(worker.requestLocalReview({host,identity:{},route:model(45123),patch,artifactHash,
     signal:new AbortController().signal,authorize(){},claim:{beginModelIntent:()=>assert.fail('unexpected intent')}}),/different scope/);
   assert.deepEqual(frames.map(frame=>[frame.type,frame.mode]),[['scope','review']]);
 });
 
+test('review cannot send its patch to a worker without a verified read-only profile frame',async()=>{
+  for(const ready of [{type:'ready'}, {...reviewReady,workReadOnly:false}, {...reviewReady,profile:'opencode-qwen-two-file'}]){
+    const host={readModelMessage:async()=>ready,sendModelMessage:()=>assert.fail('review leaked to a writable work tree')};
+    await assert.rejects(worker.requestLocalReview({host,identity:{},route:model(45123),patch,artifactHash,
+      signal:new AbortController().signal,authorize(){},claim:{}}),/read-only/i);
+  }
+});
+
 test('review approval is rechecked at model intent after the worker requests the right prompt',async()=>{
   const frames=[];
   let reads=0,checks=0;
   const expected=worker.prepareTwoFileReviewScope({patch,artifactHash});
-  const host={readModelMessage:async()=>++reads===1?{type:'ready'}:{type:'model-request',promptDigest:expected.promptDigest},
+  const host={readModelMessage:async()=>++reads===1?reviewReady:{type:'model-request',promptDigest:expected.promptDigest},
     sendModelMessage:(_identity,message)=>frames.push(message)};
   await assert.rejects(worker.requestLocalReview({host,identity:{},route:model(45123),patch,artifactHash,
     signal:new AbortController().signal,authorize(){if(++checks===2)throw Error('Approval no longer current');},
@@ -71,7 +80,7 @@ test('review approval is rechecked at model intent after the worker requests the
 test('review rechecks the grant after the model-intent journal write',async()=>{
   let reads=0,recorded=false;
   const expected=worker.prepareTwoFileReviewScope({patch,artifactHash});
-  const host={readModelMessage:async()=>++reads===1?{type:'ready'}:{type:'model-request',promptDigest:expected.promptDigest},
+  const host={readModelMessage:async()=>++reads===1?reviewReady:{type:'model-request',promptDigest:expected.promptDigest},
     sendModelMessage(_identity,message){assert.equal(message.type,'scope');}};
   await assert.rejects(worker.requestLocalReview({host,identity:{},route:model(45123),patch,artifactHash,
     signal:new AbortController().signal,authorize(){if(recorded)throw Error('Grant expired while persisting');},

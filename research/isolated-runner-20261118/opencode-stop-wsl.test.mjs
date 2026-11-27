@@ -105,6 +105,40 @@ test('real OpenCode profile is disabled and tagged inert-fixture-only', async ()
   );
 });
 
+test('the reviewer launcher accepts only read-only model frames under its own profile',async()=>{
+  const profile='opencode-qwen-review';
+  const write=(child,frame)=>child.stdout.write(JSON.stringify(frame)+'\n');
+  const {spawnGuest,log}=createFakeSpawn({
+    onServeFrame(frame,child) {
+      if(frame.op==='start') {
+        assert.equal(frame.profile,profile);
+        const {digest,...identity}=makeIdentity(frame.nonce,{profile});
+        write(child,{event:'held',nonce:frame.nonce,identity,digest});
+      } else if(frame.op==='dispatch') {
+        write(child,{event:'dispatched',nonce:frame.nonce});
+        write(child,{event:'workload',data:'{"type":"ready","profile":"opencode-qwen-review","workReadOnly":true}\n'});
+      } else if(frame.op==='stop') {
+        child.stdout.end(JSON.stringify({event:'stopped',nonce:frame.nonce,cleanup:'verified',evidence:{}})+'\n');
+        queueMicrotask(()=>child.emit('close',0));
+      }
+    },
+    onOneshot(mode,_body,child){
+      child.stdout.end(JSON.stringify(mode==='stop'?{event:'stopped',cleanup:'verified',evidence:{}}:{event:'confirmed',absent:true})+'\n');
+      queueMicrotask(()=>child.emit('close',0));
+    },
+  });
+  const adapter=createOpenCodeStopWslAdapter({profile,spawnGuest});
+  const identity=await adapter.start({nonce:NONCE_1,record:()=>{}});
+  const ready=await adapter.readModelMessage(identity);
+  assert.deepEqual(ready,{type:'ready',profile,workReadOnly:true});
+  for(const message of [{type:'apply',files:{}},{type:'scope',request:'build'},{type:'scope',mode:'build'}])
+    assert.throws(()=>adapter.sendModelMessage(identity,message),/review|scope/i);
+  adapter.sendModelMessage(identity,{type:'scope',mode:'review',request:'review'});
+  adapter.sendModelMessage(identity,{type:'completion',text:'opinion'});
+  assert.deepEqual(log.serveFrames.filter(frame=>frame.op==='model-data').map(frame=>frame.message.type),['scope','completion']);
+  assert.equal((await adapter.stopAndVerify(identity)).cleanup,'verified');
+});
+
 test('the OpenCode lifecycle probe releases only after the matching identity is recorded', async () => {
   const profile = 'opencode-lifecycle-proof';
   let recorded;

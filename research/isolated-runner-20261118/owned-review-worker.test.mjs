@@ -17,9 +17,10 @@ async function setup(t,{cleanup='verified',review,authorize=()=>{}}={}) {
   const journalDirectory=mkdtempSync(join(tmpdir(),'owned-review-'));
   t.after(()=>rmSync(journalDirectory,{recursive:true,force:true}));
   const control=new AbortController(),calls=[];
-  const host={async start({nonce,record}){
+  const profile='opencode-qwen-review';
+  const host={profile,async start({nonce,record}){
     calls.push('start');
-    const identity={nonce,init:{pid:21,start:'400'},bootId:'fixture-boot'};
+    const identity={nonce,profile,init:{pid:21,start:'400'},bootId:'fixture-boot'};
     record(identity);
     calls.push('released');
     return identity;
@@ -65,6 +66,7 @@ test('a mismatched artifact or writer scope is rejected before the host reserves
   const {run,input,calls,journalDirectory}=await setup(t);
   await assert.rejects(run({artifact:{patch,artifactHash:'0'.repeat(64)}}),/review scope/i);
   await assert.rejects(run({job:{...input.job,writes:['limits.py']}}),/review scope/i);
+  await assert.rejects(run({host:{...input.host,profile:'opencode-qwen-two-file'}}),/review scope/i);
   assert.deepEqual(calls,[]);
   assert.deepEqual(readdirSync(journalDirectory),[]);
 });

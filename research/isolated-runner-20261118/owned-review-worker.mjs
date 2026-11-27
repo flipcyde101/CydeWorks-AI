@@ -3,7 +3,7 @@ import {isAbsolute,join} from 'node:path';
 import {claimRun} from './runner-lifecycle.mjs';
 import {modelName,prepareTwoFileReviewScope,requestLocalReview} from './owned-qwen.mjs';
 import {isLauncherModelRoute} from './owned-model-connection.mjs';
-import {digestIdentity} from './opencode-stop-wsl.mjs';
+import {digestIdentity,LOCAL_QWEN_REVIEW_PROFILE} from './opencode-stop-wsl.mjs';
 
 const sha256=value=>typeof value==='string'&&/^[a-f0-9]{64}$/.test(value);
 
@@ -15,6 +15,7 @@ export async function executeOwnedReviewer({job,artifact,host,route,journalDirec
      !sha256(job.scopeHash)||!Array.isArray(job.writes)||job.writes.length||
      job.route?.engine!=='opencode'||job.route.model!==modelName||typeof job.authorize!=='function'||
      !sha256(job.reviewedArtifactHash)||artifact?.artifactHash!==job.reviewedArtifactHash||
+     host?.profile!==LOCAL_QWEN_REVIEW_PROFILE||
      typeof journalDirectory!=='string'||!isAbsolute(journalDirectory)||!isLauncherModelRoute(route))
     throw Error('The owned review scope is invalid.');
   const {signal,authorize,requestId,scopeHash}=job;
@@ -23,7 +24,7 @@ export async function executeOwnedReviewer({job,artifact,host,route,journalDirec
   const {patch,artifactHash,layout}=artifact;
   const scope=prepareTwoFileReviewScope({patch,artifactHash,layout});
   const journal=claimRun(join(journalDirectory,requestId+'.review.jsonl'),{
-    requestId,scopeHash,artifactHash:scope.artifactHash,promptDigest:scope.promptDigest,model:modelName,
+    requestId,scopeHash,artifactHash:scope.artifactHash,promptDigest:scope.promptDigest,model:modelName,profile:LOCAL_QWEN_REVIEW_PROFILE,
     modelSha256:route.identity.modelSha256,workerSha256:route.identity.workerSha256,serverSha256:route.identity.serverSha256,
   });
   const nonce=randomUUID();
@@ -33,7 +34,8 @@ export async function executeOwnedReviewer({job,artifact,host,route,journalDirec
     try {
       journal.beginDispatch(nonce);
       const released=await host.start({nonce,signal,record:identity=>{
-        if(worker||identity?.nonce!==nonce)throw Error('The held worker identity changed.');
+        if(worker||identity?.nonce!==nonce||identity.profile!==LOCAL_QWEN_REVIEW_PROFILE)
+          throw Error('The held worker identity changed.');
         worker=structuredClone(identity);
         signal.throwIfAborted();
         authorize();

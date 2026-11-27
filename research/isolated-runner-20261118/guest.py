@@ -181,6 +181,7 @@ def opencode_configuration(port):
 
 
 OWNED_PROFILE = "opencode-qwen-two-file"
+OWNED_REVIEW_PROFILE = "opencode-qwen-review"
 
 
 class OwnedModelRelay(BaseHTTPRequestHandler):
@@ -215,7 +216,7 @@ class OwnedModelRelay(BaseHTTPRequestHandler):
                 raise ValueError("Engine disconnected")
             if sys.stdin.buffer in ready:
                 break
-            emit({"payload": OWNED_PROFILE, "modelRequest": True, "enginePid": engine.pid,
+            emit({"payload": self.server.profile, "modelRequest": True, "enginePid": engine.pid,
                   "observedAtNs": str(time.monotonic_ns())})
         else:
             raise TimeoutError("Owned model response deadline")
@@ -261,14 +262,23 @@ def finish_owned_model(mode, text):
     emit({"type": "written", "fileDigests": digests})
 
 
-def owned_generate():
+def verify_reviewer_mounts():
+    for path in ("/", "/work", *(INPUT_ROOT / name for name in FILES)):
+        if not os.statvfs(path).f_flag & os.ST_RDONLY:
+            raise RuntimeError("The reviewer requires read-only work and fixture mounts.")
+
+
+def owned_generate(mode="build"):
     limit(35, 4 * 1024 * 1024)
-    emit({"type": "ready"})
+    if mode == "review":
+        verify_reviewer_mounts()
+        emit({"type": "ready", "profile": OWNED_REVIEW_PROFILE, "workReadOnly": True})
+    else:
+        emit({"type": "ready"})
     scope = receive()
     if scope.get("type") != "scope" or not isinstance(scope.get("request"), str):
         raise ValueError("Expected model scope")
-    mode = scope.get("mode", "build")
-    if mode not in ("build", "review"):
+    if scope.get("mode", "build") != mode:
         raise ValueError("Unexpected scope mode")
     sources = {}
     for name in FILES:
@@ -279,12 +289,14 @@ def owned_generate():
     prompt = scope["request"] + "\n" + json.dumps(sources, separators=(",", ":"), ensure_ascii=False)
     with HTTPServer(("127.0.0.1", 0), OwnedModelRelay) as relay:
         relay.prompt = prompt
+        relay.profile = OWNED_REVIEW_PROFILE if mode == "review" else OWNED_PROFILE
         relay.completed = False
         relay.timeout = 25
         model, env = opencode_configuration(relay.server_port)
         with open("/tmp/opencode-output", "w+", encoding="utf-8") as events, subprocess.Popen(
                 ["/opencode", "run", "--pure", "--format", "json", "--model", model,
-                 "--title", "CydeWorks two-file change"], env=env, stdin=subprocess.PIPE,
+                 "--title", "CydeWorks two-file review" if mode == "review" else "CydeWorks two-file change"],
+                env=env, stdin=subprocess.PIPE,
                 stdout=events, stderr=subprocess.DEVNULL) as engine:
             relay.engine = engine
             try:
@@ -513,6 +525,8 @@ if __name__ == "__main__":
         generate()
     elif action == OWNED_PROFILE:
         owned_generate()
+    elif action == OWNED_REVIEW_PROFILE:
+        owned_generate("review")
     elif action == "opencode-lifecycle-proof":
         lifecycle_probe()
     elif action == "check-limits":

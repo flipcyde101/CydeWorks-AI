@@ -76,13 +76,16 @@ WORKLOAD_DRAIN_BATCH = 8
 WORKLOAD_DRAIN_SECONDS = 0.05
 LIFECYCLE_PROBE_PROFILE = "opencode-lifecycle-proof"
 LOCAL_QWEN_PROFILE = "opencode-qwen-two-file"
-PROFILES = ("inert-fixture", "actual-opencode", LIFECYCLE_PROBE_PROFILE, LOCAL_QWEN_PROFILE)
+LOCAL_QWEN_REVIEW_PROFILE = "opencode-qwen-review"
+MODEL_PROFILES = (LOCAL_QWEN_PROFILE, LOCAL_QWEN_REVIEW_PROFILE)
+PROBE_PROFILES = (LIFECYCLE_PROBE_PROFILE, *MODEL_PROFILES)
+PROFILES = ("inert-fixture", "actual-opencode", *PROBE_PROFILES)
 # Real OpenCode dispatch stays disabled until the Stop and verifier gates pass
 # independent review. Changing this constant is out of scope for this change.
 ACTUAL_OPENCODE_DISPATCH_ENABLED = False
 HOLD_SECONDS = 10.0
 LIFETIME_SECONDS = {"inert-fixture": 30.0, "actual-opencode": 110.0, LIFECYCLE_PROBE_PROFILE: 40.0}
-LIFETIME_SECONDS[LOCAL_QWEN_PROFILE] = 180.0
+LIFETIME_SECONDS.update(dict.fromkeys(MODEL_PROFILES, 180.0))
 PROBE_HEARTBEAT_NS = 800_000_000
 EXIT_WAIT_SECONDS = 3.0
 SETTLE_SECONDS = 2.0
@@ -457,24 +460,26 @@ def build_command(profile, sandbox, bwrap, info_fd, payload=None, guest=None):
             if not ACTUAL_OPENCODE_DISPATCH_ENABLED:
                 raise RuntimeError("BLOCKED: actual OpenCode dispatch disabled pending qualification")
             args = sandbox.command("generate", ROOT / "fixture-repo")
-        elif profile in ("inert-fixture", LIFECYCLE_PROBE_PROFILE, LOCAL_QWEN_PROFILE):
-            is_opencode_probe = profile != "inert-fixture"
-            args = (sandbox.command("generate", ROOT / "fixture-repo") if profile == LOCAL_QWEN_PROFILE
-                    else sandbox.command(LIFECYCLE_PROBE_PROFILE if is_opencode_probe else "linger"))
+        elif profile in ("inert-fixture", *PROBE_PROFILES):
+            args = (sandbox.command("generate", ROOT / "fixture-repo") if profile in MODEL_PROFILES
+                    else sandbox.command(LIFECYCLE_PROBE_PROFILE if profile == LIFECYCLE_PROBE_PROFILE else "linger"))
             split = args.index("--")
             guest_path = Path(guest or ROOT / "opencode-stop-guest.py")
             if not guest_path.is_file() or guest_path.is_symlink():
                 raise RuntimeError("BLOCKED: trusted bootstrap unavailable")
             mounts = ["--ro-bind", str(guest_path), BOOTSTRAP_GUEST]
-            if not is_opencode_probe:
+            if profile == "inert-fixture":
                 payload_path = Path(payload or ROOT / PAYLOAD)
                 if not payload_path.is_file() or payload_path.is_symlink():
                     raise RuntimeError("BLOCKED: inert payload unavailable")
                 mounts += ["--ro-bind", str(payload_path), BOOTSTRAP_PAYLOAD]
+            if profile == LOCAL_QWEN_REVIEW_PROFILE:
+                mounts += ["--remount-ro", "/work", "--remount-ro", "/"]
             args = args[:split] + [
                 *mounts, "--", sandbox.PYTHON, "-I", "-B", BOOTSTRAP_GUEST,
+                "bootstrap-qwen-review" if profile == LOCAL_QWEN_REVIEW_PROFILE else
                 "bootstrap-qwen" if profile == LOCAL_QWEN_PROFILE else
-                "bootstrap-opencode" if is_opencode_probe else "bootstrap",
+                "bootstrap-opencode" if profile == LIFECYCLE_PROBE_PROFILE else "bootstrap",
             ]
         else:
             raise RuntimeError("BLOCKED: unknown profile")
@@ -629,7 +634,7 @@ class Supervisor:
             if wrote <= 0:
                 raise OSError("release token write failed")
             pending = pending[wrote:]
-        if self.profile == LOCAL_QWEN_PROFILE:
+        if self.profile in MODEL_PROFILES:
             os.set_blocking(self.release_fd, False)
         else:
             os.close(self.release_fd)
@@ -642,7 +647,7 @@ class Supervisor:
         try:
             frame = json.loads(line)
             profile = getattr(self, "profile", LIFECYCLE_PROBE_PROFILE)
-            request_key = "modelRequest" if profile == LOCAL_QWEN_PROFILE else "fixtureRequest"
+            request_key = "modelRequest" if profile in MODEL_PROFILES else "fixtureRequest"
             if (set(frame) == {"payload", "enginePid", request_key, "observedAtNs"}
                     and frame["payload"] == profile and frame[request_key] is True
                     and isinstance(frame["observedAtNs"], str)
@@ -653,7 +658,7 @@ class Supervisor:
             pass
 
     def model_data(self, frame):
-        if (self.profile != LOCAL_QWEN_PROFILE or not self.dispatched or self.release_fd is None
+        if (self.profile not in MODEL_PROFILES or not self.dispatched or self.release_fd is None
                 or set(frame) != {"op", "nonce", "message"} or frame["nonce"] != self.identity["nonce"]
                 or not isinstance(frame["message"], dict)):
             raise RuntimeError("Invalid model channel")
@@ -683,7 +688,7 @@ class Supervisor:
             return False
 
     def stop(self, reason):
-        is_probe = getattr(self, "profile", None) in (LIFECYCLE_PROBE_PROFILE, LOCAL_QWEN_PROFILE)
+        is_probe = getattr(self, "profile", None) in PROBE_PROFILES
         was_live = is_probe and reason == "stop" and self.probe_live()
         if self.release_fd is not None:
             os.close(self.release_fd)
@@ -962,7 +967,7 @@ def serve(stdin=None, emit=write_frame, **options):
         started = time.monotonic()
         workload_stream = supervisor.process.stdout if supervisor.process else None
         model_budget = (ModelFrameBudget(supervisor.lifetime)
-                        if getattr(supervisor, "profile", None) == LOCAL_QWEN_PROFILE else None)
+                        if getattr(supervisor, "profile", None) in MODEL_PROFILES else None)
         workload_reader = (
             LineReader(workload_stream, WORKLOAD_LINE_MAX, strict=False,
                        max_lines=None if model_budget else WORKLOAD_FRAMES_MAX)
@@ -989,7 +994,7 @@ def serve(stdin=None, emit=write_frame, **options):
                         break
                     if getattr(supervisor, "profile", None) == LIFECYCLE_PROBE_PROFILE:
                         supervisor.note_probe_workload(wline)
-                    elif getattr(supervisor, "profile", None) == LOCAL_QWEN_PROFILE:
+                    elif getattr(supervisor, "profile", None) in MODEL_PROFILES:
                         if not wline.endswith(b"\n") or len(wline) >= WORKLOAD_LINE_MAX:
                             raise RuntimeError("Incomplete model channel frame")
                         supervisor.note_probe_workload(wline)
@@ -1013,7 +1018,7 @@ def serve(stdin=None, emit=write_frame, **options):
                     started = time.monotonic()
                 elif frame["op"] == "model-data":
                     supervisor.model_data(frame)
-                elif (frame["op"] == "probe-live" and getattr(supervisor, "profile", None) in (LIFECYCLE_PROBE_PROFILE, LOCAL_QWEN_PROFILE)
+                elif (frame["op"] == "probe-live" and getattr(supervisor, "profile", None) in PROBE_PROFILES
                       and frame.get("nonce") == supervisor.identity["nonce"]):
                     publish({"event": "probe-live", "nonce": frame["nonce"], "live": supervisor.probe_live()})
                 elif frame["op"] == "stop":
@@ -1145,7 +1150,7 @@ def run_bootstrap(stdin, payload=BOOTSTRAP_PAYLOAD, execv=None, arguments=()):
         return 0
     # The fixed Qwen relay asks for its first data frame after exec. OpenCode
     # receives a separate prompt pipe and never inherits the supervisor pipe.
-    if not (payload == "/guest.py" and arguments == (LOCAL_QWEN_PROFILE,)):
+    if not (payload == "/guest.py" and len(arguments) == 1 and arguments[0] in MODEL_PROFILES):
         try:
             null_fd = os.open(os.devnull, os.O_RDONLY)
             try:
@@ -1166,6 +1171,8 @@ if __name__ == "__main__":
     mode = sys.argv[1:] or ["serve"]
     if mode == ["bootstrap-qwen"]:
         sys.exit(run_bootstrap(sys.stdin.buffer, payload="/guest.py", arguments=(LOCAL_QWEN_PROFILE,)))
+    if mode == ["bootstrap-qwen-review"]:
+        sys.exit(run_bootstrap(sys.stdin.buffer, payload="/guest.py", arguments=(LOCAL_QWEN_REVIEW_PROFILE,)))
     if mode == ["bootstrap-opencode"]:
         sys.exit(run_bootstrap(sys.stdin.buffer, payload="/guest.py", arguments=(LIFECYCLE_PROBE_PROFILE,)))
     if mode[:1] == ["bootstrap"]:
