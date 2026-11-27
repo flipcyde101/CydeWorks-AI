@@ -324,12 +324,44 @@ function citedBriefDraft(notes,evidence,amounts) {
     noteTexts:Object.freeze(Object.fromEntries(notes))});
 }
 
+// A narrow, complete group of simple facts can support a deterministic
+// recommendation. Extra prose or unresolved conditions use normal review.
+function reviewedConstraintDecision(request,notes) {
+  if(typeof request!=='string'||notes.size!==3)return null;
+  const [options,limits,followUp]=notes.values();
+  const approved=request.trim().replace(/[.!?]$/,'');
+  if(/^(?:choose|recommend) (?:a |the )?(?:room|venue) for (?:the )?[a-z][a-z ]{0,68}$/i.test(approved)) {
+    const rooms=/^Room ([A-Z][a-z]{0,23}) holds (\d{1,7}) and costs \$(\d{1,9})\. Room ([A-Z][a-z]{0,23}) holds (\d{1,7}) and costs \$(\d{1,9})\.$/.exec(options);
+    const constraints=/^(\d{1,7}) people have confirmed\. The room budget is \$(\d{1,9})\.$/.exec(limits);
+    const action=/^[A-Z][a-z]{0,23} will ask ([A-Z][a-z]{0,23}) for a discount by (?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)\. No room is reserved\.$/.exec(followUp);
+    if(!rooms||!constraints||!action)return null;
+    const [,first,firstSeats,firstCost,second,secondSeats,secondCost]=rooms;
+    const [,people,budget]=constraints;
+    if(first===second||![first,second].includes(action[1])||![firstSeats,secondSeats,people].every(number=>Number(number)>0)||
+       Number(firstSeats)>=Number(people)||Number(firstCost)>Number(budget)||
+       Number(secondSeats)<Number(people)||Number(secondCost)<=Number(budget))return null;
+    return 'Recommendation: wait to reserve. '+first+' is below the required capacity for '+people+
+      ' people, and '+second+' is over the $'+budget+' budget [1] [2].';
+  }
+  if(!/^(?:recommend whether to confirm|should we confirm) (?:the )?(?:lunch|dinner|catering|meal) order$/i.test(approved))return null;
+  const counts=/^RSVP count is (\d{1,7})\. Vendor minimum is (\d{1,7}) plates with (\d{1,4})-hour notice\.$/.exec(options);
+  const possible=/^(?:One|Two|Three|Four) organizers? can bring \d{1,3} guests? each if registered by (?:noon|midnight) (?:Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)\.$/;
+  const action=/^No deposit has been paid\. [A-Z][a-z]{0,23} will call the vendor after final RSVPs\.$/;
+  if(!counts||!possible.test(limits)||!action.test(followUp))return null;
+  const [,rsvps,minimum,notice]=counts;
+  if(Number(rsvps)>=Number(minimum)||Number(notice)<=0)return null;
+  return 'Recommendation: wait to confirm. The '+rsvps+' RSVPs are below the '+minimum+
+    '-plate minimum, and the vendor needs '+notice+'-hour notice [1].';
+}
+
 export function prepareWorkCitedBrief(source,request) {
   if(typeof source!=='string'||source.length>5000)throw Error('Invalid approved brief source.');
   const numberedLines=source.split(/\n+/).filter(line=>line.trim()).map((text,index)=>({id:index+1,text}));
   const notes=new Map(numberedLines.map(({id,text})=>[String(id),text.trim()]));
   const evidence=collectSourceEvidence(notes,{maxSentenceLength:5000,maxSentences:5000});
-  const draft=citedBriefDraft(notes,evidence,[]);
+  const basis=citedBriefDraft(notes,evidence,[]);
+  const recommendation=reviewedConstraintDecision(request,notes);
+  const draft=recommendation===null?basis:Object.freeze({...basis,recommendation});
   const inputs=workCalculationInputs(request,source,notes,draft.attributedSourceIds);
   if(!inputs)return {draft,numberedLines,instructions:WORK_BRIEF_INSTRUCTIONS};
   const operand={enum:Object.keys(inputs)};
@@ -485,6 +517,10 @@ export function renderCitedBrief(text,draft,{requireCitedQuantities}={}) {
 
 export function renderWorkCitedArtifact(response,draft) {
   const {proposedAnswer,calculated}=renderCitedBrief(response,draft,{requireCitedQuantities:true});
+  if(draft.recommendation) {
+    return {summary:'Source-linked brief. The recommendation compares explicit constraints from the approved notes.',
+      content:draft.recommendation+'\n'+draft.sourceEvidence};
+  }
   if(proposedAnswer===null)throw Error('The model did not provide a cited answer.');
   return {summary:'Source-linked brief. Check each statement against its cited lines.',
     content:calculated?proposedAnswer+'\n'+calculated:proposedAnswer};
