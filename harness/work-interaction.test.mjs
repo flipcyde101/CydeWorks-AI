@@ -149,6 +149,55 @@ test('running tasks without terminal details use the ordinary task poll', async 
   assert.equal(view.state.connection,'connected');
 });
 
+for (const [label, provider, inputMode, connection, needsReconcile, useDelta] of [
+  ['OpenCode with ordinary controls', 'opencode', 'readonly', 'connected', false, true],
+  ['a fixture with scoped controls', 'fixture', 'scoped', 'connected', false, true],
+  ['a fixture with ordinary controls', 'fixture', 'readonly', 'connected', false, false],
+  ['OpenCode during reconnect', 'opencode', 'scoped', 'reconnecting', false, false],
+  ['OpenCode awaiting saved-state reconciliation', 'opencode', 'scoped', 'connected', true, false],
+]) {
+  test('running-task polling chooses the correct read for ' + label, async () => {
+    const requestLog = [];
+    const control = {attemptId: 'attempt-2', inputMode};
+    const previous = {
+      id: 'fixed', status: 'running', version: 2,
+      attempts: [{provider: 'fixture'}, {provider}],
+      live: {control, terminal: [{seq: 8, text: 'previous'}]},
+    };
+    const saved = {...previous, version: 3};
+    const view = await browser({
+      getTask: async id => {
+        requestLog.push(['task', id]);
+        return requestLog.length === 1 ? previous : saved;
+      },
+      terminalLive: async (...args) => {
+        requestLog.push(['delta', ...args]);
+        return {
+          live: {control}, version: 2, history: 'continuous',
+          entries: [{seq: 9, text: 'next'}],
+        };
+      },
+    });
+    view.go('#/task/fixed');
+    await turn();
+    assert.equal(view.state.task.version, 2);
+    view.state.connection = connection;
+    view.state.needsReconcile = needsReconcile;
+
+    await view.loop();
+    if (useDelta) {
+      assert.deepEqual(requestLog, [['task', 'fixed'], ['delta', 'fixed', 'attempt-2', 8]]);
+      assert.equal(view.state.task.version, 2);
+      assert.deepEqual(Array.from(view.state.task.live.terminal, item => item.seq), [8, 9]);
+    } else {
+      assert.deepEqual(requestLog, [['task', 'fixed'], ['task', 'fixed']]);
+      assert.equal(view.state.task.version, 3);
+    }
+    assert.equal(view.state.connection, 'connected');
+    assert.equal(view.state.needsReconcile, false);
+  });
+}
+
 test('a shared Lock fences Restore while the list is loading', async () => {
   const delayed=deferred(),reading=deferred();
   const view=await browser({
