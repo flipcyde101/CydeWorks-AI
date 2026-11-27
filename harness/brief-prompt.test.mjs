@@ -157,8 +157,13 @@ test('selecting either sentence preserves the complete numbered note once, in so
   assert.doesNotMatch(render(['S2']),/Friday/);
 });
 
-test('evidence rendering refuses a selection whose full source notes exceed the brief bound',()=>{
-  const sourceText='[1] '+Array.from({length:8},(_,i)=>'Fact '+i+'.').join(' ');
-  const draft=briefPrompt.buildEvidenceSelectionPrompt({taskText:'Summarize',sourceText});
-  assert.throws(()=>briefPrompt.renderSelectedEvidence('{"sentenceIds":["S1"]}',draft),/complete evidence.*limit/i);
+test('evidence rendering accepts exactly seven expanded sentences and refuses eight',()=>{
+  const facts=Array.from({length:8},(_,i)=>'Fact '+i);
+  const render=count=>{
+    const sourceText='[1] '+facts.slice(0,count).map(fact=>fact+'.').join(' ');
+    const draft=briefPrompt.buildEvidenceSelectionPrompt({taskText:'Summarize',sourceText});
+    return briefPrompt.renderSelectedEvidence('{"sentenceIds":["S1"]}',draft);
+  };
+  assert.equal(render(7),facts.slice(0,7).map(fact=>'- '+fact+' [1].').join('\n'));
+  assert.throws(()=>render(8),/complete evidence.*limit/i);
 });
