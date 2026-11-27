@@ -30,6 +30,7 @@ import {artifactDownloadRequest,acceptedArtifactDownload} from './artifact-downl
 import {presentSubmittedCost,reviewSubmittedHandoff} from './contributor-api.mjs';
 import {loadBrowserAssets} from './browser-assets.mjs';
 import {summarizeReceiptExports} from './receipt-analytics.mjs';
+import {createSubscriptionAdvice} from './native-subscription-quota.mjs';
 
 const root = dirname(fileURLToPath(import.meta.url));
 const serverRevision=createHash('sha256').update(await readFile(fileURLToPath(import.meta.url))).digest('hex');
@@ -68,6 +69,10 @@ const twoFile=process.env.BFE_STAGING_RUNNER==='qualified-qwen-two-file'
   ? (await import('./two-file-staging.mjs')).createTwoFileStaging() : null;
 const fixedWork=twoFile?.taskId && uiMode==='experience'?await import('./qualified-work.mjs'):null;
 const fixedTask=()=>fixedWork?fixedWork.projectQualifiedWork(twoFile.status()):null;
+// Electron can hard-stop its utility process on quit. Enable native probing in
+// the browser preview until the Electron owner can drain this child on shutdown.
+const subscriptionAdvice = !scopedTerminal && !twoFile && !process.parentPort
+  ? createSubscriptionAdvice({cwd: root}) : null;
 if(twoFile) {
   for(const [route,file,type] of [['/two-file','index.html','text/html'],['/two-file.js','page.js','text/javascript'],['/two-file.css','style.css','text/css']])
     assets.set(route,{data:await readFile(resolve(root,'staging-web',file)),type});
@@ -506,6 +511,21 @@ const server=http.createServer(async (req,res) => {
       const result=evaluateSubmittedBatch(data,now());
       return send(result.ok?200:400,result);
     }
+    const adviceMatch=/^\/api(?:\/tasks\/([a-f0-9-]{36}))?\/auto-route$/.exec(path);
+    if(adviceMatch && (req.method==='GET'||req.method==='POST')) {
+      if(!subscriptionAdvice)fail(404,'Subscription checks are unavailable in this preview.');
+      const taskId=adviceMatch[1];
+      if(taskId&&!find.get(taskId))fail(404,'Task not found.');
+      if(req.method==='POST') {
+        const data=await authenticatedBody();
+        if(Object.keys(data).length!==0)fail(400,'A quota check does not accept task content.');
+        await subscriptionAdvice.refresh();
+        requireSession();
+      }
+      const row=taskId?find.get(taskId):null;
+      if(taskId&&!row)fail(404,'Task not found.');
+      return send(200,subscriptionAdvice.describe(row?JSON.parse(row.data):null));
+    }
     const readinessMatch=/^\/api\/tasks\/([a-f0-9-]{36})\/readiness$/.exec(path);
     if (req.method==='GET' && (path==='/api/models'||readinessMatch)) {
       if(readinessMatch&&!find.get(readinessMatch[1]))fail(404,'Task not found.');
@@ -534,7 +554,7 @@ const server=http.createServer(async (req,res) => {
           {now:now(),freeBytes:available,endpoints:{ollama:ollamaEndpoint,llamacpp:llamaCpp.endpoint}}),diagnostics});
       }
       return send(200,{...buildRouteInventory(models.map(model=>inspectedRoute(model,available)),
-        {observedAtMs:inventoryObservedAtMs}),diagnostics});
+        {observedAtMs:inventoryObservedAtMs}),diagnostics,autoRouteAvailable:!!subscriptionAdvice});
     }
     if (req.method==='GET' && path==='/api/tasks') {
       const tasks=all(),fixed=fixedTask();
@@ -824,11 +844,15 @@ function desktopSend(message) {
   if(utilityParent)utilityParent.postMessage(message);
   else if(nodeParent&&process.connected)process.send(message);
 }
-function closeOrphanedWorkspace() {
+let closingWorkspace = false;
+async function closeOrphanedWorkspace() {
+  if (closingWorkspace) return;
+  closingWorkspace = true;
   twoFile?.close();
   active?.controller.abort();
   server.closeAllConnections();
   server.close();
+  await subscriptionAdvice?.close();
   process.exit(0);
 }
 function desktopMessage(message) {

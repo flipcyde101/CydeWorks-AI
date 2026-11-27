@@ -209,7 +209,7 @@ export function createHttpAdapter({base = '', fetchImpl = globalThis.fetch?.bind
     const routes = (hosted.models ?? []).map(routeFromHost);
     return {observedAt: hosted.observedAt ?? null, expiresAt: hosted.expiresAt ?? null, revision: hosted.revision ?? null,
       revisionKind: hosted.revisionKind ?? null, executionAuthorized: false, routes, diagnostics: hosted.diagnostics ?? null,
-      suggestion: preselect(routes, task)};
+      autoRouteAvailable: hosted.autoRouteAvailable === true, suggestion: preselect(routes, task)};
   }
   const pagePath=(path,previous)=>path+'?limit='+RECEIPT_READ_LIMIT+
     (previous?.nextCursor?'&after='+encodeURIComponent(previous.nextCursor):'');
@@ -318,6 +318,10 @@ export function createHttpAdapter({base = '', fetchImpl = globalThis.fetch?.bind
       return {filename, bytes, sha256: computed, byteLength: bytes.length, format};
     },
 
+    autoRoute: (taskId, refresh = false) => {
+      const path=(taskId ? taskPath(taskId) : '/api') + '/auto-route';
+      return refresh ? post(path, {}) : get(path);
+    },
     readiness: async taskId => {
       const id = taskId ?? (await get('/api/tasks')).tasks?.find(task=>task.workflow!=='qualified-two-file')?.id;
       return id ? get(taskPath(id) + '/readiness') : null;

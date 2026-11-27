@@ -3,6 +3,7 @@ import {button, chip, notice, kv, panel, planned, simulated, openDialog, disclos
 import {formatDateTime} from '../core/format.js';
 import {readinessView} from '../adapters/slots.js';
 import {mode} from '../core/mode.js';
+import {quotaExpired, quotaPanel} from './auto-route.js';
 
 const TYPE = {local: 'Local', subscription: 'Subscription', metered: 'Metered API', unknown: 'Billing unknown'};
 const FACTS = [['softwareDetected', 'Software detected'], ['connectionConfigured', 'Connection configured'], ['authenticationVerified', 'Sign-in verified'],
@@ -13,7 +14,7 @@ const QUALIFICATION = {ready: ['Qualified', 'ok', '✓'], blocked: ['Not qualifi
 
 function addConnection(opener) {
   openDialog({title: 'Add connection', opener, body: [
-    notice('planned', h('p', null, h('strong', null, 'Planned. '), 'Adding a connection is not implemented. This preview exposes local routes only.')),
+    notice('planned', h('p', null, h('strong', null, 'Planned. '), 'Adding a connection for execution is planned. You can check Codex subscription quota below.')),
     h('p', null, 'When it exists, each connection will state its provider, the account or project it uses, the models it may run, where your text goes and how it is billed, before you can pick it for a task.'),
     h('ul', {class: 'stack'},
       h('li', null, h('strong', null, 'Local. '), 'A model service on this computer. No account. Not automatically free: electricity and hardware are not metered.'),
@@ -52,10 +53,10 @@ function card(item) {
       h('p', {class: 'faint'}, (item.productionEligible ? 'Eligible for real use.' : 'Not eligible for real use. ' + item.gaps.slice(0, 2).join(' ')) + ' ' + item.destination.note)));
 }
 
-export function renderConnections(main, {state}) {
+export function renderConnections(main, {state,actions}) {
   const data = state.cache.connections;
   const view = data?.readiness ? readinessView(data.readiness) : null;
-  swap(main, stableKey(['connections', data]), () => h('div', {class: 'page'},
+  swap(main, stableKey(['connections', data, state.subscriptionQuota, state.busy, quotaExpired(state.subscriptionQuota, state.now)]), () => h('div', {class: 'page'},
     h('div', {class: 'row-between page-head'},
       h('div', {class: 'grow'}, h('h1', null, 'Connections'),
         h('p', null, 'How a task reaches a model: the adapter that carries the request, the backend that runs it, and where your text goes. Nothing on this page can start a run.')),
@@ -66,6 +67,8 @@ export function renderConnections(main, {state}) {
         h('ul', {class: 'stack'}, data.routes.routes.filter(route => !route.planned).map(route => h('li', {class: 'row-between'},
           h('span', {class: 'grow'}, h('strong', null, route.label), h('span', {class: 'faint'}, ' ' + route.adapterLabel + ' · ' + route.backendLabel + '. ' + route.readiness.reason)),
           chip(route.readiness.eligible ? 'Preview check passed' : 'Held', route.readiness.eligible ? 'ok' : 'warn', route.readiness.eligible ? '✓' : '!'))))),
+      data.routes.autoRouteAvailable ? quotaPanel({quota: state.subscriptionQuota, nowMs: state.now,
+        check: () => actions.checkAutoRoute(), busy: state.busy}) : null,
       data.fixedTask ? notice('info', 'The open two-file task uses its fixed local route. Open that task to review its approval and runner status.') : null,
       h('section', {class: 'stack', 'aria-labelledby': 'diag-heading'},
         h('div', {class: 'row-between'}, h('h2', {id: 'diag-heading'}, 'Task qualification diagnostic'), simulated()),
@@ -78,7 +81,8 @@ export function renderConnections(main, {state}) {
           h('div', {class: 'cards'}, view.cards.map(card))]),
       panel([h('h2', null, 'Other connection types'), planned()],
         h('ul', {class: 'stack'},
-          h('li', null, h('strong', null, 'Subscription. '), 'Not implemented. Not every consumer subscription permits headless or third-party use, so each provider must be verified first.'),
+          h('li', null, h('strong', null, 'Subscription. '), data.routes.autoRouteAvailable ? 'Check Codex quota directly. Subscription execution requires a qualified connection.'
+            : 'Subscription checks are unavailable in this preview.'),
           h('li', null, h('strong', null, 'Metered API. '), 'Not implemented. It would never be selected for you, and an exhausted quota would hold the task.'))),
       notice('info', h('p', null, 'Isolation: nothing here proves OS-level network isolation. A loopback address shows where a request is first sent, not where it ends up.'))]));
 }

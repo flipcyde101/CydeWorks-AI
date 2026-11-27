@@ -35,7 +35,7 @@ const lockChannel=!mode.synthetic && typeof BroadcastChannel==='function'?new Br
 let actionRevision=0;
 const state = {
   session: {unlocked: false, firstUse: mode.synthetic && profile === 'first-use'}, unlockError: null, lockNotice: null,
-  path: [], tasks: [], task: null, routes: null, routeKey: null,
+  path: [], tasks: [], task: null, routes: null, routeKey: null, taskAdvice: null, subscriptionQuota: null,
   // approve mirrors the checkbox. approval is the captured binding; both are cleared together.
   approve: false, approval: null, approvalNotice: null, announcedNotice: null,
   pendingRun: null, anotherAttempt: null,
@@ -148,6 +148,7 @@ function concealSession({explicit}) {
   state.session.unlocked = false; state.connection = 'locked';
   state.lease = null; state.approve = false; state.approval = null; state.approvalNotice = null;
   state.task = null; state.tasks = []; state.routes = null; state.routeKey = null; state.cache = {};
+  state.taskAdvice = null; state.subscriptionQuota = null;
   state.notice = null; state.anotherAttempt = null; state.detached = false; state.needsReconcile = false;
   state.sourceRead = null; state.taskReadError = null; state.pendingNavigation = false;
   state.compose = {kind: state.compose?.kind ?? 'brief', title: '', request: '', source: '', filename: '', expected: '', editing: null, error: null, rev: (state.compose?.rev ?? 0) + 1};
@@ -542,6 +543,32 @@ const actions = {
     state.cache.data={...data,archive:{tasks:[...previous.tasks,...page.tasks],nextCursor:page.nextCursor}};
   }),
   selectRoute(key) { state.routeKey = key; clearApproval(); render(); },
+  checkAutoRoute: (taskId) => act(async epoch => {
+    if (!adapter.autoRoute) return;
+    const version = taskId ? state.task?.version : null;
+    const requestedPage = state.path;
+    const result = fresh(epoch, await adapter.autoRoute(taskId, true));
+    if (state.path !== requestedPage) return;
+    if (taskId && (state.task?.id !== taskId || state.task.version !== version ||
+        result.taskId !== taskId || result.taskVersion !== version)) {
+      setNotice('warn', 'The task changed while quota was checked. Run the check again.');
+      return;
+    }
+    state.subscriptionQuota = result.quota;
+    state.taskAdvice = taskId ? result : null;
+    setNotice('info', 'Showing the latest subscription quota result.');
+  }),
+  useSuggestedLocalRoute() {
+    const inventory = state.routes;
+    const suggested = inventory?.routes.find(route => route.key === inventory.suggestion?.routeKey);
+    if (suggested?.type !== 'local' || !suggested.readiness.eligible ||
+        evidenceProblem(inventory, Date.now())) {
+      setNotice('warn', 'Refresh routes before choosing a current local route.');
+      render();
+      return;
+    }
+    actions.selectRoute(suggested.key);
+  },
   setApprove(value) {
     if (!value) { clearApproval(); render(); return; }
     const route = selectedRoute();

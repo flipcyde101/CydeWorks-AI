@@ -1,3 +1,4 @@
+import {quotaExpired, quotaPanel} from './auto-route.js';
 import {h, icon, swap, stableKey} from '../core/dom.js';
 import {button, chip, notice, kv, panel, disclosure, planned, simulated, approximation, confirmDialog, announce} from '../ui/primitives.js';
 import {STATUS_LABEL, STATUS_TONE, STEPS, journeyStep, describeSituation, dispatchEvidence, attemptTiming, timingLine} from '../logic/situation.js';
@@ -75,6 +76,7 @@ export function renderTask(container, ctx) {
     const showApproval = !task.recovery?.blocked && task.status !== 'review' && (!decided || state.anotherAttempt === task.id);
     const acceptance = attempt?.artifact ? demoAcceptance(task) : null;
     swap(primary, stableKey([task.version, task.status, state.routes, state.routeKey, state.approve, state.approvalNotice, locked, acceptance,
+      state.taskAdvice, state.subscriptionQuota, quotaExpired(state.subscriptionQuota, state.now),
       showApproval, !!pending, state.now - (state.now % 30000)]), () => [
       ['failed', 'cancelled', 'interrupted'].includes(task.status) ? problemPanel(task, attempt) : null,
       savedScopedProgress(attempt,progressView),
@@ -163,6 +165,12 @@ function approvePanel(ctx, locked, {pending, secondary}) {
         suggestion.designSample === false
           ? h('p', {class: 'faint'}, 'This is the workspace order: your previous route, then the smallest model that passes the preview check. It is not a quality judgment.')
           : h('p', {class: 'planned-line'}, planned('Design sample'), 'Today the workspace preselects your previous route, then the smallest model that passes the preview check.')) : null),
+    inventory.autoRouteAvailable ? quotaPanel({quota: state.subscriptionQuota, nowMs: state.now,
+      message: state.taskAdvice?.taskId === task.id && state.taskAdvice.taskVersion === task.version
+        ? state.taskAdvice.advice.message : null,
+      check: () => actions.checkAutoRoute(task.id), busy: locked,
+      useLocal: available.some(route => route.type === 'local' && route.key === suggestion?.routeKey && route.key !== selected?.key)
+        ? actions.useSuggestedLocalRoute : null}) : null,
     selected ? h('div', {class: 'stack destination'},
       kv([['Where it goes', selected.destination], ['Cost', (TYPE_LABEL[selected.type] ?? selected.type) + '. ' + selected.billing.detail]]),
       disclosure('Route details', 'route-details', kv([
