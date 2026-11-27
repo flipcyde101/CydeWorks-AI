@@ -155,7 +155,7 @@ try {
     return {lock:lock.status,check:(await check).status};
   })()`);
   assert.deepEqual(interrupted,{lock:200,check:401});
-  await call('Page.navigate',{url:origin+'/#/connections'});
+  await call('Page.reload');
   await setFile(fid('access-file'),access);
   await click('unlock');
   await evaluate('location.hash="#/connections"');
