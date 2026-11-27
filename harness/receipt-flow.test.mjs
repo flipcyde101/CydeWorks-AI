@@ -16,7 +16,13 @@ test('receipt HTTP workflow covers running, accepted copy, failed preflight and 
     res.setHeader('content-type','application/json');
     if(req.url==='/api/tags')return res.end(JSON.stringify({models:[{name:model,size:1,digest}]}));
     if(req.url==='/api/status')return res.end(JSON.stringify({cloud:{disabled:true}}));
-    if(req.url==='/api/chat') {req.resume();pending.push(res);return;}
+    if(req.url==='/api/chat') {
+      let requestBody='';
+      req.setEncoding('utf8');
+      req.on('data',chunk=>{requestBody+=chunk;});
+      req.on('end',()=>pending.push({res,requestBody}));
+      return;
+    }
     res.writeHead(404);res.end('{}');
   });
   provider.listen(0,'127.0.0.1');await once(provider,'listening');
@@ -37,9 +43,9 @@ test('receipt HTTP workflow covers running, accepted copy, failed preflight and 
   const session=await request('/api/session',{key});assert.equal(session.status,200);
   cookie=session.headers.get('set-cookie').split(';')[0];
   const read=async path=>{const res=await request(path);assert.equal(res.status,200);return res.json();};
-  const create=async()=>{
+  const create=async(scope={})=>{
     const res=await request('/api/tasks',{title:'Receipt integration synthetic',kind:'change',filename:'example.txt',
-      request:'Replace with Revised example',source:'SOURCE_PRIVATE_CANARY',expected:'Revised example'});
+      request:'Replace with Revised example',source:'SOURCE_PRIVATE_CANARY',expected:'Revised example',...scope});
     assert.equal(res.status,201);return res.json();
   };
   const path=task=>'/api/tasks/'+task.id;
@@ -55,10 +61,12 @@ test('receipt HTTP workflow covers running, accepted copy, failed preflight and 
   const receipt=async task=>{
     const value=await read(path(task)+'/receipt');assert.equal(validateReceiptExport(value).ok,true);return value;
   };
-  const finish=()=>{
-    const res=pending.shift();assert.ok(res);
+  const finish=(proposal={summary:'Synthetic proposal',content:'Revised example'})=>{
+    const next=pending.shift();assert.ok(next);
+    const {res,requestBody}=next;
     res.end(JSON.stringify({done:true,done_reason:'stop',prompt_eval_count:12,eval_count:6,
-      message:{content:JSON.stringify({summary:'Synthetic proposal',content:'Revised example'})}}));
+      message:{content:JSON.stringify(proposal)}}));
+    return JSON.parse(requestBody);
   };
   const accept=async task=>{
     const res=await request(path(task)+'/review',{version:task.version,decision:'accepted',artifactHash:task.attempts.at(-1).artifact.sha256});
@@ -112,6 +120,7 @@ test('receipt HTTP workflow covers running, accepted copy, failed preflight and 
   assert.equal(rejected.run.attempts[0].outcomeKnown,true,'preflight failure was never dispatched');
 
   const cancelled=await create();await run(cancelled);await wait(()=>pending.length===1);
+  pending.shift();
   const current=await read(path(cancelled));
   assert.equal((await request(path(cancelled)+'/cancel',{version:current.version})).status,202);
   assert.equal((await settled(cancelled)).status,'cancelled');
@@ -119,5 +128,30 @@ test('receipt HTTP workflow covers running, accepted copy, failed preflight and 
   assert.equal(unknown.run.attempts[0].outcomeKnown,false);
   assert.equal(summarizeRun(unknown.run).wallTime.available,false);
   assert.equal(compareRuns(firstReceipt.run,unknown.run).comparable,false);
+
+  const briefScope={kind:'brief',request:'Summarize the reviewed notes.',
+    source:'The gate is closed.\n\nPat will reopen it after review.'};
+  const brief=await create(briefScope);
+  await run(brief);await wait(()=>pending.length===1);
+  const forwarded=finish({points:[
+    {text:'The gate is closed.',refs:['1']},
+    {text:'Pat will reopen it after review.',refs:['2']},
+  ],projection:null});
+  assert.deepEqual(forwarded.format.properties.points.items.properties.refs.items.enum,['1','2']);
+  const briefReview=await settled(brief);
+  assert.equal(briefReview.status,'review');
+  assert.equal(briefReview.attempts.at(-1).artifact.content,'- The gate is closed [1].\n- Pat will reopen it after review [2].');
+  assert.equal(briefReview.attempts.at(-1).checks[0].pass,true);
+  assert.equal((await receipt(brief)).run.accepted,false);
+  assert.equal((await accept(briefReview)).status,'accepted');
+
+  const badBrief=await create(briefScope);
+  await run(badBrief);await wait(()=>pending.length===1);
+  finish({points:[{text:'CANARY_MODEL_TEXT',refs:['3']}],projection:null});
+  const heldBrief=await settled(badBrief);
+  assert.equal(heldBrief.status,'failed');
+  assert.equal(heldBrief.attempts.at(-1).artifact,null);
+  assert.doesNotMatch(JSON.stringify(heldBrief),/CANARY_MODEL_TEXT/);
+  assert.equal((await receipt(badBrief)).run.attempts[0].outcomeKnown,true);
   t.diagnostic('Real workspace HTTP and Ollama adapter exercised with controlled loopback responses; no real model called.');
 });

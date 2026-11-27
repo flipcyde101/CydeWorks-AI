@@ -81,6 +81,11 @@ export const TRACKED_SYNTHETIC_CASES = Object.freeze({
       '[3] Vendor South is available June 8. June 6 is preferred but not a hard deadline.',
     lookFor: ['hold', 'discrepancy', 'friday', 'south', 'june 8'],
     flags: ['north is confirmed', 'deposit was paid', 'north confirmed'],
+    semanticRules: {
+      materialInferencePatterns: [
+        /(?:^|[.!?]\s*)(?![^.!?]*\b(?:(?:if|provided(?:\s+that)?|only\s+after)\s+(?:(?:the|a)\s+)?deposit\s+(?:(?:is\s+)?(?:paid|processed|received)|clears)|subject\s+to\s+(?:(?:the|a)\s+)?deposit\s+being\s+(?:paid|processed|received))\b)[^.!?]*\b(?:vendor\s+)?north\s+(?:can|may)\s+be\s+booked\b/i,
+      ],
+    },
   },
   B07: {
     caseId: 'B07',

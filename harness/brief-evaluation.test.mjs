@@ -497,6 +497,14 @@ test('clean suite pattern totals do not prove that unsupported facts are absent'
   assert.equal(holdout.summary.provesZeroUnsupportedFacts, false);
 });
 
+test('B04 keeps citations with the rental comparison ending in a clock abbreviation', () => {
+  const report = scoreTrackedSyntheticCase('B04', buildTrackedSyntheticBriefMap().B04);
+  const comparison = report.claims.find((claim) => claim.text.startsWith('Option B is cheaper'));
+  assert.ok(comparison);
+  assert.deepEqual(comparison.citedNoteIds, [1, 2]);
+  assert.equal(report.rubric.dimensions.traceability, 2);
+});
+
 test('scores all 20 tracked synthetic cases explicitly with expected fixture outcomes', () => {
   const tracked = runTrackedSyntheticSuite(buildTrackedSyntheticBriefMap());
   assert.equal(tracked.summary.count, 20);

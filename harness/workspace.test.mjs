@@ -333,8 +333,11 @@ test('Ollama adapter bounds the destination and preserves reported and missing u
     const body=JSON.parse(options.body);
     assert.equal(body.model,'qwen3:1.7b');
     assert.equal(body.tools,undefined);
+    assert.deepEqual(body.format.properties.points.items.properties.refs.items.enum,['1']);
+    assert.equal(body.format.properties.projection.type,'null');
+    assert.deepEqual(JSON.parse(body.messages[1].content).source,[{id:1,text:'Source one.'}]);
     return new Response([
-      JSON.stringify({message:{content:'{"summary":"Brief","content":"Source [1]."}'},done:false}),
+      JSON.stringify({message:{content:'{"points":[{"text":"Source one.","refs":["1"]}],"projection":null}'},done:false}),
       JSON.stringify({done:true,prompt_eval_count:12,eval_count:6,eval_duration:500000000}),
     ].join('\n'));
   });
@@ -344,7 +347,7 @@ test('Ollama adapter bounds the destination and preserves reported and missing u
   assert.equal(assessRoute({...models[1],engine:'ollama'},9000000000).eligible,false);
   const result=await ollama.run({model:'qwen3:1.7b',kind:'brief',source:'Source one.',request:'Summarize.'},
     {signal:AbortSignal.timeout(2000),progress(){}});
-  assert.equal(result.artifact.content,'Source [1].');
+  assert.equal(result.artifact.content,'- Source one [1].');
   assert.equal(result.usage.input,12);
   assert.equal(result.usage.output,6);
   assert.equal(result.usage.cached,null);

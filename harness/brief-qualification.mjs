@@ -1,13 +1,15 @@
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { buildBriefEvaluationPrompt, buildEvidenceSelectionPrompt, buildStructuredBriefEvaluation,
-  renderStructuredBrief } from './brief-prompt.mjs';
+import { buildBriefEvaluationPrompt, buildEvidenceBackedAnswerPrompt, buildEvidenceSelectionPrompt, buildStructuredBriefEvaluation,
+  renderEvidenceBackedAnswer, renderSelectedEvidence, renderStructuredBrief } from './brief-prompt.mjs';
 import {
   BRIEF_EVALUATION_LIMITS,
   getHoldoutSyntheticCaseDefinition,
   getTrackedSyntheticCaseDefinition,
   listSyntheticSuites,
   runTwentyPlusFiveEvaluation,
+  scoreHoldoutSyntheticCase,
+  scoreTrackedSyntheticCase,
 } from './brief-evaluation.mjs';
 
 export function briefQualificationInputs() {
@@ -38,7 +40,17 @@ export function briefEvidencePrompts() {
   return { tracked:prepare(tracked),holdout:prepare(holdout) };
 }
 
-export function renderQualifiedStructuredBrief(input) {
+export function briefEvidenceBackedPrompts() {
+  const { tracked, holdout } = briefQualificationInputs();
+  const prepare = inputs => inputs.map(input => {
+    if(!input.sourceText.trim())return {caseId:input.caseId,status:'no-source'};
+    const {prompt,responseFormat,sourceEvidence}=buildEvidenceBackedAnswerPrompt(input);
+    return {caseId:input.caseId,status:'ready',prompt,responseFormat,sourceEvidence};
+  });
+  return {tracked:prepare(tracked),holdout:prepare(holdout)};
+}
+
+function readQualificationResponse(input) {
   if (!input || typeof input !== 'object' || Array.isArray(input) || Reflect.ownKeys(input).length !== 2) {
     throw Error('Supply a registered case and one structured model response.');
   }
@@ -50,9 +62,63 @@ export function renderQualifiedStructuredBrief(input) {
   const definition = caseId.startsWith('H')
     ? getHoldoutSyntheticCaseDefinition(caseId)
     : getTrackedSyntheticCaseDefinition(caseId);
+  return { caseId, response, definition };
+}
+
+export function renderQualifiedStructuredBrief(input) {
+  const { caseId, response, definition } = readQualificationResponse(input);
   const { sourceIds } = buildStructuredBriefEvaluation(definition);
   const briefText = renderStructuredBrief(response, sourceIds, definition.sourceText);
   return { caseId, briefText };
+}
+
+export function renderQualifiedSelectedEvidence(input) {
+  const { caseId, response, definition } = readQualificationResponse(input);
+  const selection = buildEvidenceSelectionPrompt(definition);
+  return { caseId, briefText: renderSelectedEvidence(response, selection) };
+}
+
+export function renderQualifiedEvidenceBackedAnswer(input) {
+  const {caseId,response,definition}=readQualificationResponse(input);
+  const result=renderEvidenceBackedAnswer(response,buildEvidenceBackedAnswerPrompt(definition));
+  return {caseId,...result};
+}
+
+export function scoreQualifiedEvidenceBackedAnswer(input) {
+  const {caseId,response,definition}=readQualificationResponse(input);
+  const draft=buildEvidenceBackedAnswerPrompt(definition);
+  const score=caseId.startsWith('H')?scoreHoldoutSyntheticCase:scoreTrackedSyntheticCase;
+  const source=score(caseId,{briefText:draft.sourceEvidence});
+  const result={
+    caseId,
+    answerState:'invalid',
+    proposedAnswer:null,
+    answerScore:null,
+    sourceEvidence:draft.sourceEvidence,
+    sourceDiagnostics:{detectedPatternCount:source.detectedPatternScan.detectedPatternHitCount},
+    requiresHumanSemanticReview:true,
+  };
+  let proposedAnswer;
+  try {
+    ({proposedAnswer}=renderEvidenceBackedAnswer(response,draft));
+  } catch {
+    return result;
+  }
+  if(proposedAnswer===null)return {...result,answerState:'held'};
+  const evaluated=score(caseId,{briefText:'- '+proposedAnswer});
+  return {
+    ...result,
+    answerState:'proposed',
+    proposedAnswer,
+    answerScore:{
+      claimCount:evaluated.claims.length,
+      citedClaimCount:evaluated.claims.filter(claim=>claim.citedNoteIds.length>0).length,
+      unsupportedClaimCount:evaluated.unsupportedClaims.length,
+      detectedPatternCount:evaluated.detectedPatternScan.detectedPatternHitCount,
+      materialIssueCount:evaluated.materialErrors.length,
+      factsProven:evaluated.factsProven,
+    },
+  };
 }
 
 export function scoreBriefQualification(outputs) {
@@ -91,8 +157,8 @@ async function readOutputs(source) {
 
 async function main() {
   const [command, ...extra] = process.argv.slice(2);
-  if (extra.length || !['inputs', 'prompts', 'evidence-prompts', 'render-structured', 'score'].includes(command)) {
-    process.stderr.write('Usage: node brief-qualification.mjs inputs|prompts|evidence-prompts|render-structured|score\n');
+  if (extra.length || !['inputs', 'prompts', 'evidence-prompts', 'answer-prompts', 'render-answer', 'score-answer', 'render-structured', 'render-evidence', 'score'].includes(command)) {
+    process.stderr.write('Usage: node brief-qualification.mjs inputs|prompts|evidence-prompts|answer-prompts|render-answer|score-answer|render-structured|render-evidence|score\n');
     process.exitCode = 2;
     return;
   }
@@ -102,10 +168,14 @@ async function main() {
     else if (command === 'prompts') output = briefQualificationPrompts();
     else if (command === 'evidence-prompts') output = briefEvidencePrompts();
     else if (command === 'render-structured') output = renderQualifiedStructuredBrief(await readOutputs(process.stdin));
+    else if (command === 'render-evidence') output = renderQualifiedSelectedEvidence(await readOutputs(process.stdin));
+    else if (command === 'answer-prompts') output = briefEvidenceBackedPrompts();
+    else if (command === 'render-answer') output = renderQualifiedEvidenceBackedAnswer(await readOutputs(process.stdin));
+    else if (command === 'score-answer') output = scoreQualifiedEvidenceBackedAnswer(await readOutputs(process.stdin));
     else output = scoreBriefQualification(await readOutputs(process.stdin));
     process.stdout.write(JSON.stringify(output, null, 2) + '\n');
   } catch {
-    process.stderr.write(command === 'render-structured'
+    process.stderr.write(command.startsWith('render-') || command === 'score-answer'
       ? 'Brief rendering failed. Supply one complete response for a registered case.\n'
       : 'Brief qualification failed. Supply one explicit brief for every registered case.\n');
     process.exitCode = 1;

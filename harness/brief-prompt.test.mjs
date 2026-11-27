@@ -141,3 +141,270 @@ test('a grouped point is split only when it quotes its complete cited note in or
     [group,['3'],'x'.repeat(20_001)],
   ]) assert.throws(()=>render(text,refs,notes));
 });
+
+test('selecting either sentence preserves the complete numbered note once, in source order',()=>{
+  const draft=briefPrompt.buildEvidenceSelectionPrompt({
+    taskText:'Summarize only the relevant notes.',
+    sourceText:'[1] RSVP count is 31. Vendor minimum is 35 plates with 48-hour notice.\n\n'+
+      '[2] Registrations close on Friday.\n\n[3] Finance asked for a quote. No quote is in these notes.',
+  });
+  const render=ids=>briefPrompt.renderSelectedEvidence(JSON.stringify({sentenceIds:ids}),draft);
+  const group='- RSVP count is 31 [1].\n- Vendor minimum is 35 plates with 48-hour notice [1].';
+  assert.equal(render(['S1']),group);
+  assert.equal(render(['S2','S1']),group);
+  assert.equal(render(['S5','S2']),
+    '- Finance asked for a quote [3].\n- No quote is in these notes [3].\n'+group);
+  assert.doesNotMatch(render(['S2']),/Friday/);
+});
+
+test('evidence rendering accepts exactly seven expanded sentences and refuses eight',()=>{
+  const facts=Array.from({length:8},(_,i)=>'Fact '+i);
+  const render=count=>{
+    const sourceText='[1] '+facts.slice(0,count).map(fact=>fact+'.').join(' ');
+    const draft=briefPrompt.buildEvidenceSelectionPrompt({taskText:'Summarize',sourceText});
+    return briefPrompt.renderSelectedEvidence('{"sentenceIds":["S1"]}',draft);
+  };
+  assert.equal(render(7),facts.slice(0,7).map(fact=>'- '+fact+' [1].').join('\n'));
+  assert.throws(()=>render(8),/complete evidence.*limit/i);
+});
+
+test('the proposed answer cannot select, rewrite, or remove complete source evidence',()=>{
+  const sourceText='[7] The current count is 31. The venue requires 35.\n\n[2] Pat will call after registrations close.';
+  const draft=briefPrompt.buildEvidenceBackedAnswerPrompt({taskText:'Should we confirm?',sourceText});
+  assert.deepEqual(draft.responseFormat.schema.properties.refs.items.enum,['7','2']);
+  assert.ok(draft.prompt.includes(JSON.stringify(sourceText)));
+  const render=value=>briefPrompt.renderEvidenceBackedAnswer(JSON.stringify(value),draft);
+  const factBundle='- The current count is 31 [7].\n- The venue requires 35 [7].\n- Pat will call after registrations close [2].';
+  assert.equal(draft.sourceEvidence,factBundle);
+  assert.deepEqual(render({answer:'Wait until the count reaches the venue minimum.',refs:['7']}),{
+    proposedAnswer:'Wait until the count reaches the venue minimum [7].',
+    sourceEvidence:factBundle,
+  });
+  assert.deepEqual(render({answer:null,refs:[]}),{proposedAnswer:null,sourceEvidence:factBundle});
+  for(const response of [
+    {answer:'Proceed. Wait.',refs:['7']},{answer:'Proceed [2]',refs:['7']},
+    {answer:'Proceed',refs:['9']},{answer:'Proceed',refs:[]},
+    {answer:'Proceed',refs:['7','7']},{answer:null,refs:['7']},
+    {answer:'Proceed',refs:['7'],evidence:'Model replacement'},
+  ]) assert.throws(()=>render(response),/answer/i);
+});
+
+test('cited brief uses independent references and projects only indexed source amounts',()=>{
+  const draft=briefPrompt.buildCitedBriefPrompt({
+    taskText:'Explain the budget variance.',
+    sourceText:'[1] The budget is $12,000. Reported spend is $11,450.\n\n'+
+      '[2] The $900 invoice is pending.\n\n[3] Finance wants a revised forecast.',
+    allowProjection:true,
+  });
+  const render=reply=>briefPrompt.renderCitedBrief(JSON.stringify(reply),draft);
+  const points=[
+    {text:'The June invoice is pending.',refs:['2']},
+    {text:'Finance wants a revised forecast.',refs:['3']},
+  ];
+  const projection={limit:'M1',reported:'M2',pending:'M3'};
+  const result=render({points,projection});
+  assert.equal(result.proposedAnswer,'- The June invoice is pending [2].\n- Finance wants a revised forecast [3].');
+  assert.equal(result.projection.reportedBalanceCents,55000);
+  assert.equal(result.projection.projectedTotalCents,1235000);
+  assert.equal(result.projection.projectedBalanceCents,-35000);
+  assert.match(result.projection.text,/\$12,350.*\$350 above.*\[1\]\[2\]/);
+  assert.match(result.sourceEvidence,/Report.*\$11,450.*\[1\]/);
+  assert.equal(render({points:[],projection:null}).proposedAnswer,null);
+  for(const reply of [
+    {points,projection:{...projection,pending:'M9'}},
+    {points,projection:{...projection,pending:'M2'}},
+    {points,projection:{...projection,total:12350}},
+    {points,projection:{...projection,reported:11450}},
+    {points:[{text:'One claim. Two claims.',refs:['1']}],projection:null},
+    {points:[{text:'Check the source [1].',refs:['1']}],projection:null},
+    {points:[{text:'Report the trial.',refs:['9']}],projection:null},
+    {points:[{text:'Report the trial.',refs:['1','1']}],projection:null},
+    {points:[{text:'Report the trial.',refs:['1'],owner:true}],projection:null},
+    {points:Array(6).fill(points[0]),projection:null},
+    {points,projection:null,source:'Replacement evidence'},
+  ]) assert.throws(()=>render(reply),/brief/i);
+});
+
+test('source projections handle cents exactly and reject unsupported dollar forms',()=>{
+  const build=sourceText=>briefPrompt.buildCitedBriefPrompt({taskText:'Explain the budget variance.',sourceText,allowProjection:true});
+  const input=JSON.stringify({points:[],projection:{limit:'M1',reported:'M2',pending:'M3'}});
+  const onLimit=briefPrompt.renderCitedBrief(input,build('[1] Limit $10.30, reported $10.2.\n[2] Pending $0.10.'));
+  assert.equal(onLimit.projection.projectedTotalCents,1030);
+  assert.equal(onLimit.projection.projectedBalanceCents,0);
+  assert.match(onLimit.projection.text,/\$10\.30.*equal to.*\[1\]\[2\]/);
+  const below=briefPrompt.renderCitedBrief(input,build('[1] Limit $11.30, reported $10.2.\n[2] Pending $0.10.'));
+  assert.equal(below.projection.projectedBalanceCents,100);
+  assert.match(below.projection.text,/\$1 below/);
+  for(const other of ['-$0.10','- $0.10','($0.10)','$0.109','$0.10k','$0,010','$0001','$10000000000000']) {
+    const draft=build('[1] Limit $10.30, reported $10.20.\n[2] Pending '+other+'.');
+    assert.throws(()=>briefPrompt.renderCitedBrief(input,draft),/brief/i);
+  }
+});
+
+test('projection binds each role to explicit source wording and requires an opted-in task',()=>{
+  const taskText='Explain the budget variance.';
+  const sourceText='[1] The budget was $12,000. Reported spend is $11,450.\n'+
+    '[2] One June conference invoice for $900 is not yet in the report.';
+  const noCalculation=JSON.stringify({points:[],projection:null});
+  const build=(notes,allowProjection=true)=>briefPrompt.buildCitedBriefPrompt({taskText,sourceText:notes,allowProjection});
+  const draft=build(sourceText);
+  const projected=briefPrompt.renderCitedBrief(noCalculation,draft).projection;
+  assert.equal(projected.projectedBalanceCents,-35000);
+  assert.equal(projected.requiresHumanReview,true);
+  assert.throws(()=>briefPrompt.renderCitedBrief(JSON.stringify({
+    points:[],projection:{limit:'M2',reported:'M1',pending:'M3'},
+  }),draft),/brief/i);
+  const disabled=build(sourceText,false);
+  assert.equal(briefPrompt.renderCitedBrief(noCalculation,disabled).projection,null);
+  const defaultScope=briefPrompt.buildCitedBriefPrompt({taskText,sourceText});
+  assert.equal(briefPrompt.renderCitedBrief(noCalculation,defaultScope).projection,null);
+  assert.throws(()=>briefPrompt.renderCitedBrief(JSON.stringify({
+    points:[],projection:{limit:'M1',reported:'M2',pending:'M3'},
+  }),disabled),/brief/i);
+});
+
+test('conditional arithmetic holds when any required role is ambiguous or has an incompatible unit',()=>{
+  const render=sourceText=>{
+    const draft=briefPrompt.buildCitedBriefPrompt({taskText:'Explain the budget variance.',sourceText,allowProjection:true});
+    return briefPrompt.renderCitedBrief('{"points":[],"projection":{"limit":"M1","reported":"M2","pending":"M3"}}',draft);
+  };
+  for(const sourceText of [
+    '[1] Limit $100. Reported $90. Pending $20 monthly.',
+    '[1] Limit $100. Reported $90. Pending $20, reported as a monthly amount.',
+    '[1] Limit $100 in JMD. Reported $90 in BBD. Pending $20 in BBD.',
+    '[1] Limit $100. Reported $90. Pending $10 to $20.',
+    '[1] Limit CAD $100. Reported USD $90. Pending USD $20.',
+    '[1] Limit $100 in CAD. Reported $90 in USD. Pending $20 in USD.',
+    '[1] Limit $100. Reported $90. Pending $20.\n[2] The amounts are in different currencies.',
+    '[1] Limit $100. Reported $90. Pending $20 / hour.',
+    '[1] Limit $100. Reported $90. Pending $20 per hour.',
+    '[1] Limit $100. Reported $90. Pending $20 an hour.',
+    '[1] The limit was $100. Reported $90. Pending $20. Pending $25.',
+    '[1] Limit $100. Reported $90. Proposed pay raise $20.',
+    '[1] Limit $100. Reported $90. The $20 has already been included.',
+    '[1] Limit $100. Reported $90. Estimated $20 invoice is pending.',
+    '[1] Limit $100. Reported $90. Conference invoice for $20 was already included.',
+    '[1] Limit $100. Reported $90. Pending $20-$30.',
+  ]) assert.throws(()=>render(sourceText),/brief/i);
+});
+
+test('cited brief retains the accepted request and operand size boundaries',()=>{
+  const sourceText='[1] Limit $999,999,999,999. Reported $999,999,999,998.\n[2] Pending $1.50.';
+  const taskText='A'.repeat(3000);
+  const draft=briefPrompt.buildCitedBriefPrompt({taskText,sourceText,allowProjection:true});
+  const result=briefPrompt.renderCitedBrief('{"points":[],"projection":null}',draft);
+  assert.equal(result.projection.projectedTotalCents,99999999999950);
+  assert.equal(result.projection.projectedBalanceCents,-50);
+  assert.throws(()=>briefPrompt.buildCitedBriefPrompt({taskText:taskText+'A',sourceText}),/brief/i);
+});
+
+test('clock abbreviations before commas keep one citation on the comparison',()=>{
+  const draft=briefPrompt.buildCitedBriefPrompt({
+    taskText:'Compare the delivery windows.',
+    sourceText:'[1] A arrives before 8 a.m. B arrives from 9 a.m. to noon.',
+  });
+  const render=text=>briefPrompt.renderCitedBrief(JSON.stringify({points:[{text,refs:['1']}],projection:null}),draft);
+  assert.equal(render('A arrives before 8 a.m., while B arrives from 9 a.m. to noon.').proposedAnswer,
+    '- A arrives before 8 AM, while B arrives from 9 AM to noon [1].');
+  assert.throws(()=>render('A arrives before 8 a.m. B arrives from 10 a.m. to noon.'),/brief/i);
+});
+
+test('Work brief numbers nonempty approved lines and accepts the existing source size limit',()=>{
+  const source='x'.repeat(4982)+'\r\n\r\n  Final note  ';
+  assert.equal(source.length,5000);
+  const prepared=briefPrompt.prepareWorkCitedBrief(source);
+  assert.deepEqual(prepared.numberedLines,[{id:1,text:'x'.repeat(4982)+'\r'},{id:2,text:'  Final note  '}]);
+  assert.throws(()=>briefPrompt.prepareWorkCitedBrief(source+'x'),/approved brief source/i);
+  assert.throws(()=>briefPrompt.prepareWorkCitedBrief(null),/approved brief source/i);
+  assert.match(prepared.instructions,/Set projection to null/);
+  assert.doesNotMatch(prepared.instructions,/host calculates/);
+  const artifact=briefPrompt.renderWorkCitedArtifact('{"points":[{"text":"Final note.","refs":["2"]}],"projection":null}',prepared.draft);
+  assert.equal(artifact.content,'- Final note [2].');
+});
+
+test('a copied Work note cannot add citation links or unsafe directional controls',()=>{
+  for(const note of [
+    'See item [2] in this checklist. Approval is pending.',
+    'Build \u202eready. Approval is pending.',
+  ]){
+    const {draft}=briefPrompt.prepareWorkCitedBrief(note+'\nThe second source line.');
+    const response=JSON.stringify({points:[{text:note,refs:['1']}],projection:null});
+    assert.throws(()=>briefPrompt.renderWorkCitedArtifact(response,draft),/brief/i);
+  }
+});
+
+test('a grouped point renders only when it exactly quotes the complete cited note',()=>{
+  const draft=briefPrompt.buildCitedBriefPrompt({
+    taskText:'Summarize trial status.',
+    sourceText:'[1] Trial ends June 15. Usage stayed under the cap.\n[2] Finance asked for a quote.',
+  });
+  const render=(text,refs=['1'])=>briefPrompt.renderCitedBrief(JSON.stringify({
+    points:[{text,refs}],projection:null,
+  }),draft);
+  const exact='Trial ends June 15. Usage stayed under the cap.';
+  const result=render(exact);
+  assert.equal(result.proposedAnswer,'- Trial ends June 15 [1].\n- Usage stayed under the cap [1].');
+  assert.equal(result.quotedPointCount,1);
+  for(const [text,refs] of [
+    [exact,['2']],[exact,['1','2']],
+    ['Trial ends June 15. Finance asked for a quote.',['1']],
+    ['Trial ends June 15. Usage stayed under the cap. Renewal is approved.',['1']],
+  ]) assert.throws(()=>render(text,refs),/brief/i);
+});
+
+test('complete source evidence is preserved beyond the selection display cap',()=>{
+  const sourceText=Array.from({length:8},(_,i)=>'['+(i+1)+'] Fact '+(i+1)+'.').join('\n');
+  const draft=briefPrompt.buildEvidenceBackedAnswerPrompt({taskText:'What is the status?',sourceText});
+  const result=briefPrompt.renderEvidenceBackedAnswer('{"answer":null,"refs":[]}',draft);
+  assert.equal(result.sourceEvidence.split('\n').length,8);
+  assert.match(result.sourceEvidence,/Fact 8 \[8\]/);
+  assert.throws(()=>briefPrompt.buildEvidenceBackedAnswerPrompt({taskText:'What is the status?',sourceText:''}),/evidence/i);
+  assert.throws(()=>briefPrompt.buildEvidenceBackedAnswerPrompt({
+    taskText:'What is the status?',sourceText:'[1]\n[2] Evidence.',
+  }),/evidence/i);
+});
+
+test('source evidence keeps a quoted question and its continuation together',()=>{
+  const input={
+    taskText:'Summarize the discussion.',
+    sourceText:"[1] Someone wrote 'later?' in the margin. The meeting ended without a vote.\n\n"+
+      '[2] Pat wrote “Ready!” before the review. Kim opened the agenda.\n\n'+
+      "[3] Sam asked 'Approved?'\nin the copy was a separate line.",
+  };
+  const draft=briefPrompt.buildEvidenceBackedAnswerPrompt(input);
+  const selected=briefPrompt.buildEvidenceSelectionPrompt(input);
+  const evidence=[
+    "- Someone wrote 'later?' in the margin [1].",
+    '- The meeting ended without a vote [1].',
+    '- Pat wrote “Ready!” before the review [2].',
+    '- Kim opened the agenda [2].',
+    "- Sam asked 'Approved?' [3].",
+    '- in the copy was a separate line [3].',
+  ];
+  assert.equal(draft.sourceEvidence,evidence.join('\n'));
+  assert.equal(briefPrompt.renderSelectedEvidence('{"sentenceIds":["S1","S3"]}',selected),
+    evidence.slice(0,4).join('\n'));
+});
+
+test('the proposed answer rejects Unicode line and sentence boundaries and bidi controls',()=>{
+  const draft=briefPrompt.buildEvidenceBackedAnswerPrompt({taskText:'Should we wait?',sourceText:'[1] Approval is pending.'});
+  const render=answer=>briefPrompt.renderEvidenceBackedAnswer(JSON.stringify({answer,refs:['1']}),draft);
+  for(const value of ['Proceed\u0085Wait.','Proceed\u2028Wait.','Proceed\u2029Wait.','Proceed。Wait.','Proceed\u202e.']) {
+    assert.throws(()=>render(value),/proposed answer/i);
+  }
+  assert.equal(render('Waiting for approval is appropriate。').proposedAnswer,'Waiting for approval is appropriate [1].');
+  assert.equal(render('The rate is 3.5 percent.').proposedAnswer,'The rate is 3.5 percent [1].');
+});
+
+test('proposed answer prompt and response apply exact bounds and a closed schema',()=>{
+  const prepare=taskText=>briefPrompt.buildEvidenceBackedAnswerPrompt({taskText,sourceText:'[1] Approval is pending.'});
+  const draft=prepare('A'.repeat(3000));
+  assert.equal(draft.responseFormat.schema.additionalProperties,false);
+  for(const taskText of [null,'   ','A'.repeat(3001)]) {
+    assert.throws(()=>prepare(taskText),{message:'Invalid evidence answer request.'});
+  }
+  const answer='{"answer":null,"refs":[]}';
+  const render=text=>briefPrompt.renderEvidenceBackedAnswer(text,draft);
+  assert.equal(render(answer.padEnd(4096,' ')).proposedAnswer,null);
+  assert.throws(()=>render(answer.padEnd(4097,' ')),{message:'Invalid proposed answer.'});
+});

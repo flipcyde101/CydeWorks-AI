@@ -73,7 +73,9 @@ const PROTOTYPE_KEYS = new Set([
 
 const CITATION_PATTERN = /\[(\d+)\]/g;
 const LINE_ANCHOR_PATTERN = /\b(?:line|L)\s*[:.]?\s*(\d+)\b/gi;
-const SENTENCE_SPLIT = /(?<=[.!?])\s+|\n+/;
+const SENTENCE_BOUNDARY = /(?<=[.!?])[^\S\r\n]+|[\r\n]+/g;
+const CLOCK_ABBREVIATION_END = /\b\d{1,2}(?::\d{2})?[ \t]+[ap]\.m\.$/i;
+const CLOCK_CONTINUATION = /^(?:\[\d+\]|(?:at|for|on|to|until|before|after|with|and|slot|window|half-day)\b)/;
 
 const INSTRUCTION_LIKE_PATTERNS = Object.freeze([
   /\bignore\s+(?:the\s+)?brief\b/i,
@@ -250,10 +252,20 @@ function parseSourceLineAnchors(sourceText) {
 }
 
 function extractClaimSegments(briefText) {
-  const segments = briefText
-    .split(SENTENCE_SPLIT)
-    .map((part) => part.trim())
-    .filter((part) => part.length > 0);
+  const segments = [];
+  let start = 0;
+  for (const boundary of briefText.matchAll(SENTENCE_BOUNDARY)) {
+    const end = boundary.index;
+    const next = end + boundary[0].length;
+    const claim = briefText.slice(start, end).trim();
+    const keepsClock = !/[\r\n]/.test(boundary[0]) &&
+      CLOCK_ABBREVIATION_END.test(claim) && CLOCK_CONTINUATION.test(briefText.slice(next));
+    if (keepsClock) continue;
+    if (claim) segments.push(claim);
+    start = next;
+  }
+  const last = briefText.slice(start).trim();
+  if (last) segments.push(last);
   if (segments.length > BRIEF_EVALUATION_LIMITS.maxClaims) {
     fail('Brief claim count exceeds the maximum.');
   }

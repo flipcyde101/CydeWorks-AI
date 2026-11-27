@@ -78,6 +78,44 @@ test('an invalid configured executable cannot be run even through the adapter di
   assert.equal(touched,false);
 });
 
+test('the OpenCode route renders only an independently cited brief from its attached scope',async()=>{
+  const capture={};
+  const run=async response=>{
+    const adapter=createOpenCode({executablePath:resolve('synthetic-opencode.exe'),
+      workspaceRoot:resolve('synthetic-work'),io:{mkdir:async()=>{},writeFile:async(_file,text)=>{capture.source=text;}},
+      brokerFactory:async()=>({endpoint:'http://127.0.0.1:45678',token:'synthetic-token',close:async()=>{}}),
+      spawnProcess:(_file,args)=>{
+        const child=new EventEmitter();
+        child.stdin=new PassThrough();child.stdout=new PassThrough();child.stderr=new PassThrough();child.kill=()=>{};
+        capture.args=args;capture.prompt='';
+        child.stdin.on('data',chunk=>{capture.prompt+=chunk.toString();});
+        setImmediate(()=>{
+          child.stdout.write(JSON.stringify({type:'text',part:{text:response}})+'\n');
+          child.stdout.write(JSON.stringify({type:'step_finish',part:{reason:'stop'}})+'\n');
+          child.stdout.end();child.stderr.end();child.emit('close',0,null);
+        });
+        return child;
+      }});
+    return adapter.run({kind:'brief',source:'The gate is closed.\n\nPat will reopen it after review.',
+      request:'Summarize without adding actions.',model:'synthetic'},
+      {signal:new AbortController().signal,progress(){},terminal(){},attemptId:'synthetic-attempt'});
+  };
+  const result=await run('{"points":[{"text":"The gate is closed.","refs":["1"]},{"text":"Pat will reopen it after review.","refs":["2"]}],"projection":null}');
+  assert.equal(result.artifact.content,'- The gate is closed [1].\n- Pat will reopen it after review [2].');
+  assert.equal(result.settled,true);
+  assert.equal(capture.source,'[1] The gate is closed.\n[2] Pat will reopen it after review.');
+  assert.match(capture.prompt,/points and projection/);
+  assert.match(capture.prompt,/Summarize without adding actions/);
+  assert.doesNotMatch(capture.prompt,/The gate is closed/);
+  assert.doesNotMatch(capture.args.join(' '),/Summarize without adding actions/);
+  for(const response of ['Legacy prose [1].','{"points":[{"text":"CANARY","refs":["9"]}],"projection":null}']){
+    const held=await run(response);
+    assert.equal(held.artifact,null);
+    assert.equal(held.settled,true);
+    assert.doesNotMatch(JSON.stringify(held),/CANARY/);
+  }
+});
+
 test('OpenCode sends a selected llama.cpp route to its configured loopback endpoint',async()=>{
   const candidate=resolve('synthetic-opencode.exe');
   let configuration,closed=false;
