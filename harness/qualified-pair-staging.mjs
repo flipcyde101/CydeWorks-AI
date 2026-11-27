@@ -1,0 +1,89 @@
+import {createHash} from 'node:crypto';
+import {prepareSwarmPlan,SwarmCoordinator,workerRequestId} from './swarm.mjs';
+import {createSwarmDispatch} from './swarm-dispatch.mjs';
+
+const route=Object.freeze({engine:'opencode',model:'qwen3-4b-local'});
+const fail=(status,message)=>{throw Object.assign(Error(message),{status});};
+const hash=text=>createHash('sha256').update(text).digest('hex');
+
+function builderProof(replay) {
+  if(replay?.outcome!=='completed'||replay.terminal?.cleanup!=='verified'||replay.terminal.modelOutcome!=='settled')return null;
+  const {patch,checked}=replay.result??{};
+  if(typeof patch!=='string'||!patch||Buffer.byteLength(patch)>65536||hash(patch)!==checked?.patchSha256||
+     typeof checked.claimId!=='string'||!checked.claimId)return null;
+  return {receiptId:checked.claimId,artifact:{patch,artifactHash:checked.patchSha256}};
+}
+
+// This database belongs to one launcher-owned fixed fixture. The browser
+// cannot create a plan, choose a model or supply child inputs.
+export function createQualifiedPairStaging({database,taskId,scopeHash,sourcePaths,builderRequest,
+  readBuilder,startBuilder,startReviewer,readReviewer,workspaceBusy=()=>false}) {
+  const spec={title:'Protected two-file builder and reviewer',parentTaskId:taskId,scopeHash,maxConcurrent:1,nodes:[
+    {id:'build',role:'builder',request:builderRequest,route,dependsOn:[],writes:sourcePaths},
+    {id:'review',role:'reviewer',request:'Review the checked two-file patch',route,dependsOn:['build'],writes:[]},
+  ]};
+  const prepared=prepareSwarmPlan(spec);
+  const coordinator=new SwarmCoordinator(database);
+  let builderRequestId;
+  const readArtifact=job=>{
+    if(job.builderRequestId!==builderRequestId)return null;
+    const proof=builderProof(readBuilder(builderRequestId));
+    if(!proof||proof.receiptId!==job.builderReceiptId||proof.artifact.artifactHash!==job.reviewedArtifactHash)return null;
+    return proof.artifact;
+  };
+  const dispatch=createSwarmDispatch({coordinator,localRoute:route,runner:{
+    async run(job) {
+      if(job.role==='reviewer') {
+        const artifact=readArtifact(job);
+        if(!artifact)throw Error('The protected builder result needs recovery.');
+        return startReviewer(job,artifact);
+      }
+      if(job.requestId!==builderRequestId)throw Error('The builder request changed.');
+      await startBuilder(job);
+      const proof=builderProof(readBuilder(builderRequestId));
+      if(!proof)throw Error('The protected builder result needs recovery.');
+      return {requestId:job.requestId,scopeHash:job.scopeHash,role:'builder',cleanup:'verified',outcome:'passed',
+        receiptId:proof.receiptId,artifactHash:proof.artifact.artifactHash};
+    },
+    recoverReview(job) {
+      const artifact=readArtifact(job);
+      return artifact?readReviewer(job,artifact):null;
+    },
+  }});
+  const existing=database.prepare('SELECT id FROM swarm_plans LIMIT 2').all();
+  if(existing.length>1)throw Error('The staged pair needs recovery.');
+  const current=existing.length?dispatch.view(existing[0].id):dispatch.create(spec);
+  if(current.planHash!==prepared.planHash)throw Error('The staged pair scope changed.');
+  const {id}=current;
+  builderRequestId=workerRequestId(id,'build');
+  function status(){return {...dispatch.view(id),scopeHash};}
+  async function act(action,body) {
+    if(!['approve','run','stop'].includes(action))fail(404,'Unknown staged pair action.');
+    const expected=action==='approve'?'confirm,id,planHash,scopeHash,version':'id,planHash,scopeHash,version';
+    if(!body||typeof body!=='object'||Array.isArray(body)||Object.keys(body).sort().join(',')!==expected)
+      fail(400,'Use the controls for this staged pair.');
+    const saved=status();
+    if(body.id!==id||body.version!==saved.version||body.planHash!==saved.planHash||body.scopeHash!==scopeHash)
+      fail(409,'The staged pair changed. Refresh its status.');
+    if(action==='approve'&&body.confirm!==true)fail(409,'Review and approve this exact pair.');
+    try {
+      if(action==='approve')dispatch.approve(id,saved.planHash,scopeHash);
+      else if(action==='stop')dispatch.stop(id);
+      else {
+        if(workspaceBusy())fail(409,'Another workspace attempt is active.');
+        const running=dispatch.runNext(id,scopeHash);
+        await Promise.race([running,new Promise(resolve=>setImmediate(resolve))]);
+      }
+    } catch(error) {
+      if(error.status)throw error;
+      fail(409,'The staged pair cannot proceed. Check its approval or recovery status.');
+    }
+    return status();
+  }
+  return {builderRequestId,status,act,
+    async recover(){dispatch.recoverInterrupted();return dispatch.recoverReview(id);},
+    holdsWorker:()=>status().nodes.some(node=>['running','unknown'].includes(node.status)),
+    isActive:dispatch.isActive,
+    close:dispatch.close,
+  };
+}

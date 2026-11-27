@@ -84,7 +84,8 @@ export function createSwarmDispatch({coordinator,runner,localRoute}) {
     };
     const job=Object.freeze({requestId:workerRequestId(id,claim.nodeId),parentTaskId:state.plan.parentTaskId,
       role:claim.role,scopeHash,request:claim.request,route,writes:Object.freeze(claim.writes),
-      ...(claim.nodeId===reviewer.id?{reviewedArtifactHash:built.artifactHash,builderRequestId:built.receipt.requestId}:{}),signal,authorize});
+      ...(claim.nodeId===reviewer.id?{reviewedArtifactHash:built.artifactHash,builderRequestId:built.receipt.requestId,
+        builderReceiptId:built.receipt.receiptId}:{}),signal,authorize});
     active.set(id,{stop,claim});
     try {
       let result;
@@ -115,7 +116,7 @@ export function createSwarmDispatch({coordinator,runner,localRoute}) {
     const reviewState=state.nodes.find(node=>node.id===reviewer.id);
     if(built.status!=='succeeded'||reviewState.status!=='unknown')return view(id);
     const job=Object.freeze({requestId:workerRequestId(id,reviewer.id),parentTaskId:state.plan.parentTaskId,
-      role:'reviewer',scopeHash:state.plan.scopeHash,route,builderRequestId:built.receipt.requestId,
+      role:'reviewer',scopeHash:state.plan.scopeHash,route,builderRequestId:built.receipt.requestId,builderReceiptId:built.receipt.receiptId,
       reviewedArtifactHash:built.artifactHash});
     let outcome;
     try {outcome=await runner.recoverReview(job);}
@@ -126,5 +127,7 @@ export function createSwarmDispatch({coordinator,runner,localRoute}) {
     coordinator.recoverCompletedReview(id,reviewer.id,result,{expectedVersion:state.version,scopeHash:job.scopeHash});
     return view(id);
   }
-  return {create,approve,view,runNext,stop,recoverReview,recoverInterrupted:()=>coordinator.recoverInterrupted()};
+  return {create,approve,view,runNext,stop,recoverReview,recoverInterrupted:()=>coordinator.recoverInterrupted(),
+    isActive:()=>active.size>0,
+    close(){for(const state of active.values())state.stop.abort();}};
 }

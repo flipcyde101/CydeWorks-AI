@@ -1,14 +1,18 @@
 import {createHash} from 'node:crypto';
 import {existsSync,readFileSync,realpathSync,writeFileSync} from 'node:fs';
-import {join} from 'node:path';
+import {dirname,join} from 'node:path';
+import {DatabaseSync} from 'node:sqlite';
 import {approvedTwoFileScope,requestLocalProposal} from '../research/isolated-runner-20261118/owned-qwen.mjs';
 import {ownedModelRoute} from '../research/isolated-runner-20261118/owned-model-connection.mjs';
-import {createOpenCodeStopWslAdapter,LOCAL_QWEN_PROFILE} from '../research/isolated-runner-20261118/opencode-stop-wsl.mjs';
+import {createOpenCodeStopWslAdapter,LOCAL_QWEN_PROFILE,LOCAL_QWEN_REVIEW_PROFILE} from '../research/isolated-runner-20261118/opencode-stop-wsl.mjs';
 import {checkOwnedProposal} from '../research/isolated-runner-20261118/owned-proposal-check.mjs';
 import {applyFixturePatch,createFixtureBase,fixtureApplyStatus,fixtureReviewBranch,fixtureSourcePaths} from '../research/isolated-runner-20261118/verified-patch.mjs';
 import {projectCheckedPatchReview,qualifiedTaskId} from './qualified-work.mjs';
 import {openClaimRegistry} from '../research/isolated-runner-20261118/durable-request-claims.mjs';
 import {inspectOwnedFixture,reserveOwnedFixture} from '../research/isolated-runner-20261118/owned-fixture-claim.mjs';
+import {executeOwnedReviewer,readOwnedReviewerCompletion} from '../research/isolated-runner-20261118/owned-review-worker.mjs';
+import {acquireWorkspaceLock} from './workspace-lock.mjs';
+import {createQualifiedPairStaging} from './qualified-pair-staging.mjs';
 
 const pins=Object.freeze({
   modelSha256:'7485fe6f11af29433bc51cab58009521f205840f5b4ae3a32fa7f92e8534fdf5',
@@ -18,7 +22,8 @@ const pins=Object.freeze({
 const runnerSourcePaths=Object.freeze([
   'durable-request-claims.mjs','expected-session.mjs','host-evidence-authenticator.mjs',
   'opencode-stop-guest.py','opencode-stop-wsl.mjs','owned-fixture-claim.mjs',
-  'owned-model-connection.mjs','owned-proposal-check.mjs','owned-qwen.mjs','pilot.mjs',
+  'owned-model-connection.mjs','owned-proposal-check.mjs','owned-qwen.mjs','owned-review-worker.mjs','pilot.mjs',
+  'guest.py','sandbox.py',
   'protected-fixture-verifier.py','runner-lifecycle.mjs','verified-patch.mjs','fixtures/limits.py','fixtures/measurement.py',
 ].map(name=>'../research/isolated-runner-20261118/'+name));
 
@@ -37,7 +42,7 @@ export function validateTwoFileAction(action,body,scope) {
     reject(409,'This attempt has changed. Refresh its status.');
 }
 
-export function createTwoFileStaging(env=process.env) {
+export function createTwoFileStaging(env=process.env,{workspaceBusy}={}) {
   if(env.BFE_STAGING_RUNNER!=='qualified-qwen-two-file') return null;
   const scratch=env.TEMP,runKey=env.CYDEWORKS_PROOF_RUN;
   if(process.platform!=='win32' || env.BFE_TEST_MEMORY!=='1' || env.CYDEWORKS_OWNED_QWEN!=='1' ||
@@ -49,9 +54,31 @@ export function createTwoFileStaging(env=process.env) {
     modelSha256:env.CYDEWORKS_MODEL_SHA,serverSha256:env.CYDEWORKS_SERVER_SHA};
   if(Object.entries(pins).some(([key,value])=>identity[key]!==value)) throw Error('The staged runtime differs from the qualified build.');
   const snapshot=approvedTwoFileScope(),route=ownedModelRoute(identity);
+  const stagePair=env.BFE_STAGING_PAIR==='1';
   const layout=env.CYDEWORKS_FIXTURE_LAYOUT??'flat',sourcePaths=fixtureSourcePaths(layout);
+  const guestDigests=[];
+  if(stagePair) {
+    for(const file of ['guest.py','opencode-stop-guest.py','sandbox.py']) {
+      const expected=readFileSync(new URL('../research/isolated-runner-20261118/'+file,import.meta.url));
+      if(!readFileSync(join(scratch,file)).equals(expected))throw Error('The staged pair guest differs from this build.');
+      guestDigests.push([file,digest(expected)]);
+    }
+  }
+  // Keep one staging root per owned model instance, including after a
+  // controller crash. A different root cannot take over an unresolved worker.
+  const modelKey=digest(JSON.stringify([identity.pid,identity.birthTicks,identity.port]));
+  const admission=join(dirname(scratch),'cydeworks-owned-model-'+modelKey);
+  const modelLock=acquireWorkspaceLock(admission+'.sqlite');
+  try {
+    const binding=admission+'.stage';
+    const stageKey=digest(JSON.stringify([scratch.toLowerCase(),runKey,layout,stagePair]));
+    if(!existsSync(binding))writeFileSync(binding,stageKey,{flag:'wx',mode:0o600,flush:true});
+    if(readFileSync(binding,'utf8')!==stageKey)throw Error('This model belongs to another staged run.');
+  } catch(error) {modelLock.close();throw error;}
+  process.once('exit',()=>modelLock.close());
   const suffix=layout==='nested'?'-nested':'';
   const prefix=join(scratch,runKey+'-browser'+suffix),baseRepoDir=prefix+'-base';
+  if(!stagePair&&existsSync(prefix+'.pair.sqlite'))throw Error('Resume this run with its staged pair profile.');
   const registryPath=prefix+'-requests.sqlite',journalPath=prefix+'.jsonl';
   const revisionFile=prefix+'.revision';
   let baseRevision;
@@ -67,6 +94,7 @@ export function createTwoFileStaging(env=process.env) {
   const taskId=qualifiedTaskId(requestId),decisionFile=prefix+'.review.json',recordFile=prefix+'.apply.json';
   const applyTarget={taskId,baseRepoDir,baseRevision,recordFile};
   const input={registryPath,journalPath,requestId,snapshot,route,baseRevision,layout};
+  let builderInput=input,pair=null;
   const approval=digest(JSON.stringify([requestId,snapshot.promptDigest,baseRevision,identity,LOCAL_QWEN_PROFILE]));
   const details={taskId,requestId,approval,baseRevision,request:snapshot.request,layout,
     files:Object.entries(snapshot.original).map(([name,source])=>({name:sourcePaths[name],source,sha256:snapshot.fileDigests[name]})),
@@ -79,7 +107,7 @@ export function createTwoFileStaging(env=process.env) {
   function status() {
     if(active) return {...details,phase:active.phase,generation:active.generation,startedAt:active.startedAt,
       phaseChangedAt:active.phaseChangedAt,observedAt:Date.now()};
-    const existing=inspectOwnedFixture(input);
+    const existing=inspectOwnedFixture(builderInput);
     if(existing?.outcome==='completed') {
       const {checked,patch}=existing.result;
       const review=readReview(checked.patchSha256);
@@ -103,17 +131,19 @@ export function createTwoFileStaging(env=process.env) {
   async function execute(job,reservation) {
     const host=createOpenCodeStopWslAdapter({profile:LOCAL_QWEN_PROFILE,guestPath:join(scratch,'opencode-stop-guest.py'),
       holdTimeoutMs:35000,stopTimeoutMs:9000});
-    const signal=AbortSignal.any([job.control.signal,AbortSignal.timeout(195000)]);
+    const signal=AbortSignal.any([job.control.signal,AbortSignal.timeout(195000),...(job.parentSignal?[job.parentSignal]:[])]);
     let worker,cleanup=null;
     try {
+      job.authorize?.();
       worker=await host.start({nonce:reservation.nonce,signal,record:owned=>{
-        worker=owned;reservation.recordWorker(owned);
+        worker=owned;job.authorize?.();reservation.recordWorker(owned);job.authorize?.();
       }});
       signal.throwIfAborted();
       const claim={...reservation.journal,beginModelIntent(value){
         reservation.journal.beginModelIntent(value);changePhase(job,'inference');
       }};
-      const proposal=await requestLocalProposal({host,identity:worker,route:ownedModelRoute(identity,{signal}),scope:snapshot,signal,claim});
+      const proposal=await requestLocalProposal({host,identity:worker,route:ownedModelRoute(identity,{signal}),
+        scope:snapshot,signal,claim,authorize:job.authorize});
       signal.throwIfAborted();
       changePhase(job,'checking');
       cleanup=await host.stopAndVerify(worker);
@@ -122,6 +152,7 @@ export function createTwoFileStaging(env=process.env) {
       const {checked,patch}=await checkOwnedProposal({python:env.CYDEWORKS_VERIFIER_PYTHON,scope:reservation.verification,
         claimId:reservation.journal.id,nonce:reservation.nonce,candidateFiles:proposal.candidate,original:snapshot.original,
         baseRepoDir,scratchRoot:scratch,signal,layout});
+      job.authorize?.();
       reservation.publish(checked,signal,patch);
     } catch {
       if(worker && !cleanup) {
@@ -136,6 +167,7 @@ export function createTwoFileStaging(env=process.env) {
     }
   }
   function act(action,body) {
+    if(pair)reject(409,'Use the staged pair controls for this task.');
     validateTwoFileAction(action,body,{requestId,approval,generation:active?.generation});
     if(action==='stop') {
       if (!active.control.signal.aborted) {
@@ -169,6 +201,7 @@ export function createTwoFileStaging(env=process.env) {
   }
 
   function review(body) {
+    if(pair&&pair.status().status!=='completed')reject(409,'Complete the staged pair before deciding.');
     if(!body || Array.isArray(body) || typeof body!=='object' ||
         Object.keys(body).sort().join(',')!=='decision,patchSha256,requestId' ||
         !['accepted','rejected'].includes(body.decision))reject(400,'Review this checked patch before deciding.');
@@ -195,7 +228,8 @@ export function createTwoFileStaging(env=process.env) {
   }
 
   function apply(binding) {
-    const existing=inspectOwnedFixture(input);
+    if(pair&&pair.status().status!=='completed')reject(409,'Complete the staged pair before applying.');
+    const existing=inspectOwnedFixture(builderInput);
     if(active || existing?.outcome!=='completed' || binding.baseRevision!==baseRevision ||
         binding.branch!==fixtureReviewBranch(taskId) || binding.artifactHash!==existing.result.checked.patchSha256)
       reject(409,'The accepted patch or local destination changed. Refresh Work.');
@@ -209,5 +243,41 @@ export function createTwoFileStaging(env=process.env) {
       reject(409,'The review branch could not be created or verified. Refresh Work to check the saved state.');
     }
   }
-  return {taskId,status,act,review,download,apply,runtimeSourcePaths:runnerSourcePaths,isActive:()=>!!active,close:()=>active?.control.abort()};
+  if(stagePair) {
+    if(inspectOwnedFixture(input))throw Error('The staged pair requires an unused builder scope.');
+    const database=new DatabaseSync(prefix+'.pair.sqlite');
+    process.once('exit',()=>database.close());
+    database.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;');
+    const scopeHash=digest(JSON.stringify([taskId,baseRevision,snapshot.promptDigest,layout,pins,guestDigests,
+      LOCAL_QWEN_PROFILE,LOCAL_QWEN_REVIEW_PROFILE]));
+    const buildAuthority=job=>{
+      if(active||job.requestId!==builderInput.requestId)throw Error('The staged builder is occupied or changed.');
+      job.authorize();
+    };
+    pair=createQualifiedPairStaging({database,taskId,scopeHash,sourcePaths:Object.values(sourcePaths),
+      builderRequest:snapshot.request,workspaceBusy,
+      readBuilder:id=>id===builderInput.requestId?inspectOwnedFixture(builderInput):null,
+      async startBuilder(job) {
+        buildAuthority(job);
+        const reservation=reserveOwnedFixture(builderInput);
+        if(reservation.existing)return;
+        const state={control:new AbortController(),generation:reservation.nonce,phase:'starting',
+          startedAt:reservation.startedAt,phaseChangedAt:reservation.startedAt,operatorStop:false,
+          authorize:job.authorize,parentSignal:job.signal};
+        active=state;
+        await execute(state,reservation);
+      },
+      startReviewer(job,artifact) {
+        const host=createOpenCodeStopWslAdapter({profile:LOCAL_QWEN_REVIEW_PROFILE,
+          guestPath:join(scratch,'opencode-stop-guest.py'),holdTimeoutMs:35000,stopTimeoutMs:9000});
+        return executeOwnedReviewer({job,host,route:ownedModelRoute(identity,{signal:job.signal}),
+          artifact:{...artifact,layout},journalDirectory:scratch});
+      },
+      readReviewer:(job,artifact)=>readOwnedReviewerCompletion({job,artifact:{...artifact,layout},route,journalDirectory:scratch}),
+    });
+    builderInput={...input,requestId:pair.builderRequestId,journalPath:prefix+'.pair-builder.jsonl'};
+  }
+  return {taskId,status,act,review,download,apply,pair,runtimeSourcePaths:runnerSourcePaths,
+    isActive:()=>!!active||!!pair?.isActive(),holdsWorker:()=>!!pair?.holdsWorker(),
+    close(){pair?.close();active?.control.abort();}};
 }

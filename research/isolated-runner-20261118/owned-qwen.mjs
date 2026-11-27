@@ -94,8 +94,8 @@ export function readCompletedLocalReply(reply,receipt) {
   return {text:message.content,usage};
 }
 
-export function requestLocalProposal({host,identity,route,scope,signal,claim}) {
-  return requestOwnedAnswer({host,identity,route,scope,signal,claim});
+export function requestLocalProposal({host,identity,route,scope,signal,claim,authorize}) {
+  return requestOwnedAnswer({host,identity,route,scope,signal,claim,authorize});
 }
 
 export async function requestLocalReview({host,identity,route,patch,artifactHash,layout,signal,claim,authorize}) {
@@ -127,7 +127,7 @@ async function requestOwnedAnswer({host, identity, route, scope, signal, claim, 
   if (request.promptDigest !== scope.promptDigest) throw Error('OpenCode requested a different scope.');
   signal.throwIfAborted();
   let peerReleased=false;
-  const connectUpstream=review?connectApprovedReviewPeer(route.connectUpstream,()=>{
+  const connectUpstream=authorize?connectApprovedReviewPeer(route.connectUpstream,()=>{
     signal.throwIfAborted();
     authorize();
   },()=>{peerReleased=true;}):route.connectUpstream;

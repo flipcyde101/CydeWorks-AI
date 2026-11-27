@@ -65,7 +65,8 @@ if (database !== ':memory:'&&!scopedTerminal) {
 }
 if (!/^[a-f0-9]{64}$/.test(key ?? '')) throw Error('The workspace access key is invalid.');
 const twoFile=process.env.BFE_STAGING_RUNNER==='qualified-qwen-two-file'
-  ? (await import('./two-file-staging.mjs')).createTwoFileStaging() : null;
+  ? (await import('./two-file-staging.mjs')).createTwoFileStaging(process.env,{workspaceBusy:()=>!!active}) : null;
+if(twoFile?.pair)await twoFile.pair.recover();
 const fixedWork=twoFile?.taskId && uiMode==='experience'?await import('./qualified-work.mjs'):null;
 const fixedTask=()=>fixedWork?fixedWork.projectQualifiedWork(twoFile.status()):null;
 if(twoFile) {
@@ -455,6 +456,19 @@ const server=http.createServer(async (req,res) => {
       requireSession();
       return data;
     };
+    if(path==='/api/staging/pair'||path.startsWith('/api/staging/pair/')) {
+      if(!twoFile?.pair)fail(404,'This workspace has no staged pair.');
+      if(path==='/api/staging/pair') {
+        if(req.method!=='GET')fail(405,'Use GET to read the staged pair.');
+        return send(200,twoFile.pair.status());
+      }
+      const action=/^\/api\/staging\/pair\/(approve|run|stop)$/.exec(path)?.[1];
+      if(!action)fail(404,'Unknown staged pair action.');
+      if(req.method!=='POST')fail(405,'Use POST for this staged pair action.');
+      const result=await twoFile.pair.act(action,await authenticatedBody());
+      requireSession();
+      return send(200,result);
+    }
     if(path==='/api/staging/two-file' || path.startsWith('/api/staging/two-file/')) {
       if(!twoFile) fail(404,'This workspace has no staged coding task.');
       if(path==='/api/staging/two-file' && req.method==='GET') return send(200,twoFile.status());
@@ -474,6 +488,7 @@ const server=http.createServer(async (req,res) => {
       const action=path==='/api/staging/two-file/start'?'start':path==='/api/staging/two-file/stop'?'stop':null;
       if(!action) fail(404,'Unknown two-file action.');
       if(req.method!=='POST') fail(405,'Use POST for this action.');
+      if(twoFile.pair)fail(409,'Use the staged pair controls for this task.');
       const data=await authenticatedBody();
       if(action==='start' && active)fail(409,'Another workspace attempt is still active.');
       const result=twoFile.act(action,data);
@@ -738,6 +753,7 @@ const server=http.createServer(async (req,res) => {
       return send(200,view(task));
     } else if (action==='run') {
       if (active || twoFile?.isActive?.()) fail(409,'Another attempt is still active.');
+      if (twoFile?.holdsWorker?.()) fail(409,'Recover the staged worker before starting another attempt.');
       if (['running','cancelling','review'].includes(task.status)) fail(409,'Resolve the current attempt before starting another.');
       const hold=retryHold(task);
       if (hold) fail(409,hold);
