@@ -366,12 +366,27 @@ test('an exact attributed quote keeps its inner punctuation and one citation',()
   const render=text=>briefPrompt.renderCitedBrief(JSON.stringify({
     points:[{text,refs:['1']}],projection:null,
   }),draft);
-  assert.equal(render(note).proposedAnswer,'- '+note+' [1].');
+  const single=render(note);
+  assert.equal(single.proposedAnswer,'- '+note+' [1].');
+  assert.equal(single.quotedPointCount,0);
   assert.throws(()=>render('The status was “Confirmed.”'),/brief/i);
   const unsafe='Alex wrote that the status was “Confirmed [2].”';
   assert.throws(()=>briefPrompt.renderCitedBrief(JSON.stringify({
     points:[{text:unsafe,refs:['1']}],projection:null,
   }),briefPrompt.prepareWorkCitedBrief(unsafe+'\nAnother note.').draft),/brief/i);
+});
+
+test('an attributed note is counted as grouped only when all its sentences are quoted',()=>{
+  const reported='Alex wrote that the status was pending.';
+  const note=reported+' The review continues on Monday.';
+  const {draft}=briefPrompt.prepareWorkCitedBrief(note);
+  const render=text=>briefPrompt.renderCitedBrief(JSON.stringify({
+    points:[{text,refs:['1']}],projection:null,
+  }),draft);
+  const group=render(note);
+  assert.equal(group.quotedPointCount,1);
+  assert.equal(group.proposedAnswer,'- Alex wrote that the status was pending [1].\n- The review continues on Monday [1].');
+  assert.equal(render(reported).quotedPointCount,0);
 });
 
 test('a grouped point renders only when it exactly quotes the complete cited note',()=>{
