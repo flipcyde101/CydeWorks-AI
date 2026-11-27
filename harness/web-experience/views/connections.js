@@ -67,7 +67,7 @@ export function renderConnections(main, {state,actions}) {
         h('ul', {class: 'stack'}, data.routes.routes.filter(route => !route.planned).map(route => h('li', {class: 'row-between'},
           h('span', {class: 'grow'}, h('strong', null, route.label), h('span', {class: 'faint'}, ' ' + route.adapterLabel + ' · ' + route.backendLabel + '. ' + route.readiness.reason)),
           chip(route.readiness.eligible ? 'Preview check passed' : 'Held', route.readiness.eligible ? 'ok' : 'warn', route.readiness.eligible ? '✓' : '!'))))),
-      !mode.synthetic ? quotaPanel({quota: state.subscriptionQuota, nowMs: state.now,
+      data.routes.autoRouteAvailable ? quotaPanel({quota: state.subscriptionQuota, nowMs: state.now,
         check: () => actions.checkAutoRoute(), busy: state.busy}) : null,
       data.fixedTask ? notice('info', 'The open two-file task uses its fixed local route. Open that task to review its approval and runner status.') : null,
       h('section', {class: 'stack', 'aria-labelledby': 'diag-heading'},
@@ -81,7 +81,8 @@ export function renderConnections(main, {state,actions}) {
           h('div', {class: 'cards'}, view.cards.map(card))]),
       panel([h('h2', null, 'Other connection types'), planned()],
         h('ul', {class: 'stack'},
-          h('li', null, h('strong', null, 'Subscription. '), 'The authenticated Codex quota check uses the provider CLI directly. A subscription connection must be qualified before it can run tasks.'),
+          h('li', null, h('strong', null, 'Subscription. '), data.routes.autoRouteAvailable ? 'Check Codex quota directly. Subscription execution requires a qualified connection.'
+            : 'Subscription checks are unavailable in this preview.'),
           h('li', null, h('strong', null, 'Metered API. '), 'Not implemented. It would never be selected for you, and an exhausted quota would hold the task.'))),
       notice('info', h('p', null, 'Isolation: nothing here proves OS-level network isolation. A loopback address shows where a request is first sent, not where it ends up.'))]));
 }

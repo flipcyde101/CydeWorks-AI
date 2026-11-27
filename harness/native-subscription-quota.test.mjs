@@ -11,12 +11,15 @@ const quotaResult = {rateLimitsByLimitId: {codex: {
   primary: {windowDurationMins: 10080, usedPercent: 29, resetsAt: reset},
 }}};
 
-function fakeCodex({type = 'chatgpt', quota = quotaResult, stall = false} = {}) {
+function fakeCodex({type = 'chatgpt', quota = quotaResult, stall = false, neverExits = false} = {}) {
   const calls = [];
   const child = new EventEmitter();
   child.stdin = new PassThrough();
   child.stdout = new PassThrough();
-  child.kill = () => { child.killed = true; };
+  child.kill = () => {
+    child.killed = true;
+    if (!neverExits) queueMicrotask(() => child.emit('close', null, 'SIGKILL'));
+  };
   child.stdin.on('data', data => {
     const request = JSON.parse(data.toString());
     calls.push(request);
@@ -110,4 +113,38 @@ test('positive telemetry remains advice, and zero is kept distinct from missing'
     assert.equal(view.advice.decision, 'ask');
     assert.match(view.advice.message, usedPercent === 100 ? /exhausted/ : /qualified connection/);
   }
+});
+
+test('a native child without verified exit prevents later checks from overlapping', async () => {
+  let ms = now;
+  let launches = 0;
+  const fake = fakeCodex({neverExits: true});
+  const advice = createSubscriptionAdvice({clock: () => ms, read: options => {
+    launches++;
+    return readCodexQuota({...options, launch: fake.launch, exitTimeoutMs: 20});
+  }});
+  await advice.refresh();
+  assert.equal(advice.describe().quota.exitVerified, false);
+  assert.equal(advice.describe().quota.available, false);
+  ms += 60000;
+  await advice.refresh();
+  assert.equal(launches, 1);
+});
+
+test('workspace shutdown waits for the active quota child to close', async () => {
+  const fake = fakeCodex({stall: true});
+  let started;
+  const launched = new Promise(resolve => { started = resolve; });
+  const advice = createSubscriptionAdvice({clock: () => now, read: options =>
+    readCodexQuota({...options, launch: (...args) => {
+      const child = fake.launch(...args);
+      started();
+      return child;
+    }})});
+  const pending = advice.refresh();
+  await launched;
+  await advice.close();
+  await pending;
+  assert.equal(fake.child.killed, true);
+  assert.equal(advice.describe().quota.available, false);
 });

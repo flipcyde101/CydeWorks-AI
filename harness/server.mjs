@@ -551,7 +551,7 @@ const server=http.createServer(async (req,res) => {
           {now:now(),freeBytes:available,endpoints:{ollama:ollamaEndpoint,llamacpp:llamaCpp.endpoint}}),diagnostics});
       }
       return send(200,{...buildRouteInventory(models.map(model=>inspectedRoute(model,available)),
-        {observedAtMs:inventoryObservedAtMs}),diagnostics});
+        {observedAtMs:inventoryObservedAtMs}),diagnostics,autoRouteAvailable:!!subscriptionAdvice});
     }
     if (req.method==='GET' && path==='/api/tasks') {
       const tasks=all(),fixed=fixedTask();
@@ -841,11 +841,15 @@ function desktopSend(message) {
   if(utilityParent)utilityParent.postMessage(message);
   else if(nodeParent&&process.connected)process.send(message);
 }
-function closeOrphanedWorkspace() {
+let closingWorkspace = false;
+async function closeOrphanedWorkspace() {
+  if (closingWorkspace) return;
+  closingWorkspace = true;
   twoFile?.close();
   active?.controller.abort();
   server.closeAllConnections();
   server.close();
+  await subscriptionAdvice?.close();
   process.exit(0);
 }
 function desktopMessage(message) {

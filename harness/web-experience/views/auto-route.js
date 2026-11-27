@@ -22,9 +22,12 @@ export function quotaPanel({quota, nowMs, message, check, busy, useLocal}) {
     h('p', {class: 'muted', 'aria-live': 'polite'}, stale ? 'The quota evidence expired. Check again.' : message ??
       (quota?.available ? 'Quota from the signed-in Codex CLI. Subscription task execution requires a qualified connection.'
         : quota?.checked ? 'The signed-in Codex CLI did not return quota.' : 'Read the signed-in Codex quota without sending task content.')),
+    quota?.exitVerified === false ? h('p', {class: 'muted'}, 'New checks are held because the quota process exit is unverified.')
+      : quota?.retryAtMs > nowMs && (!quota.available || stale) ? h('p', {class: 'faint'}, 'Check again after ' +
+        formatDateTime(new Date(quota.retryAtMs).toISOString()) + '.') : null,
     quota?.observedAt ? kv([['Observed', formatDateTime(quota.observedAt)],
       ...rows.map(row => [labels[row.window], describeWindow(row, nowMs)])]) : null,
     h('div', {class: 'row'},
-      button('Check subscription quota', {fid: 'check-subscription-quota', kind: 'quiet', onClick: check, disabled: busy}),
+      button('Check subscription quota', {fid: 'check-subscription-quota', kind: 'quiet', onClick: check, disabled: busy || quota?.exitVerified === false}),
       useLocal ? button('Use suggested local route', {fid: 'use-suggested-local', onClick: useLocal, disabled: busy}) : null));
 }

@@ -14,5 +14,6 @@ for await (const line of createInterface({input: process.stdin})) {
     : {rateLimitsByLimitId: {codex: {limitId: 'codex', primary: {
       windowDurationMins: 10080, usedPercent: 29, resetsAt: Math.floor(Date.now() / 1000) + 7 * 86400,
     }}}};
+  if (request.method === 'account/rateLimits/read') await new Promise(resolve => setTimeout(resolve, 500));
   process.stdout.write(JSON.stringify({id: request.id, result}) + '\n');
 }

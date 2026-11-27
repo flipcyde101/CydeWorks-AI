@@ -165,7 +165,7 @@ function approvePanel(ctx, locked, {pending, secondary}) {
         suggestion.designSample === false
           ? h('p', {class: 'faint'}, 'This is the workspace order: your previous route, then the smallest model that passes the preview check. It is not a quality judgment.')
           : h('p', {class: 'planned-line'}, planned('Design sample'), 'Today the workspace preselects your previous route, then the smallest model that passes the preview check.')) : null),
-    !mode.synthetic ? quotaPanel({quota: state.subscriptionQuota, nowMs: state.now,
+    inventory.autoRouteAvailable ? quotaPanel({quota: state.subscriptionQuota, nowMs: state.now,
       message: state.taskAdvice?.taskId === task.id && state.taskAdvice.taskVersion === task.version
         ? state.taskAdvice.advice.message : null,
       check: () => actions.checkAutoRoute(task.id), busy: locked,

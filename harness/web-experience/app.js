@@ -546,7 +546,9 @@ const actions = {
   checkAutoRoute: (taskId) => act(async epoch => {
     if (!adapter.autoRoute) return;
     const version = taskId ? state.task?.version : null;
+    const requestedPage = state.path;
     const result = fresh(epoch, await adapter.autoRoute(taskId, true));
+    if (state.path !== requestedPage) return;
     if (taskId && (state.task?.id !== taskId || state.task.version !== version ||
         result.taskId !== taskId || result.taskVersion !== version)) {
       setNotice('warn', 'The task changed while quota was checked. Run the check again.');
@@ -554,7 +556,7 @@ const actions = {
     }
     state.subscriptionQuota = result.quota;
     state.taskAdvice = taskId ? result : null;
-    setNotice('info', 'Subscription check complete.');
+    setNotice('info', 'Showing the latest subscription quota result.');
   }),
   useSuggestedLocalRoute() {
     const inventory = state.routes;

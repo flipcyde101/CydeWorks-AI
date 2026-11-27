@@ -209,7 +209,7 @@ export function createHttpAdapter({base = '', fetchImpl = globalThis.fetch?.bind
     const routes = (hosted.models ?? []).map(routeFromHost);
     return {observedAt: hosted.observedAt ?? null, expiresAt: hosted.expiresAt ?? null, revision: hosted.revision ?? null,
       revisionKind: hosted.revisionKind ?? null, executionAuthorized: false, routes, diagnostics: hosted.diagnostics ?? null,
-      suggestion: preselect(routes, task)};
+      autoRouteAvailable: hosted.autoRouteAvailable === true, suggestion: preselect(routes, task)};
   }
   const pagePath=(path,previous)=>path+'?limit='+RECEIPT_READ_LIMIT+
     (previous?.nextCursor?'&after='+encodeURIComponent(previous.nextCursor):'');

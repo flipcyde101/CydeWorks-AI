@@ -146,6 +146,20 @@ try {
   assert.equal(initial.status,200);
   assert.equal(initial.body.quota.checked,false);
   assert.equal((await api('/api/auto-route',{source:'SYNTHETIC_CANARY'})).status,400);
+  step('lock-during-quota-read');
+  const interrupted=await evaluate(`(async()=>{
+    const post = path => fetch(path, {method:'POST',headers:{'content-type':'application/json'},body:'{}'});
+    const check = post('/api/auto-route');
+    await new Promise(resolve=>setTimeout(resolve,150));
+    const lock = await post('/api/session/lock');
+    return {lock:lock.status,check:(await check).status};
+  })()`);
+  assert.deepEqual(interrupted,{lock:200,check:401});
+  await call('Page.navigate',{url:origin+'/#/connections'});
+  await setFile(fid('access-file'),access);
+  await click('unlock');
+  await evaluate('location.hash="#/connections"');
+  await until(inPage('Subscription-aware Auto Route'),'reopened Connections quota panel');
   quotaBodies.length=0;
   step('quota-from-connections');
   await click('check-subscription-quota');

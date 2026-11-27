@@ -9,6 +9,7 @@ const binding = {provider: 'codex', account: 'default', pool: 'codex', bindingKe
 const ttlMs = 300_000;
 const cooldownMs = 60_000;
 const maxOutput = 256 * 1024;
+const exitUnverified = 'NATIVE_QUOTA_EXIT_UNVERIFIED';
 const environmentKeys = new Set(['PATH', 'PATHEXT', 'SYSTEMROOT', 'WINDIR', 'HOME',
   'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'TEMP', 'TMP', 'TMPDIR', 'LANG', 'CODEX_HOME']);
 
@@ -32,8 +33,10 @@ function windowsFrom(result) {
   return windows.size ? [...windows.values()] : null;
 }
 
-export function readCodexQuota({launch = spawn, clock = Date.now, cwd, timeoutMs = 8000} = {}) {
-  return new Promise(resolve => {
+export function readCodexQuota({launch = spawn, clock = Date.now, cwd, signal,
+  timeoutMs = 8000, exitTimeoutMs = 1200} = {}) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) return resolve(null);
     const env = Object.fromEntries(Object.entries(process.env)
       .filter(([name]) => environmentKeys.has(name.toUpperCase())));
     const child = launch('codex', ['app-server', '--listen', 'stdio://'], {
@@ -43,48 +46,63 @@ export function readCodexQuota({launch = spawn, clock = Date.now, cwd, timeoutMs
     let phase = 1;
     let buffer = '';
     let size = 0;
-    let finished = false;
-    const timer = setTimeout(() => finish(null), timeoutMs);
-    function finish(value) {
-      if (finished) return;
-      finished = true;
+    let stopping = false;
+    let report = null;
+    let exitTimer;
+    const timer = setTimeout(() => stop(null), timeoutMs);
+    const abort = () => { report = null; stop(null); };
+    function stop(value) {
+      if (stopping) return;
+      stopping = true;
+      report = value;
       clearTimeout(timer);
       child.stdin.destroy();
       child.stdout.destroy();
-      child.kill();
-      resolve(value);
+      exitTimer = setTimeout(() => {
+        signal?.removeEventListener('abort', abort);
+        child.unref?.();
+        reject(Object.assign(new Error('Native quota process exit was not verified.'), {code: exitUnverified}));
+      }, exitTimeoutMs);
+      child.kill('SIGKILL');
     }
+    signal?.addEventListener('abort', abort, {once: true});
     function send(id, method, params) {
       child.stdin.write(JSON.stringify({...(id ? {id} : {}), method, params}) + '\n');
     }
-    child.once('error', () => finish(null));
-    child.once('close', () => finish(null));
-    child.stdin.on('error', () => finish(null));
-    child.stdout.on('error', () => finish(null));
+    child.once('error', () => stop(null));
+    child.once('close', () => {
+      clearTimeout(timer);
+      clearTimeout(exitTimer);
+      signal?.removeEventListener('abort', abort);
+      stopping = true;
+      resolve(report);
+    });
+    child.stdin.on('error', () => stop(null));
+    child.stdout.on('error', () => stop(null));
     child.stdout.on('data', chunk => {
-      if (finished) return;
+      if (stopping) return;
       size += chunk.length;
-      if (size > maxOutput) return finish(null);
+      if (size > maxOutput) return stop(null);
       buffer += decoder.write(chunk);
       let newline;
-      while (!finished && (newline = buffer.indexOf('\n')) !== -1) {
+      while (!stopping && (newline = buffer.indexOf('\n')) !== -1) {
         const line = buffer.slice(0, newline);
         buffer = buffer.slice(newline + 1);
         let response;
-        try { response = JSON.parse(line); } catch { return finish(null); }
+        try { response = JSON.parse(line); } catch { return stop(null); }
         if (response?.method || response?.id !== phase) continue;
-        if (!response.result || response.error) return finish(null);
+        if (!response.result || response.error) return stop(null);
         if (phase === 1) {
           phase = 2;
           send(null, 'initialized');
           send(2, 'account/read', {refreshToken: false});
         } else if (phase === 2) {
-          if (response.result.account?.type !== 'chatgpt') return finish(null);
+          if (response.result.account?.type !== 'chatgpt') return stop(null);
           phase = 3;
           send(3, 'account/rateLimits/read', {excludeResetCreditDetails: true});
         } else {
           const windows = windowsFrom(response.result);
-          return finish(windows ? {windows, observedAt: new Date(clock()).toISOString()} : null);
+          return stop(windows ? {windows, observedAt: new Date(clock()).toISOString()} : null);
         }
       }
     });
@@ -106,28 +124,40 @@ export function createSubscriptionAdvice({read = readCodexQuota, clock = Date.no
   let lastCheck = null;
   let pending = null;
   let snapshot = null;
+  let teardownUnverified = false;
+  const lifetime = new AbortController();
   async function refresh() {
     const now = clock();
+    if (lifetime.signal.aborted || teardownUnverified) return;
     if (pending) return pending;
     if (lastCheck !== null && now >= lastCheck && now - lastCheck < cooldownMs) return;
     lastCheck = now;
-    pending = Promise.resolve().then(() => read({clock, cwd})).then(value => { snapshot = value; },
-      () => { snapshot = null; }).finally(() => { pending = null; });
+    pending = Promise.resolve().then(() => read({clock, cwd, signal: lifetime.signal}))
+      .then(value => { snapshot = lifetime.signal.aborted ? null : value; }, error => {
+        snapshot = null;
+        teardownUnverified = error?.code === exitUnverified;
+      }).finally(() => { pending = null; });
     return pending;
   }
   return {
     refresh,
+    async close() {
+      lifetime.abort();
+      await pending;
+    },
     describe(task = null) {
+      const nowMs = clock();
       const limit = {source, label: 'Codex subscription', checked: lastCheck !== null,
-        available: false, observedAt: null, windows: []};
+        available: false, observedAt: null, windows: [], exitVerified: !teardownUnverified,
+        retryAtMs: lastCheck !== null && nowMs < lastCheck + cooldownMs ? lastCheck + cooldownMs : null};
       const advice = {decision: 'ask', message: 'Check the native subscription quota to review the available evidence.'};
       const envelope = {taskVersion: task?.version ?? null, taskId: task?.id ?? null,
         quota: limit, advice, executionAuthorized: false};
       if (!snapshot) {
-        if (limit.checked) advice.message = 'The signed-in Codex subscription did not return usable quota.';
+        if (teardownUnverified) advice.message = 'The quota process exit was not verified. New checks are held for this workspace session.';
+        else if (limit.checked) advice.message = 'The signed-in Codex subscription did not return usable quota.';
         return envelope;
       }
-      const nowMs = clock();
       const report = quotaReport(snapshot);
       const projectionOptions = {bindings: [binding], maxAgeSeconds: ttlMs / 1000};
       const projection = projectSubscriptionQuotaEvidence(report, {...projectionOptions, now: nowMs});
