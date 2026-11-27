@@ -162,11 +162,18 @@ test('terminal polling uses the active supported stream and falls back when its 
   ];
   for (const scenario of scenarios) {
     const calls = [];
-    const control = {attemptId: 'attempt-one', inputMode: scenario.inputMode};
+    const control = {attemptId: 'attempt-two', inputMode: scenario.inputMode};
+    const olderProvider = scenario.provider === 'opencode' ? 'fixture' : 'opencode';
     const task = {id: 'fixed', status: 'running', version: 2,
-      ...(scenario.attemptFields ?? {attempts: [{provider: scenario.provider}]}), live: {control, terminal: [{seq: 2}]}};
+      ...(scenario.attemptFields ?? {attempts: [{provider: olderProvider}, {provider: scenario.provider}]}),
+      live: {control, terminal: [{seq: 2}]}};
+    const saved = {...task, version: 3};
+    let taskReads = 0;
     const view = await browser({
-      getTask: async id => { calls.push(['task', id]); return task; },
+      getTask: async id => {
+        calls.push(['task', id]);
+        return ++taskReads === 1 ? task : saved;
+      },
       terminalLive: async (...args) => {
         calls.push(['terminal', ...args]);
         return {live: {control}, version: scenario.staleVersion ? 1 : 2, entries: [{seq: 3}]};
@@ -179,10 +186,11 @@ test('terminal polling uses the active supported stream and falls back when its 
     if (scenario.reconcile) view.state.needsReconcile = true;
     await view.loop();
     const expected = [];
-    if (scenario.terminal) expected.push(['terminal', 'fixed', 'attempt-one', 2]);
+    if (scenario.terminal) expected.push(['terminal', 'fixed', 'attempt-two', 2]);
     if (scenario.task) expected.push(['task', 'fixed']);
     assert.deepEqual(calls, expected, JSON.stringify(scenario));
-    assert.equal(view.state.task.live.terminal.at(-1).seq, scenario.task ? 2 : 3);
+    assert.equal(view.state.task.version, scenario.task ? 3 : 2);
+    assert.deepEqual(Array.from(view.state.task.live.terminal, entry => entry.seq), scenario.task ? [2] : [2, 3]);
   }
 });
 
