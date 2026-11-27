@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {createHash,randomBytes} from 'node:crypto';
 import {once} from 'node:events';
-import {mkdtemp,readFile,writeFile} from 'node:fs/promises';
+import {appendFile,mkdtemp,readFile,writeFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
 import {join} from 'node:path';
 import test from 'node:test';
@@ -10,13 +10,14 @@ import {setTimeout as delay} from 'node:timers/promises';
 import {fileURLToPath} from 'node:url';
 
 const enabled=process.platform==='win32' && process.env.CYDEWORKS_BROWSER_QUALIFICATION==='1';
+const pairEnabled=enabled&&process.env.CYDEWORKS_PAIR_QUALIFICATION==='1';
 const src=fileURLToPath(new URL('../../harness/server.mjs',import.meta.url));
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
 
-async function startPreview(key, runKey=process.env.CYDEWORKS_PROOF_RUN) {
+async function startPreview(key, runKey=process.env.CYDEWORKS_PROOF_RUN,{pair=false}={}) {
   const child=spawn(process.execPath,[src],{windowsHide:true,stdio:['ignore','pipe','pipe','ipc'],
     env:{...process.env,BFE_UI:'experience',BFE_PORT:'0',BFE_STAGING_RUNNER:'qualified-qwen-two-file',
-      BFE_TEST_MEMORY:'1',BFE_TEST_KEY:key,BFE_DESKTOP_BOOTSTRAP:'1',CYDEWORKS_PROOF_RUN:runKey}});
+      BFE_STAGING_PAIR:pair?'1':'0',BFE_TEST_MEMORY:'1',BFE_TEST_KEY:key,BFE_DESKTOP_BOOTSTRAP:'1',CYDEWORKS_PROOF_RUN:runKey}});
   const exited=once(child,'exit');
   let buffer='';
   const ready=Promise.withResolvers();
@@ -38,7 +39,7 @@ async function startPreview(key, runKey=process.env.CYDEWORKS_PROOF_RUN) {
 }
 
 test('a fresh approved Work task produces and replays the checked two-file patch on the Dell',
-  {skip:!enabled,timeout:270000},async t=>{
+  {skip:!enabled||pairEnabled,timeout:270000},async t=>{
     const env=process.env,root=env.TEMP,id=env.CYDEWORKS_PROOF_RUN;
     assert.match(id,/^[a-f0-9]{12}$/);
     const nested=env.CYDEWORKS_FIXTURE_LAYOUT==='nested',suffix=nested?'-nested':'';
@@ -216,4 +217,168 @@ test('a fresh approved Work task produces and replays the checked two-file patch
       assert.equal(await checkedPatch().count(),0);assert.equal(foreign.length,0);
       t.diagnostic(JSON.stringify({browserStop:true,requestId:'browser-'+stopId+suffix,slotIdle:true,cleanup:stop.cleanup,modelOutcome:stop.modelOutcome}));
     } finally {try{await browser?.close();}finally{await preview.close();}}
+  });
+
+test('the Dell Agents view runs one real pair, preserves review across restart, and holds a stopped reviewer safely',
+  {skip:!pairEnabled,timeout:720000},async t=>{
+    const env=process.env,root=env.TEMP,runKey=env.CYDEWORKS_PROOF_RUN;
+    assert.match(runKey,/^[a-f0-9]{12}$/);
+    const stopKey=sha(runKey+'-pair-stop').slice(0,12);
+    const key=randomBytes(32).toString('hex');
+    const {chromium}=createRequire(import.meta.url)(env.CYDEWORKS_BROWSER_DRIVER);
+    const profile=await mkdtemp(join(root,runKey+'-pair-edge-'));
+    const slots='http://127.0.0.1:'+env.CYDEWORKS_MODEL_PORT+'/slots';
+    const origins=new Set(),foreign=[];
+    const progress=join(root,runKey+'-pair-progress.jsonl');
+    async function mark(phase,receipt={}){
+      await appendFile(progress,JSON.stringify({phase,at:new Date().toISOString(),...receipt})+'\n');
+    }
+    let browser,preview,page;
+    async function open(id){
+      await preview?.close();
+      preview=await startPreview(key,id,{pair:true});
+      origins.add(preview.origin);
+      assert.equal((await browser.request.get(preview.origin+'/api/staging/pair')).status(),401);
+      await page.goto(preview.origin+'/#/agents');
+      const access=page.locator('#access-file');
+      await access.setInputFiles({name:'staging.key',mimeType:'text/plain',buffer:Buffer.from(key)});
+      await page.getByRole('button',{name:'Unlock workspace',exact:true}).click();
+      await page.getByRole('link',{name:/^Agents/}).click();
+      await page.getByRole('heading',{name:'Agent progress',exact:true}).waitFor({timeout:12000});
+    }
+    async function read(path='/api/staging/pair'){
+      const response=await browser.request.get(preview.origin+path,{timeout:5000});
+      assert.equal(response.status(),200);
+      return response.json();
+    }
+    async function post(action,value){
+      return browser.request.post(preview.origin+'/api/staging/pair/'+action,{
+        data:value,headers:{Origin:preview.origin},timeout:5000});
+    }
+    const binding=({id,version,planHash,scopeHash})=>({id,version,planHash,scopeHash});
+    async function waitState(probe,accept,limit,problem){
+      const end=performance.now()+limit;
+      while(performance.now()<end){
+        const value=await probe();
+        if(accept(value))return value;
+        await delay(125);
+      }
+      throw Error(problem);
+    }
+    const step=name=>page.getByRole('button',{name,exact:true});
+    const approve=async()=>{
+      assert.equal(await step('Approve this plan').isDisabled(),true);
+      await page.getByRole('checkbox',{name:/I approve both steps/}).check();
+      await step('Approve this plan').click();
+    };
+    const afterBuilder=()=>waitState(read,value=>['completed','needs-attention','needs-recovery','stopped'].includes(value.status)||
+      value.nodes[0].status==='succeeded',205000,'The staged builder did not reach a terminal outcome.');
+    const terminal=()=>waitState(read,value=>['completed','needs-attention','needs-recovery','stopped'].includes(value.status),
+      205000,'The staged reviewer did not reach a terminal outcome.');
+    const observeSlot=busy=>waitState(async()=>{
+      const response=await fetch(slots,{redirect:'error',signal:AbortSignal.timeout(2000)});
+      assert.equal(response.ok,true);
+      const state=await response.json();
+      assert.equal(state.length,1);
+      return state[0];
+    },state=>state.is_processing===busy,busy?75000:12000,'The pinned model slot did not reach the requested state.');
+    const journal=async name=>(await readFile(join(root,name),'utf8')).trim().split('\n').map(line=>JSON.parse(line));
+    const count=(rows,state)=>rows.filter(row=>row.state===state).length;
+    try {
+      await mark('browser-starting');
+      browser=await chromium.launchPersistentContext(profile,{headless:true,executablePath:env.CYDEWORKS_BROWSER_EXE,
+        viewport:{width:1280,height:920},args:['--disable-background-networking','--disable-component-update','--disable-sync','--no-first-run']});
+      await browser.route(/^https?:\/\//,async route=>{
+        if(!origins.has(new URL(route.request().url()).origin)){foreign.push('external');await route.abort();return;}
+        await route.continue();
+      });
+      page=browser.pages()[0]??await browser.newPage();
+      await open(runKey);
+      const draft=await read();
+      assert.equal(draft.status,'draft');
+      assert.equal(draft.plan.maxConcurrent,1);
+      assert.deepEqual(draft.plan.nodes.map(node=>node.writes.length),[2,0]);
+      await mark('builder-starting');
+      await approve();
+      await step('Start builder').click();
+      const built=await afterBuilder();
+      assert.equal(built.nodes[0].status,'succeeded');
+      assert.equal(built.nodes[1].status,'pending');
+      assert.equal(built.nodes[0].receipt.cleanup,'verified');
+      const waiting=await read('/api/staging/two-file');
+      assert.equal(waiting.phase,'awaiting-pair');
+      assert.equal(Object.hasOwn(waiting,'patch'),false);
+      await mark('builder-verified-restarting');
+      t.diagnostic('Real bounded builder settled. The protected patch remains withheld until review.');
+      await open(runKey);
+      const recovered=await read();
+      assert.equal(recovered.id,built.id);
+      assert.equal(recovered.status,'needs-approval');
+      assert.deepEqual(recovered.nodes[0].receipt,built.nodes[0].receipt);
+      assert.equal((await post('run',binding(built))).status(),409);
+      await mark('reviewer-starting');
+      await approve();
+      await step('Start reviewer').click();
+      const passed=await terminal();
+      assert.equal(passed.status,'completed');
+      assert.equal(passed.nodes[1].receipt.reviewedArtifactHash,built.nodes[0].artifactHash);
+      assert.equal(passed.nodes[1].receipt.cleanup,'verified');
+      assert.notEqual(passed.nodes[1].receipt.receiptId,built.nodes[0].receipt.receiptId);
+      const result=await read('/api/staging/two-file');
+      assert.equal(result.phase,'completed');
+      assert.equal(result.passedCases,12);
+      assert.equal(result.baseUnchanged,true);
+      assert.equal(result.decision,null);
+      assert.equal(sha(result.patch),built.nodes[0].artifactHash);
+      await page.getByRole('link',{name:'Review the checked patch',exact:true}).click();
+      await page.locator('pre[aria-label="Checked multi-file patch"]').waitFor({timeout:10000});
+      await page.screenshot({path:join(root,runKey+'-pair-review.png'),fullPage:true});
+      await open(runKey);
+      const replay=await read();
+      assert.deepEqual(replay.nodes,passed.nodes);
+      assert.equal(replay.status,'completed');
+      assert.equal((await read('/api/staging/two-file')).patchSha256,result.patchSha256);
+      const suffix=env.CYDEWORKS_FIXTURE_LAYOUT==='nested'?'-nested':'';
+      const builtRows=await journal(runKey+'-browser'+suffix+'.pair-builder.jsonl');
+      const reviewRows=await journal(passed.nodes[1].requestId+'.review.jsonl');
+      assert.equal(count(builtRows,'model-intent'),1);
+      assert.equal(count(reviewRows,'model-intent'),1);
+      assert.equal(count(reviewRows,'review-completed'),1);
+      const pairReceipt={realPair:true,workerLimit:draft.plan.maxConcurrent,protectedCases:result.passedCases,
+        patchSha256:result.patchSha256,builderIntents:1,reviewerIntents:1,restartAndApproval:true,checkedPatchInWork:true};
+      await mark('pair-verified',pairReceipt);
+      t.diagnostic(JSON.stringify(pairReceipt));
+
+      await mark('stop-specimen-builder-starting');
+      await open(stopKey);
+      await approve();
+      await step('Start builder').click();
+      assert.equal((await afterBuilder()).nodes[0].status,'succeeded');
+      await step('Start reviewer').click();
+      await step('Stop reviewer').waitFor({timeout:15000});
+      const occupied=await observeSlot(true);
+      await step('Stop reviewer').click();
+      await mark('windows-stop-sent');
+      const stopped=await terminal();
+      assert.ok(['stopped','needs-recovery'].includes(stopped.status),'Stop must withhold the checked proposal');
+      assert.equal(stopped.stopRequested,true);
+      assert.equal((await observeSlot(false)).id,occupied.id);
+      const stopRows=await journal(stopped.nodes[1].requestId+'.review.jsonl');
+      const stop=stopRows.at(-1);
+      assert.equal(count(stopRows,'model-intent'),1);
+      assert.equal(stop.state,'review-interrupted');
+      assert.equal(stop.workerCleanup,'verified');
+      assert.equal(Object.hasOwn(await read('/api/staging/two-file'),'patch'),false);
+      await open(stopKey);
+      const stopReplay=await read();
+      assert.equal(stopReplay.status,stopped.status);
+      assert.equal(stopReplay.stopRequested,true);
+      assert.equal((await post('run',binding(stopReplay))).status(),409);
+      assert.equal(foreign.length,0);
+      const stopReceipt={windowsStop:true,reviewerLaunched:true,workerCleanup:stop.workerCleanup,slotIdle:true,
+        modelOutcome:stop.modelOutcome,controllerDisposition:stopReplay.status,stopSurvivedRestart:true,
+        externalPageRequests:foreign.length};
+      await mark('stop-and-restart-verified',stopReceipt);
+      t.diagnostic(JSON.stringify(stopReceipt));
+    } finally {try{await browser?.close();}finally{await preview?.close();}}
   });
