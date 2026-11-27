@@ -608,6 +608,71 @@ test('clear room and catering constraints produce source-linked advice with comp
   ])assert.equal(briefPrompt.prepareWorkCitedBrief(source,request).draft.recommendation,undefined);
 });
 
+test('room advice requires distinct names, a related follow-up, and positive quantities',()=>{
+  const room='Room Birch holds 16 and costs $120. Room Ash holds 32 and costs $200.\n'+
+    '26 people have confirmed. The room budget is $190.\n'+
+    'Jordan will ask Ash for a discount by Thursday. No room is reserved.';
+  const request='Choose a room for the July event.';
+  const response=JSON.stringify({points:[{text:'No room is reserved.',refs:['3']}],projection:null});
+  const cases=[
+    ['duplicate room names with a related follow-up',room.replace('Room Birch','Room Ash')],
+    ['discount target is neither room',room.replace('ask Ash','ask Cedar')],
+    ['first room has zero seats',room.replace('holds 16','holds 0')],
+    ['second room has zero seats',room.replace('holds 32','holds 0')],
+    ['zero people have confirmed',room.replace('26 people','0 people')],
+    ['follow-up has an unsupported form',room.replace('by Thursday','on Thursday')],
+  ];
+  for(const [scenario,source] of cases){
+    const {draft}=briefPrompt.prepareWorkCitedBrief(source,request);
+    assert.equal(draft.recommendation,undefined,scenario);
+    assert.equal(briefPrompt.renderWorkCitedArtifact(response,draft).content,
+      '- No room is reserved [3].',scenario);
+  }
+});
+
+test('room advice applies each capacity and budget boundary independently',()=>{
+  const room='Room Birch holds 16 and costs $120. Room Ash holds 32 and costs $200.\n'+
+    '26 people have confirmed. The room budget is $190.\n'+
+    'Jordan will ask Ash for a discount by Thursday. No room is reserved.';
+  const request='Choose a room for the July event.';
+  const prepare=source=>briefPrompt.prepareWorkCitedBrief(source,request).draft;
+  const response=JSON.stringify({points:[{text:'No room is reserved.',refs:['3']}],projection:null});
+  const recommendation='Recommendation: wait to reserve. Birch is below the required capacity for 26 people, '+
+    'and Ash is over the $190 budget [1] [2].';
+  assert.equal(prepare(room).recommendation,recommendation,'baseline');
+  const rejected=[
+    ['first room exactly meets attendance',room.replace('holds 16','holds 26')],
+    ['first room exceeds attendance',room.replace('holds 16','holds 27')],
+    ['first room exceeds budget while below capacity',room.replace('costs $120','costs $191')],
+    ['second room is below capacity',room.replace('holds 32','holds 25')],
+    ['second room costs exactly the budget',room.replace('costs $200','costs $190')],
+    ['second room is below budget',room.replace('costs $200','costs $189')],
+  ];
+  for(const [scenario,source] of rejected){
+    const draft=prepare(source);
+    assert.equal(draft.recommendation,undefined,scenario);
+    assert.equal(briefPrompt.renderWorkCitedArtifact(response,draft).content,
+      '- No room is reserved [3].',scenario);
+  }
+  for(const [scenario,source] of [
+    ['second room exactly meets attendance',room.replace('holds 32','holds 26')],
+    ['discount targets the first room',room.replace('ask Ash','ask Birch')],
+    ['first room has one seat',room.replace('holds 16','holds 1')],
+  ])assert.equal(prepare(source).recommendation,recommendation,scenario);
+
+  const atBudget=prepare(room.replace('costs $120','costs $190'));
+  assert.equal(atBudget.recommendation,recommendation);
+  assert.equal(briefPrompt.renderWorkCitedArtifact(response,atBudget).content,[
+    recommendation,
+    '- Room Birch holds 16 and costs $190 [1].',
+    '- Room Ash holds 32 and costs $200 [1].',
+    '- 26 people have confirmed [2].',
+    '- The room budget is $190 [2].',
+    '- Jordan will ask Ash for a discount by Thursday [3].',
+    '- No room is reserved [3].',
+  ].join('\n'));
+});
+
 test('registered room and catering decisions meet the existing source-linked brief rubric',()=>{
   for(const [id,definition,score] of [
     ['B01',getTrackedSyntheticCaseDefinition,scoreTrackedSyntheticCase],
