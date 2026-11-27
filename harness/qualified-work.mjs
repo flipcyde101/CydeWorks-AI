@@ -4,7 +4,7 @@ const hash = text => createHash('sha256').update(text).digest('hex');
 const date = value => Number.isSafeInteger(value) && value >= 0 && value <= 8640000000000000 ? new Date(value).toISOString() : null;
 const dispositions = {
   ready: 'draft', starting: 'running', inference: 'running', checking: 'running', stopping: 'running',
-  stopped: 'cancelled', held: 'interrupted', completed: 'review',
+  stopped: 'cancelled', held: 'interrupted', 'awaiting-pair': 'draft', completed: 'review',
 };
 
 function stableId(label, requestId) {
@@ -44,6 +44,7 @@ export function projectCheckedPatchReview(checked) {
 
 export function projectQualifiedWork(stage) {
   const ready = stage.phase === 'ready';
+  const waitingForReviewer = stage.phase === 'awaiting-pair';
   const completed = stage.phase === 'completed';
   const status = completed && ['accepted','rejected'].includes(stage.decision) ? stage.decision : dispositions[stage.phase];
   if (!status) throw Error('Qualified runner state is unavailable.');
@@ -64,7 +65,7 @@ export function projectQualifiedWork(stage) {
       id:stableId('qualified-work-attempt',stage.requestId),model,provider,backend,status,started,ended,
       approvedModelFingerprint:stage.modelSha256,identityKind:'pinned-file-hash',quantization:'Q4_K_M',
       scopeHash:hash(JSON.stringify([task.sourceHash,task.request,task.expected,task.kind,model,provider,backend,stage.modelSha256])),
-      usage:null,execution:{phase:completed?'settled':stage.phase==='starting'?'claimed':'dispatching'},
+      usage:null,execution:{phase:completed||waitingForReviewer?'settled':stage.phase==='starting'?'claimed':'dispatching'},
       checks:completed?Array.from({length:stage.passedCases},(_,index)=>({name:'Protected case '+(index+1),pass:true})):[],
     };
     if (started && ended && stage.terminal.finishedAt >= stage.startedAt) attempt.elapsedMs = stage.terminal.finishedAt-stage.startedAt;
@@ -75,7 +76,8 @@ export function projectQualifiedWork(stage) {
     if (completed) {
       event('attempt.review',ended);
       if (status!=='review') event('review.'+status,date(stage.reviewedAt));
-    } else if (status!=='running') event('attempt.'+status,ended);
+    } else if(waitingForReviewer) event('attempt.builder_checked',ended);
+    else if (status!=='running') event('attempt.'+status,ended);
   }
   task.version = task.events.length;
   return task;

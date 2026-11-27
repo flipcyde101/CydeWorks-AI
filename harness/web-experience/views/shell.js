@@ -21,12 +21,12 @@ const NAV = [
 export function renderSidebar(container, {state, actions}) {
   const page = ['new', 'task'].includes(state.path[0]) ? 'work' : state.path[0];
   const needs = state.tasks.filter(task => task.attention).length;
-  swap(container, stableKey([page, needs]), () => [
+  swap(container, stableKey([page, needs, !!state.cache.agents]), () => [
     h('div', {class: 'brand'}, icon('flag'), h('span', null, 'CydeWorks AI', h('small', null, 'Local workspace'))),
     h('a', {class: 'btn btn-primary btn-wide', href: '#/new', dataset: {fid: 'new-task'}}, icon('plus'), 'New task'),
     h('nav', {class: 'nav', 'aria-label': 'Sections'}, NAV.map(([key, label, glyph]) =>
       h('a', {href: '#/' + key, 'aria-current': key === page ? 'page' : undefined, dataset: {fid: 'nav-' + key}}, icon(glyph), h('span', null, label),
-        key === 'agents' ? h('span', {class: 'chip chip-planned count-slot'}, 'Planned') : null,
+        key === 'agents' && !state.cache.agents ? h('span', {class: 'chip chip-planned count-slot'}, 'Planned') : null,
         key === 'work' && needs ? h('span', {class: 'count', 'aria-label': needs + ' task' + (needs === 1 ? ' needs' : 's need') + ' you'}, String(needs)) : null))),
     h('div', {class: 'sidebar-foot'}, button('Lock workspace', {kind: 'quiet', wide: true, iconName: 'lock', onClick: event => confirmLock(actions, event.currentTarget), fid: 'lock'})),
   ]);

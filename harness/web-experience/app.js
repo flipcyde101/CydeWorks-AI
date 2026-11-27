@@ -199,6 +199,16 @@ async function loop() {
   const stillViewing = () => current() && revision===actionRevision && view === state.path && !state.busy && state.task?.id === taskId;
   if (state.session.unlocked && !state.busy && Date.now() >= state.retryAt) {
     try {
+      if (view[0] === 'agents' && state.cache.agents !== null && adapter.stagedPair) {
+        const latest = await adapter.stagedPair();
+        if (stillViewing()) {
+          const previous = state.cache.agents;
+          if (!latest || !previous || previous.id !== latest.id || latest.version >= previous.version)
+            state.cache.agents = latest;
+          if (latest && previous && latest.version > previous.version)
+            announce('Agent plan updated. ' + latest.nodes.filter(node => node.status === 'succeeded').length + ' of 2 steps completed.');
+        }
+      }
       const running = state.task?.status === 'running';
       if (state.task && (running || state.tick % 3 === 0 || state.connection !== 'connected')) {
         const latest = running ? await refreshRunningTask(state.task) : await adapter.getTask(taskId);
@@ -697,6 +707,15 @@ const actions = {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   },
   load: (key, fn) => act(async epoch => { state.cache[key] = fresh(epoch, await fn()); }),
+  stagedPairAction: (action, body) => act(async epoch => {
+    const current = state.cache.agents;
+    if (state.path[0] !== 'agents' || state.connection !== 'connected' || !current ||
+        body.id !== current.id || body.version !== current.version || body.planHash !== current.planHash || body.scopeHash !== current.scopeHash)
+      throw Object.assign(Error('Refresh the Agents view and review the current plan.'), {status:409});
+    const latest = fresh(epoch, await adapter.stagedPairAction(action, body));
+    state.cache.agents = latest;
+    announce('Agent plan updated. ' + latest.nodes.filter(node => node.status === 'succeeded').length + ' of 2 steps completed.');
+  }),
   resetProfile(next) { try { storage?.setItem(PROFILE_KEY, next); } catch { /* storage may be disabled */ } location.hash = '#/work'; location.reload(); },
 };
 
@@ -714,6 +733,7 @@ const LOADERS = {connections: () => {
       .then(([readiness, routes]) => ({readiness, routes, fixedTask:!!task?.qualified, diagnosticForOpenTask:!!task&&!task.qualified}));
   },
   usage: () => adapter.receipts(),
+  agents: () => adapter.stagedPair?.() ?? null,
   data: () => Promise.all([adapter.audit(),adapter.archiveList?.()]).then(([audit,archive])=>({...audit,archive})),
   developer: () => adapter.diagnostics()};
 

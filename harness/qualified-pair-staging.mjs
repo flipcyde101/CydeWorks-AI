@@ -56,7 +56,15 @@ export function createQualifiedPairStaging({database,taskId,scopeHash,sourcePath
   if(current.planHash!==prepared.planHash)throw Error('The staged pair scope changed.');
   const {id}=current;
   builderRequestId=workerRequestId(id,'build');
-  function status(){return {...dispatch.view(id),scopeHash};}
+  const readEvent=database.prepare('SELECT event,at FROM swarm_events WHERE swarm_id=? ORDER BY seq DESC LIMIT 1');
+  const readStart=database.prepare("SELECT at FROM swarm_events WHERE swarm_id=? AND event='node.claimed' ORDER BY seq LIMIT 1");
+  function status(){
+    const view=dispatch.view(id),latest=readEvent.get(id);
+    const at=latest?Date.parse(latest.at):null;
+    return {...view,scopeHash,activity:{at,event:latest?.event??null,observedAt:Date.now(),
+      startedAt:Date.parse(readStart.get(id)?.at??'')||null,
+      finishedAt:['completed','stopped','needs-attention','needs-recovery'].includes(view.status)?at:null}};
+  }
   async function act(action,body) {
     if(!['approve','run','stop'].includes(action))fail(404,'Unknown staged pair action.');
     const expected=action==='approve'?'confirm,id,planHash,scopeHash,version':'id,planHash,scopeHash,version';

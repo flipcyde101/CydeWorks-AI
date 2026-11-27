@@ -16,6 +16,26 @@ import {assertAdapter} from './contract.js';
 import {summarizeRun, compareRuns} from '../vendor/inspector-v1/accounting.mjs';
 
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
+const SHA256 = /^[a-f0-9]{64}$/;
+const pairStates = new Set(['draft','needs-approval','approved','running','stopping','stopped','needs-attention','needs-recovery','completed']);
+const pairNodeStates = new Set(['pending','running','succeeded','stopped','failed','unknown']);
+
+function stagedPairProblem(value, binding) {
+  const plan = value?.plan;
+  const [builder, reviewer] = Array.isArray(plan?.nodes) ? plan.nodes : [];
+  const [built, reviewed] = Array.isArray(value?.nodes) ? value.nodes : [];
+  if (!UUID.test(value?.id) || !Number.isSafeInteger(value.version) || value.version < 1 ||
+      !SHA256.test(value.planHash) || !SHA256.test(value.scopeHash) || !pairStates.has(value.status) ||
+      !UUID.test(plan?.parentTaskId) || plan.scopeHash !== value.scopeHash || plan.maxConcurrent !== 1 ||
+      plan.nodes?.length !== 2 || value.nodes?.length !== 2 ||
+      builder?.role !== 'builder' || reviewer?.role !== 'reviewer' || built?.id !== builder.id || reviewed?.id !== reviewer.id ||
+      !Array.isArray(builder.writes) || !builder.writes.every(path => typeof path === 'string') ||
+      !Array.isArray(reviewer.writes) || reviewer.writes.length !== 0 ||
+      !pairNodeStates.has(built.status) || !pairNodeStates.has(reviewed.status) ||
+      (binding && (value.id !== binding.id || value.planHash !== binding.planHash || value.scopeHash !== binding.scopeHash || value.version < binding.version)))
+    return 'the staged pair does not match the requested plan';
+  return null;
+}
 const DIGEST = /^[a-f0-9]{64}$/;
 const ADAPTER_LABEL = {opencode: 'OpenCode', ollama: 'Direct', fixture: 'None'};
 const BACKEND_LABEL = {llamacpp: 'llama.cpp', ollama: 'Ollama', fixture: 'Workspace fixture'};
@@ -276,6 +296,12 @@ export function createHttpAdapter({base = '', fetchImpl = globalThis.fetch?.bind
     qualifiedAction: (action, body) => {
       if (!['start','stop','review'].includes(action)) throw statusError(400, 'Use the controls for the fixed task.');
       return post('/api/staging/two-file/' + action, body);
+    },
+    stagedPair: () => checked(get('/api/staging/pair'), stagedPairProblem)
+      .catch(error => { if (error.status === 404) return null; throw error; }),
+    stagedPairAction: (action, body) => {
+      if (!['approve','run','stop'].includes(action)) throw statusError(400, 'Use the controls for the staged pair.');
+      return checked(post('/api/staging/pair/' + action, body), value => stagedPairProblem(value, body));
     },
     applyQualified: (id, body) => checked(post(taskPath(id) + '/apply',body), value => {
       const commit = value?.commit;

@@ -5,10 +5,10 @@ import {formatClock,formatDuration} from '../core/format.js';
 const phase = {
   ready:'Ready for approval', starting:'Starting isolated OpenCode', inference:'Waiting for local Qwen',
   checking:'Checking cleanup and the patch', stopping:'Stopping', stopped:'Worker stopped',
-  held:'Recovery required', completed:'Checked patch available',
+  held:'Recovery required', 'awaiting-pair':'Builder complete', completed:'Checked patch available',
 };
 const live = new Set(['starting','inference','checking','stopping']);
-const stagesDone = {ready:0,starting:0,inference:1,checking:2,completed:3};
+const stagesDone = {ready:0,starting:0,inference:1,checking:2,'awaiting-pair':3,completed:3};
 const explanations = {
   ready:'Approve the scope to start an attempt.',
   starting:'Waiting for the isolated worker to become ready.',
@@ -17,6 +17,7 @@ const explanations = {
   stopping:'Waiting for the host to confirm worker cleanup.',
   stopped:'Worker cleanup is recorded. The interrupted model outcome is unknown.',
   held:'Inspect the saved attempt before starting any new work.',
+  'awaiting-pair':'Open Agents to check the reviewer and finish the pair.',
   completed:'The checked patch is available for review.',
 };
 const stamp = value => Number.isSafeInteger(value) && value >= 0 && value <= 8640000000000000;
@@ -146,7 +147,7 @@ export function renderQualifiedTask(container, {state,actions}) {
   const connection=state.needsReconcile?'checking':state.connection;
   const send = (action, body) => actions.qualifiedAction(task.id, action, {requestId:run.requestId,...body});
   swap(container, stableKey(['qualified',task.id,task.version,task.status,run.phase,run.approval,run.patchSha256,
-    run.patchReview,run.reviewUnavailable,run.apply,busy]), () => {
+    run.patchReview,run.reviewUnavailable,run.apply,run.pairManaged,busy]), () => {
     const binding = {patchSha256:run.patchSha256};
     const headers = run.files.map(file => file.name);
     const confirmed = h('input',{type:'checkbox',disabled:busy});
@@ -166,7 +167,8 @@ export function renderQualifiedTask(container, {state,actions}) {
         disclosure('Inspect approved files and digests','qualified-snapshot',
           run.files.map(file=>h('section',null,h('h3',null,file.name),h('p',{class:'mono'},file.sha256),
             h('pre',{tabindex:'0','aria-label':file.name},file.source)))),
-        run.phase==='ready' ? h('div',{class:'stack'},
+        run.pairManaged&&run.phase!=='completed'?h('a',{class:'btn btn-primary',href:'#/agents'},'Open Agents controls'):null,
+        run.phase==='ready' && !run.pairManaged ? h('div',{class:'stack'},
           h('label',{class:'row'},confirmed,'I approve one attempt with this scope and local route.'),start) : null),
       panel('Attempt',
         h('p',{id:'qualified-status',class:'label'}),
@@ -175,7 +177,7 @@ export function renderQualifiedTask(container, {state,actions}) {
         h('progress',{id:'qualified-stage-meter',class:'run-progress-meter',max:3,'aria-label':'Run stages completed'}),
         h('p',{id:'qualified-stage-counts',class:'muted'}),
         kv(progressRows.map(([label,key])=>[label,h('span',{id:'qualified-'+key})])),
-        live.has(run.phase) ? button(run.phase==='stopping'?'Stop requested':'Stop this attempt',{
+        live.has(run.phase) && !run.pairManaged ? button(run.phase==='stopping'?'Stop requested':'Stop this attempt',{
           kind:'danger',fid:'qualified-stop',disabled:busy || run.phase==='stopping',onClick:()=>send('stop',{generation:run.generation})}) : null),
       run.phase==='completed' ? panel('Review the checked patch',
         checkedPatchDetails(run,task.status),

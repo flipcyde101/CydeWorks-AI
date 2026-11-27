@@ -96,7 +96,7 @@ export function createTwoFileStaging(env=process.env,{workspaceBusy}={}) {
   const input={registryPath,journalPath,requestId,snapshot,route,baseRevision,layout};
   let builderInput=input,pair=null;
   const approval=digest(JSON.stringify([requestId,snapshot.promptDigest,baseRevision,identity,LOCAL_QWEN_PROFILE]));
-  const details={taskId,requestId,approval,baseRevision,request:snapshot.request,layout,
+  const details={taskId,requestId,approval,baseRevision,request:snapshot.request,layout,pairManaged:stagePair,
     files:Object.entries(snapshot.original).map(([name,source])=>({name:sourcePaths[name],source,sha256:snapshot.fileDigests[name]})),
     route:'OpenCode 1.18.34 / local Qwen3-4B Q4_K_M',modelSha256:pins.modelSha256};
   let active=null;
@@ -109,6 +109,8 @@ export function createTwoFileStaging(env=process.env,{workspaceBusy}={}) {
       phaseChangedAt:active.phaseChangedAt,observedAt:Date.now()};
     const existing=inspectOwnedFixture(builderInput);
     if(existing?.outcome==='completed') {
+      if(pair&&pair.status().status!=='completed')return {...details,phase:'awaiting-pair',generation:null,
+        startedAt:existing.startedAt,terminal:existing.terminal};
       const {checked,patch}=existing.result;
       const review=readReview(checked.patchSha256);
       const apply=review?.decision==='accepted'

@@ -41,6 +41,41 @@ async function browser(adapter) {
 }
 const draft = id => ({id, status: 'draft', version: 1});
 
+test('Agents refreshes a staged pair read-only and sends the exact visible approval once', async () => {
+  let stored={id:'pair-id',version:1,planHash:'a'.repeat(64),scopeHash:'b'.repeat(64),status:'draft',nodes:[]};
+  let reads=0;
+  const commands=[];
+  const view=await browser({
+    async stagedPair(){reads++;return stored;},
+    async stagedPairAction(action,body){commands.push({action,body});return stored={...stored,version:2,status:'approved'};},
+  });
+  view.go('#/agents');
+  await turn();
+  assert.equal(view.state.cache.agents?.status,'draft');
+  assert.equal(commands.length,0);
+  await view.actions.stagedPairAction('approve',{id:stored.id,version:stored.version,planHash:stored.planHash,scopeHash:stored.scopeHash,confirm:true});
+  assert.equal(view.state.cache.agents?.status,'approved');
+  assert.equal(commands.length,1);
+  assert.equal(commands[0].body.version,1);
+  await view.loop();
+  assert.ok(reads>=2);
+  assert.equal(commands.length,1);
+});
+
+test('an Agents poll that settles after Lock cannot repopulate protected state', async () => {
+  const held=deferred();
+  let reads=0;
+  const view=await browser({stagedPair:async()=>{reads++;return held.value;}});
+  view.go('#/agents');
+  await turn();
+  assert.equal(reads,1);
+  view.sharedLock();
+  held.resolve({id:'private-pair',version:1,status:'running',nodes:[]});
+  await turn();
+  assert.equal(view.state.session.unlocked,false);
+  assert.equal(view.state.cache.agents,undefined);
+});
+
 test('the newest task can open while the previous task read is stalled', async () => {
   const first = deferred();
   const other = await browser({getTask: id => id === 'a' ? first.value : Promise.resolve(draft(id))});

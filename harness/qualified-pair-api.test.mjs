@@ -3,6 +3,7 @@ import {cp,writeFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import test from 'node:test';
 import {terminalWorkspace} from './test-support/terminal-workspace.mjs';
+import {createHttpAdapter} from './web-experience/adapters/http.js';
 
 const path='/api/staging/pair';
 const bodyOf=({id,version,planHash,scopeHash})=>({id,version,planHash,scopeHash});
@@ -29,7 +30,7 @@ test('the qualified HTTP route authenticates pair actions and submits each stage
           const patch='synthetic checked artifact for the private handoff';
           const patchSha256=createHash('sha256').update(patch).digest('hex');
           let built=false;
-          const pair=createQualifiedPairStaging({database,taskId:'fixture-parent',scopeHash:'a'.repeat(64),
+          const pair=createQualifiedPairStaging({database,taskId:'b8116f34-d51e-4ff2-a164-42957eb1e500',scopeHash:'a'.repeat(64),
             sourcePaths:['limits.py','measurement.py'],builderRequest:'Change the two scoped files',workspaceBusy,
             startBuilder(job){job.authorize();if(built)throw Error('Duplicate builder');built=true;},
             readBuilder(){return built?{outcome:'completed',terminal:{cleanup:'verified',modelOutcome:'settled'},
@@ -47,17 +48,17 @@ test('the qualified HTTP route authenticates pair actions and submits each stage
     else process.env.BFE_STAGING_RUNNER=previous;
   }
   const {request}=workspace;
+  const adapter=createHttpAdapter({fetchImpl:(url,options)=>request(url,options.body?JSON.parse(options.body):undefined)});
   assert.equal((await request(path,undefined,{authenticated:false})).status,401);
-  const draft=await (await request(path)).json();
+  const draft=await adapter.stagedPair();
   assert.equal(draft.status,'draft');
+  assert.ok(Number.isSafeInteger(draft.activity.observedAt));
   const approval={...bodyOf(draft),confirm:true};
   assert.equal((await request(path+'/approve',approval,{originHeader:'https://example.invalid'})).status,403);
   assert.equal((await request(path+'/approve',approval,{authenticated:false})).status,401);
   assert.equal((await request('/api/staging/two-file/start',{})).status,409);
   assert.equal((await request(path+'/run',bodyOf(draft))).status,409);
-  const approvedResponse=await request(path+'/approve',approval);
-  assert.equal(approvedResponse.status,200);
-  const approved=await approvedResponse.json();
+  const approved=await adapter.stagedPairAction('approve',approval);
   const original=bodyOf(approved);
   const duplicates=await Promise.all([request(path+'/run',original),request(path+'/run',original)]);
   assert.deepEqual(duplicates.map(response=>response.status).sort(),[200,409]);
