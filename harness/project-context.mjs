@@ -697,6 +697,7 @@ export class ProjectContextLibrary {
         bindingDigest: context.bindingDigest,
         promptSha256: context.promptSha256,
         promptText: context.promptText,
+        entryContents: context.included.map((entry) => entry.content),
       });
     });
   }

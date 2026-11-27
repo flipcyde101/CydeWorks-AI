@@ -327,8 +327,18 @@ function inspect(task, result) {
     ...(typeof artifact.rawContent==='string'&&artifact.rawContent.length<=24000?{rawContent:artifact.rawContent}:{})},checks};
 }
 
+const contextEchoProblem='The proposal repeated the selected project context. Its text was withheld.';
+function repeatsContext(entries,...values) {
+  return entries.length>0&&values.some(value=>{
+    if(typeof value!=='string')return false;
+    const text=value.replace(/\r\n?/g,'\n');
+    return entries.some(entry=>text.includes(entry));
+  });
+}
+
 async function execute(task, run) {
   const attempt = latest(task);
+  let contextEntries=[];
   try {
     const adapter = providers[attempt.provider];
     const backend=attempt.backend??'ollama';
@@ -382,6 +392,7 @@ async function execute(task, run) {
       ...(run.context?{beforeContextDispatch(){
         signal.throwIfAborted();
         const context=reviewedContext(run.context);
+        contextEntries=context.entryContents.map(content=>content.replace(/\r\n?/g,'\n').trim());
         recordDispatch();
         return context.promptText;
       }}:{}),
@@ -391,8 +402,10 @@ async function execute(task, run) {
     attempt.usage = result.usage;
     if (result.settled===true) attempt.execution.phase='settled';
     else recordOutcomeUncertainty(attempt,now());
-    if (result.sessionId) attempt.engineSessionId=result.sessionId;
-    Object.assign(attempt,inspect(task,result));
+    const echoes=repeatsContext(contextEntries,result.artifact?.summary,result.artifact?.content,
+      result.artifact?.rawContent,result.problem,result.sessionId);
+    if(result.sessionId&&!echoes) attempt.engineSessionId=result.sessionId;
+    Object.assign(attempt,echoes?{artifact:null,checks:[],problem:contextEchoProblem}:inspect(task,result));
     task.status = attempt.artifact ? 'review' : 'failed';
   } catch (error) {
     recordObservedUsage(attempt,error);
@@ -405,6 +418,7 @@ async function execute(task, run) {
       : error.name === 'TimeoutError' ? 'The local request exceeded 120 seconds. Check the recovery status before trying again.'
       : error instanceof TypeError || error instanceof SyntaxError ? 'The local provider connection or response was invalid.'
       : error.message;
+    if(repeatsContext(contextEntries,attempt.problem))attempt.problem=contextEchoProblem;
   } finally {
     run.control.close();
     appendTerminalLine(run.terminal,now(),'Attempt '+task.status+'.');

@@ -5,12 +5,13 @@ import {spawn} from 'node:child_process';
 import {once} from 'node:events';
 import {randomUUID} from 'node:crypto';
 import {setTimeout as delay} from 'node:timers/promises';
-import {createOpenCode} from './opencode.mjs';
+import {approvedPrompt,createOpenCode} from './opencode.mjs';
 
 test('HTTP task context is reviewed for one scope and denied if revoked before dispatch',{timeout:20000},async t=>{
   const digest='a'.repeat(64),model='qwen3:1.7b',key='b'.repeat(64);
   const contextText='SYNTHETIC_CONTEXT_CANARY: Preserve the existing newline.';
   const providerBodies=[];
+  let nextProposal;
   let holdTags;
   const tags=JSON.stringify({models:[{name:model,size:1,digest}]});
   const provider=createServer(async(req,res)=>{
@@ -24,8 +25,10 @@ test('HTTP task context is reviewed for one scope and denied if revoked before d
       const bytes=[];
       for await(const chunk of req)bytes.push(chunk);
       providerBodies.push(JSON.parse(Buffer.concat(bytes)));
+      const proposal=nextProposal??{summary:'Synthetic proposal',content:'Revised example'};
+      nextProposal=undefined;
       return res.end(JSON.stringify({done:true,done_reason:'stop',prompt_eval_count:12,eval_count:6,
-        message:{content:JSON.stringify({summary:'Synthetic proposal',content:'Revised example'})}}));
+        message:{content:JSON.stringify(proposal)}}));
     }
     res.writeHead(404);res.end('{}');
   });
@@ -92,9 +95,22 @@ test('HTTP task context is reviewed for one scope and denied if revoked before d
   assert.equal(firstResult.status,'review',firstResult.attempts[0].problem);
   assert.equal(providerBodies.length,1);
   assert.equal(JSON.parse(providerBodies[0].messages[1].content).reviewedProjectContext,review.promptText);
+  assert.match(providerBodies[0].messages[0].content,/reviewedProjectContext/);
   assert.doesNotMatch(JSON.stringify(firstResult),/SYNTHETIC_CONTEXT_CANARY/);
   assert.equal((await json(path(first)+'/receipt')).available,true);
 
+  for(const field of ['summary','content','rawContent']) {
+    const echo=await draft(),echoReview=await preview(echo);
+    nextProposal={summary:'Synthetic proposal',content:'Revised example',[field]:'Echo: '+contextText};
+    await json(path(echo)+'/run',{...approval(echo),...selected,contextBindingDigest:echoReview.bindingDigest},202);
+    const rejected=await settled(echo);
+    assert.equal(rejected.status,'failed');
+    assert.equal(rejected.attempts[0].execution.phase,'settled');
+    assert.equal(rejected.attempts[0].artifact,null);
+    assert.match(rejected.attempts[0].problem,/repeated the selected project context/i);
+    assert.doesNotMatch(JSON.stringify(rejected),/SYNTHETIC_CONTEXT_CANARY/);
+  }
+  const emitted=providerBodies.length;
   const otherReview=await preview(second);
   const tagged=new Promise(resolve=>{holdTags=resolve;});
   await json(path(second)+'/run',{...approval(second),...selected,contextBindingDigest:otherReview.bindingDigest},202);
@@ -104,15 +120,25 @@ test('HTTP task context is reviewed for one scope and denied if revoked before d
   const held=await settled(second);
   assert.equal(held.status,'failed');assert.equal(held.attempts[0].execution.phase,'claimed');
   assert.match(held.attempts[0].problem,/Review the selected context again/);
-  assert.equal(providerBodies.length,1);
+  assert.equal(providerBodies.length,emitted);
   await preview(second,409);
   const plain=await draft();
   await json(path(plain)+'/run',approval(plain),202);
-  assert.equal((await settled(plain)).status,'review');assert.equal(providerBodies.length,2);
-  assert.equal(Object.hasOwn(JSON.parse(providerBodies[1].messages[1].content),'reviewedProjectContext'),false);
+  assert.equal((await settled(plain)).status,'review');assert.equal(providerBodies.length,emitted+1);
+  assert.equal(Object.hasOwn(JSON.parse(providerBodies.at(-1).messages[1].content),'reviewedProjectContext'),false);
+  assert.doesNotMatch(providerBodies.at(-1).messages[0].content,/reviewedProjectContext/);
   const contextual=await json(path(first)+'/receipt'),without=await json(path(plain)+'/receipt');
   assert.notEqual(contextual.run.inputRevision,without.run.inputRevision);
   assert.doesNotMatch(JSON.stringify(contextual),/SYNTHETIC_CONTEXT_CANARY/);
+});
+
+test('OpenCode adds the exact reviewed context to stdin prompt only when supplied',()=>{
+  const task={kind:'brief',request:'Synthetic brief request'};
+  const text='Approved synthetic content\nQuoted "value"';
+  const basic=approvedPrompt(task),reviewed=approvedPrompt(task,text);
+  assert.doesNotMatch(basic,/reviewedProjectContext/);
+  assert.ok(reviewed.startsWith(basic));
+  assert.deepEqual(JSON.parse(reviewed.split('\n').at(-1)),{reviewedProjectContext:text});
 });
 
 test('OpenCode rechecks context after asynchronous preparation and before starting the child',async()=>{

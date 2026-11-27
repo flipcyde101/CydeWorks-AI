@@ -17,6 +17,41 @@ function available(task,options) {
 }
 const charge=(attemptId,overrides={})=>({attemptId,amountMicros:1500,currency:'USD',evidence:'estimated',complete:true,...overrides});
 
+test('receipt input identity preserves legacy values and requires a complete context binding',()=>{
+  const task=acceptedTask(),attempt=task.attempts[0],a='a'.repeat(64),b='b'.repeat(64);
+  const input=['cydeworks.receipt.input.v1',task.kind,task.request,task.expected,task.filename,task.sourceHash];
+  const scope=[task.sourceHash,task.request,task.expected,task.kind,attempt.model,attempt.provider,
+    attempt.backend,attempt.approvedModelDigest];
+  const revision=parts=>'cwi1-'+sha(JSON.stringify(parts)).slice(0,32);
+  assert.equal(available(task).run.inputRevision,revision(input));
+  const withFields=(context,prompt,scopeHash=attempt.scopeHash)=>({...task,attempts:[{...attempt,
+    ...(context===undefined?{}:{contextBindingDigest:context}),...(prompt===undefined?{}:{contextPromptSha256:prompt}),scopeHash}]});
+  const contextual=withFields(a,b,sha(JSON.stringify([...scope,['projectContext',a,b]])));
+  assert.equal(available(contextual).run.inputRevision,revision([...input,['project-context',b]]));
+  const peer='c'.repeat(64);
+  const other={...withFields(a,peer,sha(JSON.stringify([...scope,['projectContext',a,peer]]))),id:'other-task'};
+  assert.equal(available(contextual).run.taskKey,available(other).run.taskKey);
+  assert.notEqual(available(contextual).run.inputRevision,available(other).run.inputRevision);
+  for(const [context,prompt] of [[a,undefined],[undefined,b],[null,b],['short',b],[a,null],[a,'short']]) {
+    const forged=withFields(context,prompt,sha(JSON.stringify([...scope,['projectContext',context,prompt]])));
+    assert.deepEqual(codes(adapt(forged)),['approved-input-mismatch']);
+    assert.deepEqual(codes(adapt(withFields(context,prompt))),['approved-input-mismatch']);
+  }
+});
+
+test('mixed context histories retain their attempts and are ineligible for cross-task comparisons',()=>{
+  const task=scenarios().failedThenAccepted,binding='a'.repeat(64),prompt='b'.repeat(64);
+  const attempt=task.attempts.at(-1);
+  const scope=[task.sourceHash,task.request,task.expected,task.kind,attempt.model,attempt.provider,
+    attempt.backend,attempt.approvedModelFingerprint,['projectContext',binding,prompt]];
+  Object.assign(attempt,{contextBindingDigest:binding,contextPromptSha256:prompt,
+    scopeHash:sha(JSON.stringify(scope))});
+  const {run}=available(task),other=available({...task,id:'other-task'}).run;
+  assert.equal(run.attempts.length,2);
+  assert.equal(run.taskKey,other.taskKey);
+  assert.notEqual(run.inputRevision,other.inputRevision);
+});
+
 test('an accepted run maps to one succeeded attempt with recorded acceptance',()=>{
   const {run,evidence}=available(acceptedTask());
   assert.deepEqual(Object.keys(run),['schemaVersion','runId','taskKey','inputRevision','accepted','attemptsComplete','attempts']);
