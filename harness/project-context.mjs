@@ -599,6 +599,8 @@ function entryKey(projectId, entryId) {
 
 export class ProjectContextLibrary {
   #clock;
+  // Trusted host callback for validated entry changes, before memory changes.
+  #commitEntry;
   #entries;
   #projectEntryCounts;
   #templates;
@@ -608,11 +610,13 @@ export class ProjectContextLibrary {
   #observedTime = 0;
   #busy;
 
-  constructor({ clock = () => Date.now() } = {}) {
+  constructor({ clock = () => Date.now(), commitEntry } = {}) {
     if (typeof clock !== 'function') {
       fail('clock must be a function.');
     }
     this.#clock = clock;
+    if(commitEntry!==undefined&&typeof commitEntry!=='function')fail('commitEntry must be a function.');
+    this.#commitEntry=commitEntry;
     this.#entries = new Map();
     this.#projectEntryCounts = new Map();
     this.#templates = new Map();
@@ -785,6 +789,7 @@ export class ProjectContextLibrary {
     record.revisionId = computeRevisionId(record);
     record.approvalDigest = computeApprovalDigest(record);
 
+    this.#commitEntry?.('registerEntry', input);
     this.#entries.set(key, record);
     this.#projectEntryCounts.set(projectId, projectCount + 1);
     return cloneEntrySnapshot(record, now);
@@ -836,6 +841,7 @@ export class ProjectContextLibrary {
     }
 
     const hadApproval = existing.approval !== null || existing.previousApprovalInvalidated;
+    this.#commitEntry?.('proposeEntryVersion', input);
     existing.revisionNumber += 1;
     existing.purposeLabel = purposeLabel;
     existing.content = content;
@@ -906,6 +912,7 @@ export class ProjectContextLibrary {
       fail('Approval expiresAt must be in the future.');
     }
 
+    this.#commitEntry?.('approveEntry', input);
     this.#approvalSequence += 1;
     record.approval = {
       approvalId: `appr-${this.#approvalSequence}`,
@@ -941,6 +948,7 @@ export class ProjectContextLibrary {
     }
 
     if (!record.revoked) {
+      this.#commitEntry?.('revokeEntry', input);
       record.revoked = true;
       record.revokedAt = now;
       record.revokedBy = revokedBy;

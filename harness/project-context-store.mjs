@@ -18,8 +18,10 @@ export function openStoredProjectContext(db,{clock=Date.now}={}) {
     ) STRICT;
     INSERT INTO project_context_checkpoint VALUES (1,0,0) ON CONFLICT(id) DO NOTHING;
   `);
-  let observedAt=0;
-  const library=createProjectContextLibrary({clock:()=>observedAt});
+  let observedAt=0,replaying=true;
+  const library=createProjectContextLibrary({clock:()=>observedAt,commitEntry(operation,input){
+    if(!replaying)commit(operation,input);
+  }});
   const checkpoint=db.prepare('SELECT sequence,observed_at FROM project_context_checkpoint WHERE id=1');
   const append=db.prepare('INSERT INTO project_context_events VALUES (?,?,?,?)');
   const advance=db.prepare(`UPDATE project_context_checkpoint
@@ -41,6 +43,7 @@ export function openStoredProjectContext(db,{clock=Date.now}={}) {
   } catch {
     throw badJournal();
   }
+  replaying=false;
 
   let unavailable=false;
   function setCheckpoint(nextSequence,nextTime) {
@@ -59,49 +62,45 @@ export function openStoredProjectContext(db,{clock=Date.now}={}) {
         setCheckpoint(sequence,now);
         observedAt=now;
       }
-    } catch {throw storageFailure();}
+    } catch {
+      unavailable=true;
+      throw storageFailure();
+    }
   }
-  function read(operation,input) {
+  function run(operation,input) {
     observe();
     return library[operation](input);
   }
-  function write(operation,input) {
-    observe();
-    const payload=JSON.stringify(input);
+  function commit(operation,input) {
     const nextSequence=sequence+1;
-    let opened=false,validating=false,applied=false;
+    let opened=false,committing=false;
     try {
       db.exec('BEGIN IMMEDIATE');
       opened=true;
-      append.run(nextSequence,observedAt,operation,payload);
+      append.run(nextSequence,observedAt,operation,JSON.stringify(input));
       setCheckpoint(nextSequence,observedAt);
-      validating=true;
-      const result=library[operation](JSON.parse(payload));
-      validating=false;
-      applied=true;
+      committing=true;
       db.exec('COMMIT');
       sequence=nextSequence;
-      return result;
-    } catch(error) {
+    } catch {
       if(opened) {
         try {db.exec('ROLLBACK');}
         catch {unavailable=true;}
       }
-      // A failed or uncertain commit after applying the change invalidates
-      // this in-memory copy. A restart can replay committed storage.
-      if(applied)unavailable=true;
-      if(validating&&!unavailable)throw error;
+      // An uncertain commit may differ from memory. Resume only after
+      // replaying the committed journal in a new instance.
+      if(committing)unavailable=true;
       throw storageFailure();
     }
   }
   return Object.freeze({
-    registerEntry:input=>write('registerEntry',input),
-    proposeEntryVersion:input=>write('proposeEntryVersion',input),
-    approveEntry:input=>write('approveEntry',input),
-    revokeEntry:input=>write('revokeEntry',input),
-    getEntry:input=>read('getEntry',input),
-    listEntries:input=>read('listEntries',input),
-    previewRunContext:input=>read('previewRunContext',input),
-    resolveRunContext:input=>read('resolveRunContext',input),
+    registerEntry:input=>run('registerEntry',input),
+    proposeEntryVersion:input=>run('proposeEntryVersion',input),
+    approveEntry:input=>run('approveEntry',input),
+    revokeEntry:input=>run('revokeEntry',input),
+    getEntry:input=>run('getEntry',input),
+    listEntries:input=>run('listEntries',input),
+    previewRunContext:input=>run('previewRunContext',input),
+    resolveRunContext:input=>run('resolveRunContext',input),
   });
 }

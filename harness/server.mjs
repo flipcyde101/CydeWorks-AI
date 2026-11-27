@@ -135,7 +135,6 @@ const now = () => new Date().toISOString();
 const hash = value => createHash('sha256').update(value).digest('hex');
 const providers = {fixture, ollama, opencode};
 let contextStore;
-try {contextStore=openStoredProjectContext(db);} catch { /* Keep unrelated workspace functions accessible. */ }
 let active;
 
 function save(task, event) {
@@ -148,6 +147,10 @@ function fail(status, message) {
   throw Object.assign(Error(message), {status});
 }
 function projectContext() {
+  if(contextStore===undefined) {
+    try {contextStore=openStoredProjectContext(db);}
+    catch {contextStore=null;}
+  }
   if(!contextStore)fail(503,'Project context storage is unavailable.');
   return contextStore;
 }

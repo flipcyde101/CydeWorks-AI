@@ -82,3 +82,65 @@ test('a storage failure leaves the previous approval intact and a truncated jour
   db.exec('DELETE FROM project_context_events WHERE sequence=(SELECT max(sequence) FROM project_context_events)');
   assert.throws(()=>openStoredProjectContext(db,{clock:()=>1000}),/reviewed context journal/i);
 });
+
+test('a lost clock checkpoint acknowledgement cannot revive a binding after observed expiry',async t=>{
+  const {openStoredProjectContext}=await import('./project-context-store.mjs');
+  const db=new DatabaseSync(':memory:');
+  t.after(()=>db.close());
+  let now=1000,loseAck=false;
+  const intercepted={exec:sql=>db.exec(sql),prepare(sql){
+    const statement=db.prepare(sql);
+    if(!sql.startsWith('UPDATE project_context_checkpoint'))return statement;
+    return {run(...args){
+      const result=statement.run(...args);
+      if(loseAck)throw Error('Synthetic lost checkpoint acknowledgement');
+      return result;
+    }};
+  }};
+  const store=openStoredProjectContext(intercepted,{clock:()=>now});
+  store.approveEntry({...approval(store.registerEntry(createInput())),expiresAt:1020});
+  const preview=store.previewRunContext(query);
+  now=1020;loseAck=true;
+  assert.throws(()=>store.previewRunContext(query),/context storage/i);
+  now=1000;loseAck=false;
+  assert.throws(()=>store.resolveRunContext({...query,expectedBindingDigest:preview.bindingDigest}),/context storage/i);
+  assert.equal(openStoredProjectContext(db,{clock:()=>now}).listEntries({projectId})[0].status,'expired');
+});
+
+test('input rejected by context validation is never passed to journal insertion',async t=>{
+  const {openStoredProjectContext}=await import('./project-context-store.mjs');
+  const db=new DatabaseSync(':memory:');
+  t.after(()=>db.close());
+  let insertCalls=0;
+  const intercepted={exec:sql=>db.exec(sql),prepare(sql){
+    const statement=db.prepare(sql);
+    if(!sql.startsWith('INSERT INTO project_context_events'))return statement;
+    return {run(...args){insertCalls++;return statement.run(...args);}};
+  }};
+  const store=openStoredProjectContext(intercepted,{clock:()=>1000});
+  const invalid={...createInput(),content:'Bearer SYNTHETIC_FIXTURE_ONLY'};
+  assert.throws(()=>store.registerEntry(invalid),/credential material/);
+  assert.equal(insertCalls,0);
+  assert.equal(store.listEntries({projectId}).length,0);
+  store.registerEntry(createInput());
+  assert.equal(insertCalls,1);
+});
+
+test('an uncertain entry commit invalidates the running store until committed state can be replayed',async t=>{
+  const {openStoredProjectContext}=await import('./project-context-store.mjs');
+  const db=new DatabaseSync(':memory:');
+  t.after(()=>db.close());
+  let loseAck=false;
+  const intercepted={prepare:sql=>db.prepare(sql),exec(sql){
+    db.exec(sql);
+    if(sql==='COMMIT'&&loseAck)throw Error('Synthetic lost commit acknowledgement');
+  }};
+  const store=openStoredProjectContext(intercepted,{clock:()=>1000});
+  store.approveEntry(approval(store.registerEntry(createInput())));
+  const preview=store.previewRunContext(query);
+  loseAck=true;
+  assert.throws(()=>store.revokeEntry({projectId,entryId:'format',revokedBy:'owner-local'}),/context storage/i);
+  assert.throws(()=>store.resolveRunContext({...query,expectedBindingDigest:preview.bindingDigest}),/context storage/i);
+  const restored=openStoredProjectContext(db,{clock:()=>1000});
+  assert.equal(restored.listEntries({projectId})[0].status,'revoked');
+});
