@@ -155,13 +155,16 @@ for (const [label, provider, inputMode, connection, needsReconcile, useDelta] of
   ['a fixture with ordinary controls', 'fixture', 'readonly', 'connected', false, false],
   ['OpenCode during reconnect', 'opencode', 'scoped', 'reconnecting', false, false],
   ['OpenCode awaiting saved-state reconciliation', 'opencode', 'scoped', 'connected', true, false],
+  ['scoped controls with no attempts array', undefined, 'scoped', 'connected', false, true],
+  ['ordinary controls with a non-array attempts value', null, 'readonly', 'connected', false, false],
 ]) {
   test('running-task polling chooses the correct read for ' + label, async () => {
     const requestLog = [];
     const control = {attemptId: 'attempt-2', inputMode};
     const previous = {
       id: 'fixed', status: 'running', version: 2,
-      attempts: [{provider: 'fixture'}, {provider}],
+      ...(provider === undefined ? {} : {attempts: provider === null ? {provider: 'opencode'}
+        : [{provider: 'fixture'}, {provider}]}),
       live: {control, terminal: [{seq: 8, text: 'previous'}]},
     };
     const saved = {...previous, version: 3};
