@@ -22,6 +22,7 @@ export const ADAPTER_METHODS = Object.freeze({
   createTask: ['existing', 'POST /api/tasks', 'The host requires a title. The candidate sends a neutral default when none is given.'],
   updateScope: ['existing', 'POST /api/tasks/:id/scope', 'Draft only.'],
   listRoutes: ['existing', 'GET /api/models', 'Carries revision, per-route revision, observedAt and a 30 second expiresAt. Map every host material fact into the route view under its host name (id, engine, backend, endpoint, digest or fingerprint as identity, bytes, quantization, remote, cloudDisabled, readiness.eligible, readiness.reason) so approval can compare them when a revision is absent. Evidence is usable only while observedAt <= now < expiresAt. No suggestion field.'],
+  autoRoute: ['existing', 'GET or POST /api[/tasks/:id]/auto-route', 'Read or recheck direct entitlement evidence. POST accepts an empty object; session revocation discards late replies. Does not dispatch a task.'],
   refreshRoutes: ['existing', 'GET /api/models', 'Same read. A refresh that changes no material fact keeps an approval.'],
   run: ['existing', 'POST /api/tasks/:id/run',
     'Keyed body {requestId, version, sourceHash, approve, model, engine, backend, modelDigest or modelFingerprint, routeRevision}, built only from the captured approval. routeRevision is the selected route revision.'],

@@ -318,6 +318,10 @@ export function createHttpAdapter({base = '', fetchImpl = globalThis.fetch?.bind
       return {filename, bytes, sha256: computed, byteLength: bytes.length, format};
     },
 
+    autoRoute: (taskId, refresh = false) => {
+      const path=(taskId ? taskPath(taskId) : '/api') + '/auto-route';
+      return refresh ? post(path, {}) : get(path);
+    },
     readiness: async taskId => {
       const id = taskId ?? (await get('/api/tasks')).tasks?.find(task=>task.workflow!=='qualified-two-file')?.id;
       return id ? get(taskPath(id) + '/readiness') : null;

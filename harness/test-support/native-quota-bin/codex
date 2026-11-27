@@ -1,0 +1,18 @@
+#!/usr/bin/env node
+import assert from 'node:assert/strict';
+import {createInterface} from 'node:readline';
+
+assert.deepEqual(process.argv.slice(2), ['app-server', '--listen', 'stdio://']);
+const methods = ['initialize', 'initialized', 'account/read', 'account/rateLimits/read'];
+let index = 0;
+for await (const line of createInterface({input: process.stdin})) {
+  const request = JSON.parse(line);
+  assert.equal(request.method, methods[index++]);
+  if (request.method === 'initialized') continue;
+  const result = request.method === 'initialize' ? {} : request.method === 'account/read'
+    ? {account: {type: 'chatgpt', email: 'private-fixture@example.invalid'}}
+    : {rateLimitsByLimitId: {codex: {limitId: 'codex', primary: {
+      windowDurationMins: 10080, usedPercent: 29, resetsAt: Math.floor(Date.now() / 1000) + 7 * 86400,
+    }}}};
+  process.stdout.write(JSON.stringify({id: request.id, result}) + '\n');
+}

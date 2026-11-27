@@ -1,7 +1,7 @@
 [
   {
     "file": "app.js",
-    "sha256": "fcf9dc17dfc096d7f172c39cc4fc8b06281a0156ed0b30e3364330b871217e47"
+    "sha256": "a2319f96104e8fd933c1b6c35b1c684152209513545d0be45f7c071e50d3a6c2"
   },
   {
     "file": "favicon.svg",
@@ -13,11 +13,11 @@
   },
   {
     "file": "adapters/contract.js",
-    "sha256": "46df97f279bae33785e003900294cccb9446d4b28bf55eb1e147ac07d8028cab"
+    "sha256": "37f68a7062b6854336141405d48c550eab61e784d0815426dc1f53d09b1a4ca1"
   },
   {
     "file": "adapters/http.js",
-    "sha256": "c26d44c2d78bd82c01411d1a164cbda3f05c603cc5cef33613836f21de3d0e3b"
+    "sha256": "cc1bb026876164f5241a9a403d84086813e257d5b9e30eab02519fc0c4059f6c"
   },
   {
     "file": "adapters/slots.js",
@@ -133,7 +133,7 @@
   },
   {
     "file": "views/connections.js",
-    "sha256": "4c5db6aa1a434b0f2d59cda21c4984be3bad914f1a7a5ce5d6ebd8431c7cdcba"
+    "sha256": "ff5d4db26cc9a2c1e32fa477e2bddf1e9ed4496472ebfee56402b809baffad8f"
   },
   {
     "file": "views/data.js",
@@ -153,7 +153,7 @@
   },
   {
     "file": "views/task.js",
-    "sha256": "30a77dc855ea892a3198b74d18a7b5afc5e271d65b69df2c1c1698c38c1a156f"
+    "sha256": "bf3934e1c00dba2a9ad5e72de54f82c464b5ed0ea42380febdcb2ff12ad88721"
   },
   {
     "file": "views/usage.js",
@@ -166,5 +166,9 @@
   {
     "file": "views/qualified.js",
     "sha256": "faa01b04060d8f368d73d0f4fcccb4c8a7fa0cf96b07077775a8a8fe564ce9b1"
+  },
+  {
+    "file": "views/auto-route.js",
+    "sha256": "bb360ddff25a3ab6a204d640fa11f3b029759de356558eca74586e6305fd66e6"
   }
 ]
