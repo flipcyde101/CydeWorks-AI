@@ -385,7 +385,7 @@ test('Work keeps invisible formatting and invalid grouping from fabricating lite
 
 test('Work calculates reported budget differences and delivery totals from selected source amounts',()=>{
   const prepared=briefPrompt.prepareWorkCitedBrief('Budget was $12,000. Reported spend was $11,450.\nThe conference invoice for $900 is pending.',
-    'Explain the variance for the owner.');
+    'Calculate the budget total.');
   assert.match(prepared.instructions,/M1 = \$12,000 \[1\]/);
   const items=prepared.draft.responseFormat.schema.properties.calculations.items;
   assert.equal(items.additionalProperties,false);
@@ -401,6 +401,43 @@ test('Work calculates reported budget differences and delivery totals from selec
     'Compare the rental options.');
   const delivery=run(draft,[{text:'Option B includes delivery.',refs:['2']}],[{operation:'sum',left:'M1',right:'M2'}]);
   assert.match(delivery.content,/\$120 plus \$35 = \$155 \[1\]/);
+});
+
+test('Work supplies a requested budget variance even when the model returns source facts only',()=>{
+  const source='Q2 travel budget was $12,000. Reported spend is $11,450 through May 31.\n'+
+    'One June conference invoice for $900 is not yet in the report.\n'+
+    'Finance wants a revised forecast before reopening discretionary travel.';
+  const facts=JSON.stringify({points:[
+    {text:'The travel budget was $12,000, with $11,450 reported through May 31.',refs:['1']},
+    {text:'A conference invoice for $900 is not yet included in the report.',refs:['2']},
+    {text:'Finance requires a revised forecast before discretionary travel can reopen.',refs:['3']},
+  ],projection:null});
+  const {draft}=briefPrompt.prepareWorkCitedBrief(source,'Explain the variance for the owner.');
+  assert.equal(draft.responseFormat.schema.properties.projection.type,'null');
+  assert.equal(draft.responseFormat.schema.properties.calculations,undefined);
+  const artifact=briefPrompt.renderWorkCitedArtifact(facts,draft);
+  assert.match(artifact.content,/\$550 below the limit \[1\]/);
+  assert.match(artifact.content,/\$12,350, \$350 above the limit \[1\]\[2\]/);
+  const authored=JSON.stringify({points:[{text:'The projected spend after the invoice is $12,000.',refs:['1','2']}],projection:null});
+  const grounded=briefPrompt.renderWorkCitedArtifact(authored,draft);
+  assert.doesNotMatch(grounded.content,/The projected spend after the invoice is/);
+  assert.match(grounded.content,/If the invoice applies to this budget/);
+  const status=briefPrompt.prepareWorkCitedBrief(source,'Report the finance status.');
+  assert.doesNotMatch(briefPrompt.renderWorkCitedArtifact(facts,status.draft).content,/\$550|\$12,350/);
+  const uncertain=briefPrompt.prepareWorkCitedBrief(source.replace('One June conference','Alex said one June conference'),
+    'Explain the variance for the owner.');
+  assert.equal(uncertain.draft.hostProjection,undefined);
+  const differentNote=source.replace('One June conference','Alex said one June conference')+'\nAn earlier fee was $900.';
+  assert.equal(briefPrompt.prepareWorkCitedBrief(differentNote,'Explain the variance for the owner.').draft.hostProjection,undefined);
+  const duplicateRole=source.replace('One June conference invoice for $900 is not yet in the report.','Reported spend is $900.');
+  assert.equal(briefPrompt.prepareWorkCitedBrief(duplicateRole,'Explain the variance for the owner.').draft.hostProjection,undefined);
+  for(const mismatched of [source+'\nThe pending conference invoice belongs to a different budget.',
+    source.replace('$12,000. Reported spend','$12,000.\nReported spend'),
+    source.replace('One June conference','Alex believes the June conference')])
+    assert.equal(briefPrompt.prepareWorkCitedBrief(mismatched,'Explain the variance for the owner.').draft.hostProjection,undefined);
+  const qualification=briefPrompt.buildCitedBriefPrompt({taskText:'Explain the variance.',allowProjection:true,
+    sourceText:source.split('\n').map((line,index)=>'['+(index+1)+'] '+line).join('\n')});
+  assert.equal(qualification.responseFormat.schema.properties.projection.anyOf[1].additionalProperties,false);
 });
 
 test('Work rejects unbound calculations and never replaces cited points with arithmetic',()=>{

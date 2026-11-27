@@ -295,18 +295,23 @@ export function buildCitedBriefPrompt({taskText,sourceText,allowProjection=false
   return Object.freeze({...draft,prompt});
 }
 
+const projectionRoles=Object.freeze(['limit','reported','pending']);
+
+function selectProjectionInputs(amounts) {
+  return amounts.length===projectionRoles.length&&projectionRoles.every(role=>amounts.some(item=>item.role===role))
+    ? Object.freeze(Object.fromEntries(amounts.map(item=>[item.role,item]))) : null;
+}
+
 function citedBriefDraft(notes,evidence,amounts) {
   const sourceIds=Object.freeze([...notes.keys()]);
   const attributedSourceIds=Object.freeze([...new Set(evidence
     .filter(({text})=>/\b(?:wrote|said|reported|stated|claimed)\s+that\b/i.test(text))
     .map(({sourceId})=>String(sourceId)))]);
-  const roles=['limit','reported','pending'];
-  const projectionInputs=amounts.length===roles.length&&roles.every(role=>amounts.some(item=>item.role===role))
-    ? Object.freeze(Object.fromEntries(amounts.map(item=>[item.role,item]))) : null;
+  const projectionInputs=selectProjectionInputs(amounts);
   const projectionSchema=projectionInputs===null?{type:'null'}:{anyOf:[
     {type:'null'},
-    {type:'object',required:roles,additionalProperties:false,
-      properties:Object.fromEntries(roles.map(role=>[role,{enum:[projectionInputs[role].id]}]))},
+    {type:'object',required:projectionRoles,additionalProperties:false,
+      properties:Object.fromEntries(projectionRoles.map(role=>[role,{enum:[projectionInputs[role].id]}]))},
   ]};
   const responseFormat={type:'json_object',schema:{
     type:'object',required:['points','projection'],additionalProperties:false,
@@ -365,6 +370,15 @@ export function prepareWorkCitedBrief(source,request) {
   const draft=recommendation===null?basis:Object.freeze({...basis,recommendation});
   const inputs=workCalculationInputs(request,source,notes,draft.attributedSourceIds);
   if(!inputs)return {draft,numberedLines,instructions:WORK_BRIEF_INSTRUCTIONS};
+  if(/\bvariance\b/i.test(request)){
+    const verifiedAmounts=Object.values(inputs);
+    const hostProjection=selectProjectionInputs(indexedDollarAmounts(notes).filter(amount=>
+      verifiedAmounts.some(input=>input.sourceId===amount.sourceId&&input.cents===amount.cents)));
+    const competingScope=/\b(?:another|different|other|separate|unrelated)\s+(?:[a-z-]+\s+){0,2}(?:budget|account|report)\b/i.test(source);
+    if(hostProjection&&hostProjection.limit.sourceId===hostProjection.reported.sourceId&&!competingScope&&
+       evidence.every(({text})=>!forbiddenCitedText.test(text)))return {draft:Object.freeze({...draft,hostProjection}),numberedLines,
+      instructions:WORK_BRIEF_INSTRUCTIONS+'\nThe workspace calculates the variance. Return the source facts and conditions.'};
+  }
   const operand={enum:Object.keys(inputs)};
   const calculationSchema={type:'array',maxItems:2,items:{type:'object',additionalProperties:false,
     required:['operation','left','right'],properties:{operation:{enum:['sum','difference']},left:operand,right:operand}}};
@@ -392,7 +406,7 @@ function workCalculationInputs(request,source,notes,attributedSourceIds) {
   const amounts=[];
   for(const [sourceId,note] of notes) {
     const statements=note.replace(/(^|[.!?]\s+)(?:the\s+)?reported spend\b/gi,'$1');
-    if(attributedSourceIds.includes(sourceId)||/\b(?:according to|wrote|said|stated|claimed|estimated|quoted|reported)\b/i.test(statements)||
+    if(attributedSourceIds.includes(sourceId)||/\b(?:according to|wrote|said|stated|claimed|estimated|quoted|reported|believes?|believed|thinks?|thought|suspects?|suspected|assumes?|assumed)\b/i.test(statements)||
         /\b(?:per|each|hourly|daily|weekly|monthly|annually|an hour|a day|a week|a month|a year)\b|\/\s*[\p{L}\p{Nd}]/iu.test(note)||
         /\$[\p{Nd}.,\p{Zs}]+\s+(?:a|an)\s+\p{L}/iu.test(note))continue;
     for(const value of new Set(quantities(note))) {
@@ -418,7 +432,7 @@ function compareToLimit(balanceCents) {
   return formatDollars(Math.abs(balanceCents))+(balanceCents<0?' above the limit':' below the limit');
 }
 
-function renderSourceProjection(value, inputs) {
+function renderSourceProjection(value, inputs,{conditionalInvoice}={}) {
   const invalid=()=>Error('Invalid cited brief projection.');
   if(value!==null&&(!inputs||!value||Array.isArray(value)||Object.keys(value).length!==3||
      Object.keys(inputs).some(role=>value[role]!==inputs[role].id)))throw invalid();
@@ -428,9 +442,10 @@ function renderSourceProjection(value, inputs) {
   const projectedTotalCents=reported.cents+pending.cents;
   const projectedBalanceCents=limit.cents-projectedTotalCents;
   const citations=(...items)=>[...new Set(items.map(item=>item.sourceId))].map(id=>'['+id+']').join('');
+  const adding=conditionalInvoice?'If the invoice applies to this budget, adding ':'Adding ';
   const text=[
     '- Comparing '+reported.label+' reported with the '+limit.label+' limit gives '+compareToLimit(reportedBalanceCents)+' '+citations(limit,reported)+'.',
-    '- Adding '+pending.label+' would bring the total to '+formatDollars(projectedTotalCents)+', '+compareToLimit(projectedBalanceCents)+' '+citations(limit,reported,pending)+'.',
+    '- '+adding+pending.label+' would bring the total to '+formatDollars(projectedTotalCents)+', '+compareToLimit(projectedBalanceCents)+' '+citations(limit,reported,pending)+'.',
   ].join('\n');
   return {text,reportedBalanceCents,projectedTotalCents,projectedBalanceCents,requiresHumanReview:true};
 }
@@ -523,6 +538,8 @@ export function renderWorkCitedArtifact(response,draft) {
       content:draft.recommendation+'\n'+draft.sourceEvidence};
   }
   if(proposedAnswer===null)throw Error('The model did not provide a cited answer.');
+  const hostProjection=renderSourceProjection(null,draft.hostProjection,{conditionalInvoice:true});
   return {summary:'Source-linked brief. Check each statement against its cited lines.',
-    content:calculated?proposedAnswer+'\n'+calculated:proposedAnswer};
+    content:hostProjection?draft.sourceEvidence+'\n'+hostProjection.text:
+      [proposedAnswer,calculated].filter(Boolean).join('\n')};
 }
