@@ -5,7 +5,7 @@ import {projectSubscriptionQuotaEvidence} from './subscription-quota-evidence.mj
 import {recommendSubscriptionRoute} from './subscription-route-recommendation.mjs';
 
 const source = 'codex-app-server';
-const binding = {provider: 'codex', account: 'default', pool: 'codex', bindingKey: 'codex-included'};
+const binding = {provider: 'codex', account: 'default', pool: 'codex', bindingKey: 'codex-included', requireWindows: true};
 const ttlMs = 300_000;
 const cooldownMs = 60_000;
 const maxOutput = 256 * 1024;
