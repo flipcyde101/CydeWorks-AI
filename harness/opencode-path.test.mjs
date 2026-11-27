@@ -89,10 +89,11 @@ test('the OpenCode route renders only an independently cited brief from its atta
         capture.destination=endpoint;
         return {endpoint:'http://127.0.0.1:45678',token:'synthetic-token',close:async()=>{}};
       },
-      spawnProcess:(_file,args)=>{
+      spawnProcess:(_file,args,options)=>{
         const child=new EventEmitter();
         child.stdin=new PassThrough();child.stdout=new PassThrough();child.stderr=new PassThrough();child.kill=()=>{};
         capture.args=args;capture.prompt='';
+        capture.config=JSON.parse(options.env.OPENCODE_CONFIG_CONTENT);
         child.stdin.on('data',chunk=>{capture.prompt+=chunk.toString();});
         setImmediate(()=>{
           child.stdout.write(JSON.stringify({type:'text',part:{text:response}})+'\n');
@@ -109,6 +110,7 @@ test('the OpenCode route renders only an independently cited brief from its atta
   assert.equal(result.artifact.content,'- The gate is closed [1].\n- Pat will reopen it after review [2].');
   assert.equal(result.settled,true);
   assert.equal(capture.brokerOptions.responseFormat,undefined);
+  assert.equal(capture.args.includes('--agent'),false);
   assert.equal(capture.source,'[1] The gate is closed.\n[2] Pat will reopen it after review.');
   assert.match(capture.prompt,/points and projection/);
   assert.match(capture.prompt,/Summarize without adding actions/);
@@ -125,13 +127,22 @@ test('the OpenCode route renders only an independently cited brief from its atta
   assert.equal(capture.destination,'http://127.0.0.1:12349');
   assert.equal(capture.brokerOptions.responseFormat.type,'json_object');
   assert.deepEqual(capture.brokerOptions.responseFormat.schema.properties.points.items.properties.refs.items.enum,['1','2']);
+  assert.equal(capture.args[capture.args.indexOf('--agent')+1],'cydeworks-brief');
+  assert.equal(capture.config.agent['cydeworks-brief'].mode,'primary');
+  assert.equal(capture.config.agent['cydeworks-brief'].prompt,
+    'Produce the approved source-grounded brief using the attached reference and required output format.');
+  assert.deepEqual(capture.config.permission,{'*':'deny',external_directory:'deny'});
+  assert.match(capture.prompt,/Summarize without adding actions/);
+  assert.match(capture.prompt,/points and projection/);
+  assert.doesNotMatch(capture.prompt,/The gate is closed/);
 });
 
 test('OpenCode sends a selected llama.cpp route to its configured loopback endpoint',async()=>{
   const candidate=resolve('synthetic-opencode.exe');
-  let configuration,closed=false;
-  const spawnProcess=(_file,_args,options)=>{
+  let configuration,invocation,closed=false;
+  const spawnProcess=(_file,args,options)=>{
     configuration=JSON.parse(options.env.OPENCODE_CONFIG_CONTENT);
+    invocation=args;
     const child=new EventEmitter();
     child.stdin=new PassThrough();child.stdout=new PassThrough();child.stderr=new PassThrough();child.kill=()=>{};
     setImmediate(()=>{
@@ -146,6 +157,7 @@ test('OpenCode sends a selected llama.cpp route to its configured loopback endpo
     brokerFactory:async(target,options)=>{
       assert.equal(target,'http://127.0.0.1:8080');
       assert.equal(options.model,'synthetic');
+      assert.equal(options.responseFormat,undefined);
       return {endpoint:'http://127.0.0.1:45678',token:'synthetic-token',close:async()=>{closed=true;}};
     },
     llamaProvider:{endpoint:'http://127.0.0.1:8080',models:async()=>[]}});
@@ -154,5 +166,7 @@ test('OpenCode sends a selected llama.cpp route to its configured loopback endpo
   assert.equal(configuration.provider['harness-ollama'].options.baseURL,'http://127.0.0.1:45678/v1');
   assert.equal(configuration.provider['harness-ollama'].options.headers['x-cydeworks-local'],'synthetic-token');
   assert.equal(configuration.permission['*'],'deny');
+  assert.equal(configuration.agent,undefined);
+  assert.equal(invocation.includes('--agent'),false);
   assert.equal(closed,true);
 });

@@ -167,8 +167,9 @@ export function createOpenCode({executablePath=executable,workspaceRoot=root,io=
     await io.writeFile(input,source,{flag:'wx'});
     const endpoint=task.backend==='llamacpp'?llamaProvider.endpoint:ollamaEndpoint;
     if(!endpoint)throw Error('The selected local model endpoint is unavailable.');
+    const briefAgent=task.backend==='llamacpp'&&cited?'cydeworks-brief':null;
     const broker=await brokerFactory(endpoint,{signal,model:task.model,
-      ...(task.backend==='llamacpp'&&cited?{responseFormat:cited.draft.responseFormat}:{})});
+      ...(briefAgent?{responseFormat:cited.draft.responseFormat}:{})});
     try {
       const config={
         enabled_providers:['harness-ollama'],model,small_model:model,autoupdate:false,share:'disabled',
@@ -179,6 +180,8 @@ export function createOpenCode({executablePath=executable,workspaceRoot=root,io=
             options:{reasoningEffort:'none',reasoning_effort:'none'}}},
         }},
       };
+      if(briefAgent)config.agent={[briefAgent]:{mode:'primary',
+        prompt:'Produce the approved source-grounded brief using the attached reference and required output format.'}};
       const env=Object.fromEntries(['PATH','PATHEXT','SystemRoot','WINDIR','ComSpec'].filter(key=>process.env[key]).map(key=>[key,process.env[key]]));
       for (const key of ['HOME','USERPROFILE','APPDATA','LOCALAPPDATA','TEMP','TMP','XDG_CONFIG_HOME','XDG_DATA_HOME','XDG_CACHE_HOME','XDG_STATE_HOME']) {
         env[key]=resolve(dir,key);
@@ -189,7 +192,8 @@ export function createOpenCode({executablePath=executable,workspaceRoot=root,io=
         OPENCODE_DISABLE_DEFAULT_PLUGINS:'true',OPENCODE_DISABLE_LSP_DOWNLOAD:'true',
         OPENCODE_DISABLE_NONINTERACTIVE_TTY:'true'});
       signal.throwIfAborted();
-      const child=spawnProcess(candidate,['run','--pure','--format','json','--model',model,'--file',input,'--title','CydeWorks AI approved task'],{
+      const child=spawnProcess(candidate,['run','--pure','--format','json','--model',model,
+        ...(briefAgent?['--agent',briefAgent]:[]),'--file',input,'--title','CydeWorks AI approved task'],{
         cwd:dir,env,windowsHide:true,stdio:['pipe','pipe','pipe'],
       });
       // Keep the approved request out of the operating system's command-line listing.
