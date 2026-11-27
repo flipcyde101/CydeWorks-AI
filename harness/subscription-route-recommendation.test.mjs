@@ -375,3 +375,60 @@ test('local recommendations remain unchanged with valid report input', () => {
   assert.equal(plan.executionAuthorized, false);
   assert.equal(projectionDigest, projected.projectionDigest);
 });
+
+
+test('malformed inputs always return a fixed hold with no approval authority', () => {
+  const expected = {
+    decision: 'ask',
+    recommendedRouteId: null,
+    recheckAtMs: null,
+    waitDurationMs: null,
+    recheckRecommended: false,
+    executionAuthorized: false,
+    approvalBoundary: {
+      executionAuthorized: false,
+      authorityScope: 'recommendation-only',
+      recommendationGrantsApproval: false,
+      existingApprovalPresent: false,
+      existingApprovalRouteId: null,
+      matchesExistingApprovalRoute: false,
+      existingApprovalMutated: false,
+      requiresExplicitApproval: true,
+    },
+    reasonCodes: ['INVALID_SUBSCRIPTION_ROUTE_INPUT'],
+    rankedRouteIds: [],
+    routeEvaluations: [],
+    poolSummaries: [],
+    projectionDigest: null,
+  };
+  const badReport = { ...fixture(), report: null };
+  for (const input of [undefined, null, 0, [], badReport]) {
+    assert.deepEqual(recommendSubscriptionRoute(input), expected);
+  }
+
+  let inspections = 0;
+  const wrapped = new Proxy(fixture(), {
+    getPrototypeOf() {
+      inspections++;
+      return Object.prototype;
+    },
+  });
+  assert.deepEqual(recommendSubscriptionRoute(wrapped), expected);
+  assert.equal(inspections, 0);
+});
+
+test('the bridge accepts ordinary and null-prototype host records only', () => {
+  const input = fixture();
+  const wrap = (record) => Object.assign(Object.create(null), record);
+  const expected = recommendSubscriptionRoute(input);
+  assert.equal(expected.decision, 'recommend');
+  assert.deepEqual(recommendSubscriptionRoute(wrap({
+    ...input,
+    plannerInput: wrap(input.plannerInput),
+    projectionOptions: wrap(input.projectionOptions),
+    unitSelections: input.unitSelections.map(wrap),
+  })), expected);
+
+  const customPrototype = Object.assign(Object.create({ inherited: true }), input);
+  assert.equal(recommendSubscriptionRoute(customPrototype).projectionDigest, null);
+});
