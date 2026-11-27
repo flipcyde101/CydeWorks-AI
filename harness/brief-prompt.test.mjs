@@ -333,6 +333,54 @@ test('a copied Work note cannot add citation links or unsafe directional control
   }
 });
 
+test('Work rejects concrete values copied from the wrong citation or invented by the model',()=>{
+  const cases=[
+    ['Vendor North is on hold for June 6.\nVendor South is available June 8.',
+      'Vendor South is available June 8.', ['1'], ['2']],
+    ['RSVP count is 31 and the minimum is 35 plates with 48-hour notice.\nTwo organizers can bring 3 guests.',
+      'The RSVP count is 31, under the 35-plate minimum with 48-hour notice.', ['2'], ['1']],
+    ['Q2 travel budget was $12,000 and reported spend was $11,450.\nA $900 invoice is pending.',
+      'The variance was $1,500 from the $12,000 budget.', ['1'], null],
+  ];
+  for(const [source,text,wrong,correct] of cases){
+    const {draft}=briefPrompt.prepareWorkCitedBrief(source);
+    const render=refs=>briefPrompt.renderWorkCitedArtifact(JSON.stringify({points:[{text,refs}],projection:null}),draft);
+    assert.throws(()=>render(wrong),/cited brief/i,text);
+    if(correct)assert.match(render(correct).content,new RegExp('\\['+correct[0]+'\\]'));
+  }
+});
+
+test('Work matches numbers across supporting notes and preserves signs and explicit units',()=>{
+  const {draft}=briefPrompt.prepareWorkCitedBrief('Cedar holds 24 and costs $1,200.\nBookings fell by 5% to 28, and the change was -2 seats.');
+  const render=(text,refs=['1','2'])=>briefPrompt.renderWorkCitedArtifact(JSON.stringify({points:[{text,refs}],projection:null}),draft);
+  assert.equal(render('Cedar holds 24 and costs $1200, and bookings fell to 28.').content,
+    '- Cedar holds 24 and costs $1200, and bookings fell to 28 [1][2].');
+  assert.match(render('Bookings fell by 5 % to 28.',['2']).content,/5 %/);
+  for(const [claim,refs] of [
+    ['Cedar costs $24.',['1']], ['Bookings fell by 5 seats.',['2']], ['The change was +2 seats.',['2']],
+    ['Cedar costs $12.00.',['1']], ['Cedar costs $1200.',['2']],
+  ])assert.throws(()=>render(claim,refs),/cited brief/i,claim);
+});
+
+test('Work binds Unicode digits and unit spacing and keeps a decimal span intact',()=>{
+  const {draft}=briefPrompt.prepareWorkCitedBrief('The limit is 12. The fees are $1 and 20. Entry costs $\u202f25. Attendance fell 5\u00a0%. The ranges are 1-2 and 3 - 4.');
+  const render=text=>briefPrompt.renderWorkCitedArtifact(JSON.stringify({points:[{text,refs:['1']}],projection:null}),draft);
+  for(const claim of [
+    'The limit is $\u202f12.', 'The limit is 12\u00a0%.', 'The fee is $1,20.',
+    'The fee is $٩٩.', 'The fee is $９９.', 'The change was -2.', 'The change was -4.',
+  ])assert.throws(()=>render(claim),/cited brief/i,claim);
+  assert.match(render('Entry costs $25.').content,/\$25/);
+  assert.match(render('Attendance fell 5%.').content,/5%/);
+});
+
+test('Work keeps invisible formatting and invalid grouping from fabricating literal support',()=>{
+  const {draft}=briefPrompt.prepareWorkCitedBrief('The limit is 12. The fee was $1.2\u202f345. The annual cost is $12\u202f345.50.');
+  const render=text=>briefPrompt.renderWorkCitedArtifact(JSON.stringify({points:[{text,refs:['1']}],projection:null}),draft);
+  assert.throws(()=>render('The limit is $\u200b12.'),/cited brief/i);
+  assert.throws(()=>render('The fee was $1.2345.'),/cited brief/i);
+  assert.match(render('The annual cost is $12,345.50.').content,/\$12,345.50/);
+});
+
 test('cited briefs preserve the source of a reported status claim',()=>{
   const attributed='Sourcing note: Alex wrote that Vendor North confirmed June 6.';
   const hold='Vendor North email copied by Bea: June 6 is on hold until Friday, pending a deposit.';

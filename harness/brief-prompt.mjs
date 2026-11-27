@@ -282,7 +282,7 @@ const CITED_BRIEF_INSTRUCTIONS=[
 ].join('\n');
 const WORK_BRIEF_INSTRUCTIONS=CITED_BRIEF_INSTRUCTIONS.replace(
   'Set projection to null. The host calculates any requested projection using the explicitly labeled source amounts, so leave arithmetic out of the points.',
-  'Set projection to null. For a comparison, cite the exact source amounts and preserve the conditions that qualify them.',
+  'Set projection to null. Keep numbers, currency, signs and percent values from the cited notes. Preserve their conditions. If asked to choose, give a recommendation or explain which condition must be met first.',
 );
 
 export function buildCitedBriefPrompt({taskText,sourceText,allowProjection=false}) {
@@ -361,7 +361,26 @@ function renderSourceProjection(value, inputs) {
   return {text,reportedBalanceCents,projectedTotalCents,projectedBalanceCents,requiresHumanReview:true};
 }
 
-export function renderCitedBrief(text,draft) {
+function quantities(text) {
+  const literal=/((?:(?<!\p{Nd}[\p{Zs}\t]{0,8})[+−＋－-][\p{Zs}\t]*)?(?:\p{Sc}[\p{Zs}\t]*(?:[+−＋－-][\p{Zs}\t]*)?)?)(\p{Nd}+(?:(?:[.,．，\u066b\u066c]|[\u00a0\u2007\u2009\u202f](?=\p{Nd}{3}(?!\p{Nd})))\p{Nd}+)*)([\p{Zs}\t]*[%％٪‰])?/gu;
+  const visible=text.replace(/\p{Default_Ignorable_Code_Point}/gu,'');
+  return [...visible.matchAll(literal)].map(([,prefix,number,suffix=''])=>{
+    const digits=number.normalize('NFKC');
+    // Keep ambiguous or malformed separator sequences intact.
+    const grouped=/^\d{1,3}(?:(?:,\d{3})+|(?: \d{3})+)(?:\.\d+)?$/.test(digits);
+    const units=prefix.normalize('NFKC').replace(/[\p{Zs}\t]/gu,'').replace('−','-');
+    return units+(grouped?digits.replace(/[ ,]/g,''):digits)+suffix.normalize('NFKC').trim();
+  });
+}
+
+function usesCitedQuantities(text,refs,notes) {
+  const values=quantities(text);
+  if(!values.length)return true;
+  const supported=new Set(refs.flatMap(ref=>quantities(notes[ref])));
+  return values.every(value=>supported.has(value));
+}
+
+export function renderCitedBrief(text,draft,{requireCitedQuantities}={}) {
   const invalid=()=>Error('Invalid cited brief response.');
   if(typeof text!=='string'||text.length>8192)throw invalid();
   let value;
@@ -382,8 +401,9 @@ export function renderCitedBrief(text,draft) {
       if(quoted.length>1)quotedPointCount++;
       return formatSourceEvidence(quoted);
     }
+    let proposedAnswer;
     try {
-      return '- '+renderEvidenceBackedAnswer(JSON.stringify({answer:point.text,refs:point.refs}),draft).proposedAnswer;
+      proposedAnswer=renderEvidenceBackedAnswer(JSON.stringify({answer:point.text,refs}),draft).proposedAnswer;
     } catch {
       if(!Array.isArray(point.refs)||point.refs.length!==1||!draft.sourceIds.includes(point.refs[0])||
          inline(point.text)!==inline(draft.noteTexts[point.refs[0]]))throw invalid();
@@ -392,6 +412,8 @@ export function renderCitedBrief(text,draft) {
       quotedPointCount++;
       return formatSourceEvidence(quoted);
     }
+    if(requireCitedQuantities&&!usesCitedQuantities(point.text,refs,draft.noteTexts))throw invalid();
+    return '- '+proposedAnswer;
   });
   return {
     proposedAnswer:lines.length?lines.join('\n'):null,
@@ -402,7 +424,7 @@ export function renderCitedBrief(text,draft) {
 }
 
 export function renderWorkCitedArtifact(response,draft) {
-  const {proposedAnswer}=renderCitedBrief(response,draft);
+  const {proposedAnswer}=renderCitedBrief(response,draft,{requireCitedQuantities:true});
   if(proposedAnswer===null)throw Error('The model did not provide a cited answer.');
   return {summary:'Source-linked brief. Check each statement against its cited lines.',content:proposedAnswer};
 }
