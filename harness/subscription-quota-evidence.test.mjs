@@ -1239,6 +1239,28 @@ test('matches producer rounding and requires a registered quota source', () => {
   }
 });
 
+test('projects direct Claude Code limits only for its registered account', () => {
+  const report = producerReport();
+  const [entry] = report.accounts;
+  entry.provider = 'claude';
+  entry.account = 'default';
+  entry.quota.source = 'claude-code';
+  entry.quota.windows = entry.quota.windows.slice(0, 2).map((window, index) => ({
+    ...window, pool: 'claude', usedPercent: index ? 14 : 100,
+    remainingPercent: index ? 86 : 0, remainingTokens: null, limitTokens: null,
+  }));
+  const options = {now: NOW_MS, bindings: [{
+    provider: 'claude', account: 'default', pool: 'claude', bindingKey: 'projected-claude',
+  }]};
+  const projected = projectSubscriptionQuotaEvidence(report, options);
+  assert.equal(projected.ok, true, JSON.stringify(projected.issues));
+  assert.deepEqual(projected.observations.map(row => [row.window, row.remaining, row.state]), [
+    ['five-hour', 0, 'fresh'], ['weekly', 8600, 'fresh'],
+  ]);
+  entry.account = 'another-account';
+  assertSafeFailure(projectSubscriptionQuotaEvidence(report, options), ['another-account']);
+});
+
 test('equivalent legacy percentage and basis-points observations deduplicate', () => {
   const first = makeAccount();
   const second = structuredClone(first);
