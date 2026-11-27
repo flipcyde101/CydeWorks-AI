@@ -11,7 +11,7 @@ import {projectCheckedPatchReview,qualifiedTaskId} from './qualified-work.mjs';
 import {openClaimRegistry} from '../research/isolated-runner-20261118/durable-request-claims.mjs';
 import {inspectOwnedFixture,reserveOwnedFixture} from '../research/isolated-runner-20261118/owned-fixture-claim.mjs';
 import {executeOwnedReviewer,readOwnedReviewerCompletion} from '../research/isolated-runner-20261118/owned-review-worker.mjs';
-import {acquireWorkspaceLock} from './workspace-lock.mjs';
+import {openStagedWorkerAdmission} from './staged-worker-admission.mjs';
 import {createQualifiedPairStaging} from './qualified-pair-staging.mjs';
 
 const pins=Object.freeze({
@@ -64,18 +64,9 @@ export function createTwoFileStaging(env=process.env,{workspaceBusy}={}) {
       guestDigests.push([file,digest(expected)]);
     }
   }
-  // Keep one staging root per owned model instance, including after a
-  // controller crash. A different root cannot take over an unresolved worker.
-  const modelKey=digest(JSON.stringify([identity.pid,identity.birthTicks,identity.port]));
-  const admission=join(dirname(scratch),'cydeworks-owned-model-'+modelKey);
-  const modelLock=acquireWorkspaceLock(admission+'.sqlite');
-  try {
-    const binding=admission+'.stage';
-    const stageKey=digest(JSON.stringify([scratch.toLowerCase(),runKey,layout,stagePair]));
-    if(!existsSync(binding))writeFileSync(binding,stageKey,{flag:'wx',mode:0o600,flush:true});
-    if(readFileSync(binding,'utf8')!==stageKey)throw Error('This model belongs to another staged run.');
-  } catch(error) {modelLock.close();throw error;}
-  process.once('exit',()=>modelLock.close());
+  const stageKey=digest(JSON.stringify([scratch.toLowerCase(),runKey,layout,stagePair]));
+  const admission=openStagedWorkerAdmission(join(dirname(scratch),'cydeworks-staged-worker.sqlite'),stageKey);
+  process.once('exit',()=>admission.close());
   const suffix=layout==='nested'?'-nested':'';
   const prefix=join(scratch,runKey+'-browser'+suffix),baseRepoDir=prefix+'-base';
   if(!stagePair&&existsSync(prefix+'.pair.sqlite'))throw Error('Resume this run with its staged pair profile.');
@@ -100,6 +91,12 @@ export function createTwoFileStaging(env=process.env,{workspaceBusy}={}) {
     files:Object.entries(snapshot.original).map(([name,source])=>({name:sourcePaths[name],source,sha256:snapshot.fileDigests[name]})),
     route:'OpenCode 1.18.34 / local Qwen3-4B Q4_K_M',modelSha256:pins.modelSha256};
   let active=null;
+  function readBuilder(){return inspectOwnedFixture(builderInput);}
+  function settleBuilder(){
+    const replay=inspectOwnedFixture(builderInput);
+    if(replay?.terminal?.cleanup==='verified'&&['settled','not-dispatched'].includes(replay.terminal.modelOutcome))
+      admission.settle(builderInput.requestId);
+  }
   function changePhase(job,phase) {
     job.phase=phase;
     job.phaseChangedAt=Date.now();
@@ -107,7 +104,7 @@ export function createTwoFileStaging(env=process.env,{workspaceBusy}={}) {
   function status() {
     if(active) return {...details,phase:active.phase,generation:active.generation,startedAt:active.startedAt,
       phaseChangedAt:active.phaseChangedAt,observedAt:Date.now()};
-    const existing=inspectOwnedFixture(builderInput);
+    const existing=readBuilder();
     if(existing?.outcome==='completed') {
       if(pair&&pair.status().status!=='completed')return {...details,phase:'awaiting-pair',generation:null,
         startedAt:existing.startedAt,terminal:existing.terminal};
@@ -125,7 +122,8 @@ export function createTwoFileStaging(env=process.env,{workspaceBusy}={}) {
     if(existing) {
       const stopped=existing.outcome==='stopped';
       return {...details,phase:stopped?'stopped':'held',generation:null,startedAt:existing.startedAt,
-        terminal:existing.terminal,reason:stopped?'Worker cleanup verified. The interrupted model outcome is unknown.':
+        terminal:existing.terminal,reason:stopped?existing.terminal.modelOutcome==='not-dispatched'?
+          'Worker cleanup verified before the model request.':'Worker cleanup verified. The interrupted model outcome is unknown.':
           'Recover the existing attempt before any new work.'};
     }
     return {...details,phase:'ready',generation:null};
@@ -165,7 +163,7 @@ export function createTwoFileStaging(env=process.env,{workspaceBusy}={}) {
       } catch { /* Without durable evidence the attempt stays held. */ }
     } finally {
       job.control.abort();
-      try{reservation.close();}finally{active=null;}
+      try{reservation.close();settleBuilder();}finally{active=null;}
     }
   }
   function act(action,body) {
@@ -180,6 +178,8 @@ export function createTwoFileStaging(env=process.env,{workspaceBusy}={}) {
       return status();
     }
     if(active) return status();
+    if(readBuilder())return status();
+    admission.begin(input.requestId);
     const reservation=reserveOwnedFixture(input);
     if(reservation.existing) return status();
     const job={control:new AbortController(),generation:reservation.nonce,phase:'starting',startedAt:reservation.startedAt,
@@ -258,28 +258,43 @@ export function createTwoFileStaging(env=process.env,{workspaceBusy}={}) {
     };
     pair=createQualifiedPairStaging({database,taskId,scopeHash,sourcePaths:Object.values(sourcePaths),
       builderRequest:snapshot.request,workspaceBusy,
-      readBuilder:id=>id===builderInput.requestId?inspectOwnedFixture(builderInput):null,
+      readBuilder:id=>id===builderInput.requestId?readBuilder():null,
       async startBuilder(job) {
         buildAuthority(job);
+        if(readBuilder())return;
+        admission.begin(builderInput.requestId);
         const reservation=reserveOwnedFixture(builderInput);
         if(reservation.existing)return;
         const state={control:new AbortController(),generation:reservation.nonce,phase:'starting',
           startedAt:reservation.startedAt,phaseChangedAt:reservation.startedAt,operatorStop:false,
           authorize:job.authorize,parentSignal:job.signal};
         active=state;
-        await execute(state,reservation);
+        const markStop=()=>{
+          if(job.wasStopped()){state.operatorStop=true;changePhase(state,'stopping');}
+        };
+        job.signal.addEventListener('abort',markStop,{once:true});
+        try{await execute(state,reservation);}
+        finally{job.signal.removeEventListener('abort',markStop);}
       },
-      startReviewer(job,artifact) {
+      async startReviewer(job,artifact) {
         const host=createOpenCodeStopWslAdapter({profile:LOCAL_QWEN_REVIEW_PROFILE,
           guestPath:join(scratch,'opencode-stop-guest.py'),holdTimeoutMs:35000,stopTimeoutMs:9000});
-        return executeOwnedReviewer({job,host,route:ownedModelRoute(identity,{signal:job.signal}),
+        admission.begin(job.requestId);
+        const outcome=await executeOwnedReviewer({job,host,route:ownedModelRoute(identity,{signal:job.signal}),
           artifact:{...artifact,layout},journalDirectory:scratch});
+        if(outcome.cleanup==='verified')admission.settle(job.requestId);
+        return outcome;
       },
-      readReviewer:(job,artifact)=>readOwnedReviewerCompletion({job,artifact:{...artifact,layout},route,journalDirectory:scratch}),
+      readReviewer(job,artifact){
+        const replay=readOwnedReviewerCompletion({job,artifact:{...artifact,layout},route,journalDirectory:scratch});
+        if(replay?.cleanup==='verified')admission.settle(job.requestId);
+        return replay;
+      },
     });
     builderInput={...input,requestId:pair.builderRequestId,journalPath:prefix+'.pair-builder.jsonl'};
   }
+  if(admission.pending()===builderInput.requestId)settleBuilder();
   return {taskId,status,act,review,download,apply,pair,runtimeSourcePaths:runnerSourcePaths,
-    isActive:()=>!!active||!!pair?.isActive(),holdsWorker:()=>!!pair?.holdsWorker(),
+    isActive:()=>!!active||!!pair?.isActive(),holdsWorker:()=>!!admission.pending()||!!pair?.holdsWorker(),
     close(){pair?.close();active?.control.abort();}};
 }

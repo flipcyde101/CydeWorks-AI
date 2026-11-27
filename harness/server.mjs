@@ -97,6 +97,7 @@ function revokeSession() {
   session=randomBytes(32).toString('hex');
   lastSessionActivity=Date.now();
   active?.control.revoke();
+  twoFile?.pair?.revokeApproval();
 }
 function expireIdleSession() {
   if(idleMs) {

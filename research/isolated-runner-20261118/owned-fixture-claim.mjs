@@ -54,11 +54,13 @@ function replayResult(journalPath, reservation, verification, layout) {
       const stop=JSON.parse(readFileSync(journalPath+'.stopped','utf8'));
       const proof=reconcileClaim(journalPath,stop);
       const last=proof.rows?.at(-1);
+      const beforeModel=last?.modelOutcome==='not-dispatched'&&!proof.rows?.some(row=>row.state==='model-intent');
       if(proof.bound && stop.id===checkpoint.id && stop.nonce===checkpoint.nonce &&
           stop.sequence===last.sequence && last.state==='interrupted' && last.operatorStop===true &&
-          last.cleanup==='verified' && last.modelOutcome==='unknown' &&
+          last.cleanup==='verified' && (last.modelOutcome==='unknown'||beforeModel) &&
           Number.isSafeInteger(last.finishedAt) && last.finishedAt>=startedAt)
-        terminal={cleanup:'verified',modelOutcome:'unknown',finishedAt:last.finishedAt};
+        terminal={cleanup:'verified',modelOutcome:last.modelOutcome,finishedAt:last.finishedAt,
+          ...(beforeModel?{receiptId:stop.id}:{})};
     } catch { /* Missing or incomplete Stop evidence remains held. */ }
   }
   const recovery=reservation.claim.state==='completed' && !result
@@ -112,7 +114,9 @@ export function reserveOwnedFixture({registryPath,journalPath,requestId,snapshot
     journal.beginDispatch(nonce);
     const startedAt=Date.now();
     journal.append({state:'timing',startedAt});
+    let modelIntent=false;
     const anchoredJournal={...journal,beginModelIntent(promptDigest) {
+      modelIntent=true;
       journal.beginModelIntent(promptDigest);
       storeOnce(journalPath+'.model-intent',journal.checkpoint());
     }};
@@ -127,7 +131,7 @@ export function reserveOwnedFixture({registryPath,journalPath,requestId,snapshot
       },
       recordInterruption({operatorStop,cleanup}) {
         if(typeof operatorStop!=='boolean' || !['verified','unknown'].includes(cleanup))throw Error('Invalid interruption evidence.');
-        journal.append({state:'interrupted',operatorStop,cleanup,modelOutcome:'unknown',finishedAt:Date.now()});
+        journal.append({state:'interrupted',operatorStop,cleanup,modelOutcome:modelIntent?'unknown':'not-dispatched',finishedAt:Date.now()});
         if(operatorStop && cleanup==='verified')storeOnce(journalPath+'.stopped',journal.checkpoint());
       },
       publish(checked,signal,patch) {

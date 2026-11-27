@@ -47,7 +47,7 @@ test('the qualified HTTP route authenticates pair actions and submits each stage
     if(previous===undefined)delete process.env.BFE_STAGING_RUNNER;
     else process.env.BFE_STAGING_RUNNER=previous;
   }
-  const {request}=workspace;
+  const {request,unlock}=workspace;
   const adapter=createHttpAdapter({fetchImpl:(url,options)=>request(url,options.body?JSON.parse(options.body):undefined)});
   assert.equal((await request(path,undefined,{authenticated:false})).status,401);
   const draft=await adapter.stagedPair();
@@ -59,7 +59,13 @@ test('the qualified HTTP route authenticates pair actions and submits each stage
   assert.equal((await request('/api/staging/two-file/start',{})).status,409);
   assert.equal((await request(path+'/run',bodyOf(draft))).status,409);
   const approved=await adapter.stagedPairAction('approve',approval);
-  const original=bodyOf(approved);
+  assert.equal((await request('/api/session/lock',{})).status,200);
+  await unlock();
+  assert.equal((await request(path+'/run',bodyOf(approved))).status,409);
+  const fresh=await adapter.stagedPair();
+  assert.equal(fresh.status,'needs-approval');
+  const reapproved=await adapter.stagedPairAction('approve',{...bodyOf(fresh),confirm:true});
+  const original=bodyOf(reapproved);
   const duplicates=await Promise.all([request(path+'/run',original),request(path+'/run',original)]);
   assert.deepEqual(duplicates.map(response=>response.status).sort(),[200,409]);
   const built=await (await request(path)).json();

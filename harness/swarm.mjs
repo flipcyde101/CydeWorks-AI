@@ -319,12 +319,12 @@ export class SwarmCoordinator {
     if(receiptBody!==null)this.db.prepare('INSERT INTO swarm_worker_receipts VALUES (?,?,?)').run(id,nodeId,receiptBody);
     this.event(id,event,nodeId);
   }
-  // Accept only a trusted terminal review for an interrupted, exactly matching
-  // projection. Recovery never restores an approval or creates another claim.
-  recoverCompletedReview(id,nodeId,{status,artifactHash=null,receipt},{expectedVersion,scopeHash}) {
-    if(status!=='stopped'&&status!=='succeeded')fail('Verified reviewer completion is required.');
+  // Recovery accepts one trusted terminal result for its unchanged claim.
+  // It creates neither an approval nor another claim.
+  recoverCompletedWorker(id,nodeId,{status,artifactHash=null,receipt},{role,expectedVersion,scopeHash}) {
+    if(status!=='stopped'&&status!=='succeeded')fail('Verified worker completion is required.');
     if(status==='succeeded'?(typeof artifactHash!=='string'||!digest.test(artifactHash)):artifactHash!==null)
-      fail('The recovered reviewer artifact is invalid.');
+      fail('The recovered worker artifact is invalid.');
     this.transaction(()=>{
       const row=this.readPlan.get(id);
       if(!row||row.status!=='needs-recovery'||row.version!==expectedVersion)return;
@@ -333,15 +333,26 @@ export class SwarmCoordinator {
       if(plan.scopeHash!==scopeHash||row.digest!==hash(row.definition))fail('The approved source snapshot changed.');
       const spec=plan.nodes.find(item=>item.id===nodeId),before=this.readNodes.all(id);
       const node=before.find(item=>item.node_id===nodeId);
-      if(spec?.role!=='reviewer'||node?.status!=='unknown'||before.length!==2||
-         before.some(item=>item.node_id!==nodeId&&item.status!=='succeeded'))return;
+      const peer=before.find(item=>item.node_id!==nodeId);
+      if(!['builder','reviewer'].includes(role)||spec?.role!==role||node?.status!=='unknown'||before.length!==2||
+         peer?.status!==(role==='builder'?'pending':'succeeded'))return;
       const proof=checkedReceipt(id,plan,spec,before,status,receipt);
       const out=stopWins({status,artifactHash,proof},this.readStop.get(id)?.node_id===nodeId);
       this.#recordOutcome(id,nodeId,out,JSON.stringify(out.proof),'node.recovered');
-      this.db.prepare('UPDATE swarm_plans SET status=?,grant_id=NULL WHERE id=?')
-        .run(out.status==='stopped'?'stopped':'completed',id);
+      const stage=out.status==='stopped'?'stopped':role==='builder'?'needs-approval':'completed';
+      this.db.prepare('UPDATE swarm_plans SET status=?,grant_id=NULL WHERE id=?').run(stage,id);
     });
     return this.view(id);
+  }
+  revokeIdleApproval(id) {
+    this.transaction(()=>{
+      const row=this.readPlan.get(id);
+      if(!row||!row.grant_id||!['approved','running'].includes(row.status)||
+         this.readNodes.all(id).some(node=>node.status==='running'))return;
+      this.db.prepare('UPDATE swarm_plans SET status=?,grant_id=NULL WHERE id=?').run('needs-approval',id);
+      this.event(id,'approval.expired');
+      this.grants.delete(id);
+    });
   }
   recoverInterrupted() {
     return this.transaction(()=>{

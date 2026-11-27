@@ -76,9 +76,12 @@ export const fixture={models:async()=>[]};
     headers:{Origin:originHeader,'Content-Type':'application/json',...(authenticated&&cookie?{Cookie:cookie}:{})},
     body:body===undefined?undefined:JSON.stringify(body),
   });
-  const login=await request('/api/session',{key:'a'.repeat(64)});
-  if(login.status!==200)throw Error('Synthetic sign-in failed.');
-  cookie=login.headers.get('set-cookie').split(';')[0];
+  async function unlock() {
+    const login=await request('/api/session',{key:'a'.repeat(64)},{authenticated:false});
+    if(login.status!==200)throw Error('Synthetic sign-in failed.');
+    cookie=login.headers.get('set-cookie').split(';')[0];
+  }
+  await unlock();
   const created=await request('/api/tasks',{kind:'change',title:'Synthetic terminal contention',
     filename:'example.txt',source:'Before',request:'Return After',expected:'After'});
   const task=await created.json(),path='/api/tasks/'+task.id;
@@ -95,5 +98,5 @@ export const fixture={models:async()=>[]};
     }
     throw Error('Synthetic adapter did not start.');
   }
-  return {origin,request,path,start,task:startImmediately?await start(task):task};
+  return {origin,request,path,start,unlock,task:startImmediately?await start(task):task};
 }

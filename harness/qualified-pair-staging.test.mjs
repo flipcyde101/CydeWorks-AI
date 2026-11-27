@@ -100,3 +100,67 @@ test('startup preserves the exact plan and never resumes an interrupted lease by
   assert.equal(calls.filter(item=>item[0]==='build').length,1);
   assert.throws(()=>createQualifiedPairStaging({...binding,scopeHash:'f'.repeat(64)}),/changed/i);
 });
+
+test('lock retires the unused approval after the active builder settles',async t=>{
+  let finish,checked=null;
+  const {stage,calls}=setup(t,{
+    readBuilder:()=>checked,
+    async startBuilder(job) {
+      job.authorize();
+      await new Promise(resolve=>{finish=resolve;});
+      job.authorize();
+      checked={outcome:'completed',terminal:{cleanup:'verified',modelOutcome:'settled'},
+        result:{patch,checked:{claimId:'protected-builder',patchSha256:patchHash}}};
+    },
+  });
+  await approve(stage);
+  assert.equal((await run(stage)).nodes[0].status,'running');
+  stage.revokeApproval();
+  finish();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(stage.status().nodes[0].status,'succeeded');
+  assert.equal(stage.status().status,'needs-approval');
+  await assert.rejects(run(stage),{status:409});
+  assert.deepEqual(calls,[]);
+});
+
+test('startup adopts an exact protected builder result and requires a new reviewer approval',async t=>{
+  let reads=0,started=0;
+  const {stage,binding}=setup(t,{
+    async startBuilder(){started++;},
+    readBuilder(){
+      if(++reads===1)throw Error('Controller stopped after the protected write');
+      return {outcome:'completed',terminal:{cleanup:'verified',modelOutcome:'settled'},
+        result:{patch,checked:{claimId:'protected-builder',patchSha256:patchHash}}};
+    },
+  });
+  await approve(stage);
+  assert.equal((await run(stage)).status,'needs-recovery');
+  const restarted=createQualifiedPairStaging(binding);
+  assert.equal((await restarted.recover()).status,'needs-approval');
+  assert.equal(restarted.status().nodes[0].receipt.receiptId,'protected-builder');
+  assert.equal(restarted.status().nodes[1].status,'pending');
+  await assert.rejects(run(restarted),{status:409});
+  assert.equal(started,1);
+});
+
+for(const modelOutcome of ['not-dispatched','unknown']) {
+  test('builder Stop after verified guest cleanup with model outcome '+modelOutcome,async t=>{
+    let replay=null;
+    const {stage}=setup(t,{
+      readBuilder:()=>replay,
+      async startBuilder(job) {
+        await new Promise(resolve=>job.signal.addEventListener('abort',resolve,{once:true}));
+        assert.equal(job.wasStopped(),true);
+        replay={outcome:'stopped',terminal:{cleanup:'verified',modelOutcome,receiptId:'protected-builder-stop'}};
+      },
+    });
+    await approve(stage);
+    assert.equal((await run(stage)).nodes[0].status,'running');
+    await stage.act('stop',actionBody(stage));
+    await new Promise(resolve=>setImmediate(resolve));
+    const stopped=modelOutcome==='not-dispatched';
+    assert.equal(stage.status().status,stopped?'stopped':'needs-recovery');
+    assert.equal(stage.holdsWorker(),!stopped);
+  });
+}

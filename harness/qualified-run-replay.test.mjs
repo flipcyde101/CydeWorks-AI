@@ -7,7 +7,7 @@ import {openClaimRegistry} from '../research/isolated-runner-20261118/durable-re
 import {inspectOwnedFixture, reserveOwnedFixture} from '../research/isolated-runner-20261118/owned-fixture-claim.mjs';
 import {approvedTwoFileScope} from '../research/isolated-runner-20261118/owned-qwen.mjs';
 
-async function stage(t) {
+async function stage(t,{modelIntent=true}={}) {
   const scratch = await mkdtemp(join(tmpdir(), 'cydeworks-synthetic-'));
   t.after(() => rm(scratch, {recursive: true}));
   const input = {
@@ -20,13 +20,25 @@ async function stage(t) {
   const reservation = reserveOwnedFixture(input);
   try {
     reservation.recordWorker({nonce: reservation.nonce, bootId: 'test-boot', init: {pid: 57, start: '138'}});
-    reservation.journal.beginModelIntent(input.snapshot.promptDigest);
+    if(modelIntent)reservation.journal.beginModelIntent(input.snapshot.promptDigest);
   } catch (error) {
     reservation.close();
     throw error;
   }
   return {input, reservation};
 }
+
+test('an explicit worker Stop before model intent supplies a bound undispatched receipt',async t=>{
+  const {input,reservation}=await stage(t,{modelIntent:false});
+  const receiptId=reservation.journal.id;
+  try {reservation.recordInterruption({operatorStop:true,cleanup:'verified'});}
+  finally {reservation.close();}
+  const result=inspectOwnedFixture(input);
+  assert.equal(result.outcome,'stopped');
+  assert.equal(result.terminal.modelOutcome,'not-dispatched');
+  assert.equal(result.terminal.receiptId,receiptId);
+  assert.equal(reserveOwnedFixture(input).dispatchAuthorized,false);
+});
 
 test('explicit Stop with confirmed cleanup replays with an unknown model outcome', async t => {
   const {input, reservation} = await stage(t);

@@ -25,6 +25,15 @@ export function createQualifiedPairStaging({database,taskId,scopeHash,sourcePath
   const prepared=prepareSwarmPlan(spec);
   const coordinator=new SwarmCoordinator(database);
   let builderRequestId;
+  const readBuilderOutcome=job=>{
+    if(job.requestId!==builderRequestId)return null;
+    const replay=readBuilder(builderRequestId);
+    const binding={requestId:job.requestId,scopeHash:job.scopeHash,role:'builder',cleanup:'verified'};
+    if(replay?.outcome==='stopped'&&replay.terminal?.cleanup==='verified'&&replay.terminal.modelOutcome==='not-dispatched')
+      return {...binding,outcome:'stopped',receiptId:replay.terminal.receiptId};
+    const proof=builderProof(replay);
+    return proof?{...binding,outcome:'passed',receiptId:proof.receiptId,artifactHash:proof.artifact.artifactHash}:null;
+  };
   const readArtifact=job=>{
     if(job.builderRequestId!==builderRequestId)return null;
     const proof=builderProof(readBuilder(builderRequestId));
@@ -40,11 +49,9 @@ export function createQualifiedPairStaging({database,taskId,scopeHash,sourcePath
       }
       if(job.requestId!==builderRequestId)throw Error('The builder request changed.');
       await startBuilder(job);
-      const proof=builderProof(readBuilder(builderRequestId));
-      if(!proof)throw Error('The protected builder result needs recovery.');
-      return {requestId:job.requestId,scopeHash:job.scopeHash,role:'builder',cleanup:'verified',outcome:'passed',
-        receiptId:proof.receiptId,artifactHash:proof.artifact.artifactHash};
+      return readBuilderOutcome(job);
     },
+    recoverBuilder:readBuilderOutcome,
     recoverReview(job) {
       const artifact=readArtifact(job);
       return artifact?readReviewer(job,artifact):null;
@@ -56,6 +63,11 @@ export function createQualifiedPairStaging({database,taskId,scopeHash,sourcePath
   if(current.planHash!==prepared.planHash)throw Error('The staged pair scope changed.');
   const {id}=current;
   builderRequestId=workerRequestId(id,'build');
+  let approvalRevoked=false;
+  function revokeApproval(){
+    approvalRevoked=true;
+    if(!dispatch.isActive())dispatch.revokeIdleApproval(id);
+  }
   const readEvent=database.prepare('SELECT event,at FROM swarm_events WHERE swarm_id=? ORDER BY seq DESC LIMIT 1');
   const readStart=database.prepare("SELECT at FROM swarm_events WHERE swarm_id=? AND event='node.claimed' ORDER BY seq LIMIT 1");
   function status(){
@@ -75,11 +87,17 @@ export function createQualifiedPairStaging({database,taskId,scopeHash,sourcePath
       fail(409,'The staged pair changed. Refresh its status.');
     if(action==='approve'&&body.confirm!==true)fail(409,'Review and approve this exact pair.');
     try {
-      if(action==='approve')dispatch.approve(id,saved.planHash,scopeHash);
+      if(action==='approve'){
+        dispatch.approve(id,saved.planHash,scopeHash);
+        approvalRevoked=false;
+      }
       else if(action==='stop')dispatch.stop(id);
       else {
         if(workspaceBusy())fail(409,'Another workspace attempt is active.');
-        const running=dispatch.runNext(id,scopeHash);
+        if(approvalRevoked)fail(409,'Review and approve the plan in the current session.');
+        const running=dispatch.runNext(id,scopeHash).finally(()=>{
+          if(approvalRevoked)dispatch.revokeIdleApproval(id);
+        });
         await Promise.race([running,new Promise(resolve=>setImmediate(resolve))]);
       }
     } catch(error) {
@@ -88,8 +106,8 @@ export function createQualifiedPairStaging({database,taskId,scopeHash,sourcePath
     }
     return status();
   }
-  return {builderRequestId,status,act,
-    async recover(){dispatch.recoverInterrupted();return dispatch.recoverReview(id);},
+  return {builderRequestId,status,act,revokeApproval,
+    async recover(){dispatch.recoverInterrupted();await dispatch.recoverBuilder(id);return dispatch.recoverReview(id);},
     holdsWorker:()=>status().nodes.some(node=>['running','unknown'].includes(node.status)),
     isActive:dispatch.isActive,
     close:dispatch.close,
