@@ -243,12 +243,33 @@ class OwnedModelRelay(BaseHTTPRequestHandler):
         pass
 
 
+def finish_owned_model(mode, text):
+    if mode not in ("build", "review"):
+        raise ValueError("Unexpected scope mode")
+    emit({"type": "proposal", "text": text})
+    if mode == "review":
+        emit({"type": "review-done"})
+        return
+    proposal = receive()
+    if proposal.get("type") != "apply" or set(proposal["files"]) != set(FILES):
+        raise ValueError("Expected the two approved files")
+    digests = {}
+    for name in FILES:
+        path = Path("/work", name)
+        path.write_text(proposal["files"][name], encoding="utf-8")
+        digests[name] = hashlib.sha256(path.read_bytes()).hexdigest()
+    emit({"type": "written", "fileDigests": digests})
+
+
 def owned_generate():
     limit(35, 4 * 1024 * 1024)
     emit({"type": "ready"})
     scope = receive()
     if scope.get("type") != "scope" or not isinstance(scope.get("request"), str):
         raise ValueError("Expected model scope")
+    mode = scope.get("mode", "build")
+    if mode not in ("build", "review"):
+        raise ValueError("Unexpected scope mode")
     sources = {}
     for name in FILES:
         raw = (INPUT_ROOT / name).read_bytes()
@@ -285,16 +306,7 @@ def owned_generate():
                 text = "".join(parts)
                 if not text or len(text.encode()) > 2400:
                     raise ValueError("Engine answer exceeded bounds")
-                emit({"type": "proposal", "text": text})
-                proposal = receive()
-                if proposal.get("type") != "apply" or set(proposal["files"]) != set(FILES):
-                    raise ValueError("Expected the two approved files")
-                digests = {}
-                for name in FILES:
-                    path = Path("/work", name)
-                    path.write_text(proposal["files"][name], encoding="utf-8")
-                    digests[name] = hashlib.sha256(path.read_bytes()).hexdigest()
-                emit({"type": "written", "fileDigests": digests})
+                finish_owned_model(mode, text)
             finally:
                 if engine.poll() is None:
                     engine.kill()

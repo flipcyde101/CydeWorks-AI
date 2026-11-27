@@ -1,0 +1,107 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {mkdtempSync,readFileSync,readdirSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import {digest} from './runner-lifecycle.mjs';
+import {ownedModelRoute} from './owned-model-connection.mjs';
+
+const patch=['limits.py','measurement.py'].map(name=>
+  'diff --git a/'+name+' b/'+name+'\n--- a/'+name+'\n+++ b/'+name+'\n@@ -1 +1 @@\n-old\n+new\n').join('');
+const artifactHash=digest(patch);
+const route=ownedModelRoute({pid:11,port:45123,birthTicks:'638000000000000000',
+  modelSha256:'a'.repeat(64),serverSha256:'b'.repeat(64),workerSha256:'c'.repeat(64)});
+
+async function setup(t,{cleanup='verified',review,authorize=()=>{}}={}) {
+  const {executeOwnedReviewer}=await import('./owned-review-worker.mjs');
+  const journalDirectory=mkdtempSync(join(tmpdir(),'owned-review-'));
+  t.after(()=>rmSync(journalDirectory,{recursive:true,force:true}));
+  const control=new AbortController(),calls=[];
+  const host={async start({nonce,record}){
+    calls.push('start');
+    const identity={nonce,init:{pid:21,start:'400'},bootId:'fixture-boot'};
+    record(identity);
+    calls.push('released');
+    return identity;
+  },async stopAndVerify(){calls.push('stop');return {cleanup};}};
+  const readReview=review??(async ({claim,artifactHash:boundHash,authorize:check})=>{
+    calls.push('model');
+    check();
+    const {prepareTwoFileReviewScope}=await import('./owned-qwen.mjs');
+    const {promptDigest}=prepareTwoFileReviewScope({patch,artifactHash});
+    claim.beginModelIntent(promptDigest);
+    return {reviewedArtifactHash:boundHash,opinionHash:digest('synthetic opinion'),opinion:{verdict:'looks-correct',comment:'SYNTHETIC_COMMENT'},
+      receipt:{state:'settled',dispatched:1,completed:1}};
+  });
+  const job={requestId:'swarm-'+digest('synthetic review'),scopeHash:digest('synthetic source'),role:'reviewer',
+    writes:[],route:{engine:'opencode',model:'qwen3-4b-local'},reviewedArtifactHash:artifactHash,signal:control.signal,authorize};
+  const input={job,host,route,artifact:{patch,artifactHash},journalDirectory};
+  return {run:(changes={})=>executeOwnedReviewer({...input,...changes},{requestReview:readReview}),input,calls,control,journalDirectory};
+}
+
+test('the host journals the reviewer identity, verifies cleanup and refuses a second launch of the same request',async t=>{
+  const {run,input,calls,journalDirectory}=await setup(t);
+  const result=await run();
+  assert.equal(result.outcome,'passed');
+  assert.equal(result.cleanup,'verified');
+  assert.equal(result.reviewedArtifactHash,artifactHash);
+  assert.equal(result.artifactHash,digest('synthetic opinion'));
+  assert.deepEqual(calls,['start','released','model','stop']);
+  const files=readdirSync(journalDirectory);
+  assert.equal(files.length,1);
+  const journal=readFileSync(join(journalDirectory,files[0]),'utf8');
+  assert.doesNotMatch(journal,/SYNTHETIC_COMMENT|diff --git/);
+  const rows=journal.trim().split('\n').map(line=>JSON.parse(line));
+  assert.deepEqual(rows.map(row=>row.state),['claimed','launching','owned','model-intent','review-completed']);
+  assert.equal(rows[0].scope.requestId,input.job.requestId);
+  assert.equal(rows[0].scope.artifactHash,artifactHash);
+  assert.equal(result.receiptId,rows[0].id);
+  await assert.rejects(run(),/EEXIST|reserved/i);
+  assert.equal(calls.filter(entry=>entry==='start').length,1);
+});
+
+test('a mismatched artifact or writer scope is rejected before the host reserves or starts a worker',async t=>{
+  const {run,input,calls,journalDirectory}=await setup(t);
+  await assert.rejects(run({artifact:{patch,artifactHash:'0'.repeat(64)}}),/review scope/i);
+  await assert.rejects(run({job:{...input.job,writes:['limits.py']}}),/review scope/i);
+  assert.deepEqual(calls,[]);
+  assert.deepEqual(readdirSync(journalDirectory),[]);
+});
+
+test('the reviewer never reports verified work on unknown cleanup or interrupted inference',async t=>{
+  const unknown=await setup(t,{cleanup:'unknown'});
+  assert.equal((await unknown.run()).cleanup,'unknown');
+  const stopped=await setup(t,{review:async()=>{stopped.control.abort();throw Error('SYNTHETIC_INTERNAL_FAILURE');}});
+  const result=await stopped.run();
+  assert.equal(result.outcome,'stopped');
+  assert.equal(result.cleanup,'verified');
+  assert.equal(Object.hasOwn(result,'artifactHash'),false);
+  assert.doesNotMatch(JSON.stringify(result),/SYNTHETIC_INTERNAL_FAILURE/);
+});
+
+test('the held worker cannot release after approval vanishes during setup',async t=>{
+  let calls=0;
+  const {run,calls:events}=await setup(t,{authorize(){if(++calls===2)throw Error('Approval expired');}});
+  assert.equal((await run()).outcome,'failed');
+  assert.deepEqual(events,['start','stop']);
+});
+
+test('a release with a different identity keeps the worker slot held',async t=>{
+  const {run,input,calls}=await setup(t);
+  const host={...input.host,async start(args){
+    const recorded=await input.host.start(args);
+    return {...recorded,init:{pid:22,start:'401'}};
+  }};
+  const result=await run({host});
+  assert.deepEqual(calls,['start','released','stop']);
+  assert.equal(result.cleanup,'unknown');
+  assert.equal(result.outcome,'unknown');
+});
+
+test('artifact metadata cannot replace the owned route, signal, or journal authority',async t=>{
+  const {run,input,calls}=await setup(t);
+  const artifact={...input.artifact,route:null,host:null,identity:null,signal:null,
+    authorize:()=>assert.fail('artifact supplied authority')};
+  assert.equal((await run({artifact})).outcome,'passed');
+  assert.deepEqual(calls,['start','released','model','stop']);
+});
