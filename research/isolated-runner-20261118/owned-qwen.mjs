@@ -1,6 +1,7 @@
 import {createHash} from 'node:crypto';
 import {readFileSync} from 'node:fs';
 import {createInferenceBroker} from '../../harness/inference-broker.mjs';
+import {localWorkerCompletionTokenLimit} from '../../harness/local-pair-policy.mjs';
 import {callBroker, validateProposal} from './pilot.mjs';
 import {isLauncherModelRoute} from './owned-model-connection.mjs';
 import {fixtureSourcePaths,validatePatchAllowlist} from './verified-patch.mjs';
@@ -86,6 +87,11 @@ export function readCompletedLocalReply(reply,receipt) {
      typeof message?.content!=='string'||!message.content.isWellFormed()||Buffer.byteLength(message.content)>2400||
      message.function_call!=null||(message.tool_calls!=null&&(!Array.isArray(message.tool_calls)||message.tool_calls.length)))
     throw Error('Local model returned an incomplete two-file response.');
+  if(Object.hasOwn(body.usage??{},'completion_tokens')) {
+    const reported=body.usage.completion_tokens;
+    if(!Number.isSafeInteger(reported)||reported<0||reported>localWorkerCompletionTokenLimit)
+      throw Error('Local model exceeded or misreported its completion token bound.');
+  }
   const usage={};
   for(const key of ['prompt_tokens','completion_tokens','total_tokens']) {
     const amount=body.usage?.[key];
@@ -154,7 +160,7 @@ async function requestOwnedAnswer({host, identity, route, scope, signal, claim, 
     authorize?.();
     const reply = await callBroker(broker, {model:modelName, stream:false,
       temperature:0, chat_template_kwargs:{enable_thinking:false},
-      response_format:{type:'json_object'}, messages:[{role:'user', content:scope.prompt}]}, modelSignal, 512);
+      response_format:{type:'json_object'}, messages:[{role:'user', content:scope.prompt}]}, modelSignal, localWorkerCompletionTokenLimit);
     if (reply.status !== 200) {
       const settlement=broker.settlement();
       const record=settlement.records[0];

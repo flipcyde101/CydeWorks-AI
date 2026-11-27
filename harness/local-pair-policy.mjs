@@ -1,0 +1,2 @@
+export const localWorkerCompletionTokenLimit=512;
+export const localPairCompletionTokenLimit=2*localWorkerCompletionTokenLimit;

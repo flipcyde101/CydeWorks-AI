@@ -1,10 +1,12 @@
 import {createHash,randomUUID} from 'node:crypto';
+import {localWorkerCompletionTokenLimit,localPairCompletionTokenLimit} from './local-pair-policy.mjs';
 
 const roles=new Set(['planner','researcher','builder','reviewer']);
 const identifier=/^[a-z][a-z0-9_-]{0,39}$/;
 const digest=/^[a-f0-9]{64}$/;
 const receiptIdPattern=/^[A-Za-z0-9][A-Za-z0-9._:-]{0,79}$/;
 const fail=message=>{throw new Error(message);};
+const completionCapOf=plan=>plan.parentCompletionTokenCap??localPairCompletionTokenLimit;
 const hash=value=>createHash('sha256').update(value).digest('hex');
 export const workerRequestId=(swarmId,nodeId)=>'swarm-'+hash(JSON.stringify([swarmId,nodeId]));
 
@@ -116,6 +118,12 @@ export function prepareSwarmPlan(input) {
   }
   const plan={version:1,title,scopeHash:input.scopeHash,maxConcurrent:input.maxConcurrent,nodes};
   if(input.parentTaskId!==undefined)plan.parentTaskId=text(input.parentTaskId,80,'parent task identifier');
+  if(input.parentCompletionTokenCap!==undefined) {
+    const cap=input.parentCompletionTokenCap;
+    if(plan.parentTaskId===undefined||!Number.isSafeInteger(cap)||cap<0||cap>localPairCompletionTokenLimit)
+      fail('Invalid parent completion token cap.');
+    plan.parentCompletionTokenCap=cap;
+  }
   return {plan,planHash:hash(JSON.stringify(plan))};
 }
 
@@ -141,6 +149,12 @@ export class SwarmCoordinator {
     this.readPlan=db.prepare('SELECT * FROM swarm_plans WHERE id=?');
     this.readNodes=db.prepare('SELECT n.*,r.body AS receipt FROM swarm_nodes n LEFT JOIN swarm_worker_receipts r USING(swarm_id,node_id) WHERE n.swarm_id=?');
     this.readStop=db.prepare('SELECT node_id FROM swarm_worker_stops WHERE swarm_id=?');
+    this.readParentCapConflict=db.prepare(`SELECT 1 FROM swarm_plans
+      WHERE json_extract(definition,'$.parentTaskId')=?
+        AND COALESCE(json_extract(definition,'$.parentCompletionTokenCap'),?)<>? LIMIT 1`);
+    this.countParentClaims=db.prepare(`SELECT COUNT(*) AS claimed FROM swarm_nodes AS n
+      JOIN swarm_plans AS p ON p.id=n.swarm_id
+      WHERE json_extract(p.definition,'$.parentTaskId')=? AND n.status<>'pending'`);
   }
   transaction(fn) {
     this.db.exec('BEGIN IMMEDIATE');
@@ -156,6 +170,9 @@ export class SwarmCoordinator {
   create(input) {
     const {plan,planHash}=prepareSwarmPlan(input),id=this.nonce();
     this.transaction(()=>{
+      if(plan.parentTaskId!==undefined&&this.readParentCapConflict.get(
+        plan.parentTaskId,localPairCompletionTokenLimit,completionCapOf(plan)))
+        fail('The parent completion token cap is already set.');
       this.db.prepare('INSERT INTO swarm_plans VALUES (?,?,?,?,?,?)').run(id,JSON.stringify(plan),planHash,'draft',0,null);
       const insert=this.db.prepare('INSERT INTO swarm_nodes VALUES (?,?,?,?,?)');
       for(const node of plan.nodes)insert.run(id,node.id,'pending',null,null);
@@ -223,6 +240,13 @@ export class SwarmCoordinator {
       for(const node of plan.nodes) {
         if(slots<=0)break;
         if(states.get(node.id).status!=='pending'||!node.dependsOn.every(dep=>states.get(dep).status==='succeeded'))continue;
+        if(exclusive) {
+          const {claimed}=this.countParentClaims.get(plan.parentTaskId);
+          // A durable claim reserves the worker's full output limit, even after Stop or restart.
+          const workersAllowed=Math.floor(completionCapOf(plan)/localWorkerCompletionTokenLimit);
+          if(claimed>=workersAllowed)
+            throw Object.assign(Error('The parent completion token allowance is exhausted.'),{code:'PARENT_COMPLETION_CAP_EXCEEDED'});
+        }
         const claim=this.nonce();
         this.db.prepare('UPDATE swarm_nodes SET status=?,claim=? WHERE swarm_id=? AND node_id=? AND status=?')
           .run('running',claim,id,node.id,'pending');

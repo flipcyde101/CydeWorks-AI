@@ -198,3 +198,12 @@ test('a buffered ready frame cannot start the reviewer after Stop',async()=>{
     signal:controller.signal,authorize(){},claim:{}}));
   assert.deepEqual(sent,[]);
 });
+
+test('the local relay rejects a reported completion count above its reserved worker limit',()=>{
+  const receipt={state:'settled',completed:1,dispatched:1};
+  const reply=completion_tokens=>({body:JSON.stringify({model:worker.modelName,choices:[
+    {finish_reason:'stop',message:{content:'synthetic scoped response'}}],usage:{completion_tokens}})});
+  assert.equal(worker.readCompletedLocalReply(reply(512),receipt).usage.completion_tokens,512);
+  for(const invalid of [513,-1,null,512.5,'512'])
+    assert.throws(()=>worker.readCompletedLocalReply(reply(invalid),receipt),/completion token bound/i);
+});

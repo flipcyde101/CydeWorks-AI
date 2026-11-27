@@ -415,3 +415,49 @@ test('completed replay with a malformed stored receipt fails without echoing it'
   }
   assert.equal(calls.length,2);
 });
+
+test('an exhausted parent completion allowance survives restart and blocks the reviewer before claim',async t=>{
+  const {dispatcher,calls,reopen}=await setup(t,undefined,{durable:true});
+  const draft=dispatcher.create({...plan(),parentCompletionTokenCap:512});
+  approve(dispatcher,draft);
+  await dispatcher.runNext(draft.id,sourceHash);
+  assert.deepEqual(calls.map(job=>job.role),['builder']);
+  const restarted=reopen();
+  restarted.recoverInterrupted();
+  const recovered=restarted.view(draft.id);
+  approve(restarted,recovered);
+  await assert.rejects(restarted.runNext(draft.id,sourceHash),/parent completion token allowance/i);
+  assert.deepEqual(calls.map(job=>job.role),['builder']);
+  assert.equal(restarted.view(draft.id).nodes[1].status,'pending');
+});
+
+test('managed plans reserve one fixed worker allowance and cannot change the parent cap',async t=>{
+  const {dispatcher,calls,reopen}=await setup(t,undefined,{durable:true});
+  for(const value of [-1,1.5,1025,'512',null]){
+    assert.throws(()=>dispatcher.create({...plan(),parentCompletionTokenCap:value}),/parent completion token/i);
+  }
+  const draft=dispatcher.create({...plan(),parentCompletionTokenCap:511});
+  assert.equal(draft.plan.parentCompletionTokenCap,511);
+  const other=reopen();
+  assert.throws(()=>other.create({...plan(),parentCompletionTokenCap:512}),/parent completion token/i);
+  approve(dispatcher,draft);
+  await assert.rejects(dispatcher.runNext(draft.id,sourceHash),/parent completion token allowance/i);
+  assert.deepEqual(calls,[]);
+  assert.equal(dispatcher.view(draft.id).nodes[0].status,'pending');
+});
+
+test('another plan cannot reset a shared local parent allowance',async t=>{
+  const {dispatcher,calls,reopen}=await setup(t,undefined,{durable:true});
+  const draft=dispatcher.create({...plan(),parentCompletionTokenCap:512});
+  approve(dispatcher,draft);
+  await dispatcher.runNext(draft.id,sourceHash);
+  const other=reopen();
+  const replacement=other.create({...plan(),title:'Another plan for this parent',parentCompletionTokenCap:512});
+  approve(other,replacement);
+  await assert.rejects(other.runNext(replacement.id,sourceHash),/parent completion token allowance/i);
+  const independent=other.create({...plan(),parentTaskId:'independent-task',parentCompletionTokenCap:1024});
+  approve(other,independent);
+  await other.runNext(independent.id,sourceHash);
+  assert.equal((await other.runNext(independent.id,sourceHash)).status,'completed');
+  assert.deepEqual(calls.map(job=>job.role),['builder','builder','reviewer']);
+});

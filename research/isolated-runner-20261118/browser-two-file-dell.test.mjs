@@ -297,6 +297,7 @@ test('the Dell Agents view runs one real pair, preserves review across restart, 
       const draft=await read();
       assert.equal(draft.status,'draft');
       assert.equal(draft.plan.maxConcurrent,1);
+      assert.equal(draft.plan.parentCompletionTokenCap,1024);
       assert.deepEqual(draft.plan.nodes.map(node=>node.writes.length),[2,0]);
       await mark('builder-starting');
       await approve();
@@ -345,6 +346,7 @@ test('the Dell Agents view runs one real pair, preserves review across restart, 
       assert.equal(count(reviewRows,'model-intent'),1);
       assert.equal(count(reviewRows,'review-completed'),1);
       const pairReceipt={realPair:true,workerLimit:draft.plan.maxConcurrent,protectedCases:result.passedCases,
+        parentCompletionTokenCap:draft.plan.parentCompletionTokenCap,
         patchSha256:result.patchSha256,builderIntents:1,reviewerIntents:1,restartAndApproval:true,checkedPatchInWork:true};
       await mark('pair-verified',pairReceipt);
       t.diagnostic(JSON.stringify(pairReceipt));

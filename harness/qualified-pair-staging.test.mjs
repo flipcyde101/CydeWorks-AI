@@ -229,3 +229,28 @@ for(const modelOutcome of ['not-dispatched','settled','unknown']) {
     assert.equal(stage.holdsWorker(),!stopped);
   });
 }
+
+test('staging reports the exhausted parent allowance without starting a review',async t=>{
+  const {stage,calls}=setup(t,{parentCompletionTokenCap:512});
+  await approve(stage);
+  await run(stage);
+  await assert.rejects(run(stage),{status:409,message:'The parent completion token allowance is exhausted.'});
+  assert.equal(stage.status().nodes[1].status,'pending');
+  assert.equal(calls.some(([action])=>action==='review'),false);
+});
+
+test('a pre-budget staging plan retains its exact durable definition and effective default',async t=>{
+  const {stage,binding}=setup(t);
+  const current=stage.status();
+  const {parentCompletionTokenCap,...legacy}=current.plan;
+  assert.equal(parentCompletionTokenCap,1024);
+  const definition=JSON.stringify(legacy);
+  const legacyHash=createHash('sha256').update(definition).digest('hex');
+  binding.database.prepare('UPDATE swarm_plans SET definition=?,digest=? WHERE id=?').run(definition,legacyHash,current.id);
+  const reopened=createQualifiedPairStaging(binding);
+  assert.equal(reopened.status().planHash,legacyHash);
+  await approve(reopened);
+  await run(reopened);
+  assert.equal((await run(reopened)).status,'completed');
+  assert.throws(()=>createQualifiedPairStaging({...binding,parentCompletionTokenCap:512}),/scope changed/i);
+});

@@ -1,6 +1,7 @@
 import {createHash} from 'node:crypto';
 import {prepareSwarmPlan,SwarmCoordinator,workerRequestId} from './swarm.mjs';
 import {createSwarmDispatch} from './swarm-dispatch.mjs';
+import {localPairCompletionTokenLimit} from './local-pair-policy.mjs';
 
 const route=Object.freeze({engine:'opencode',model:'qwen3-4b-local'});
 const fail=(status,message)=>{throw Object.assign(Error(message),{status});};
@@ -17,12 +18,16 @@ export function builderProof(replay) {
 // This database belongs to one launcher-owned fixed fixture. The browser
 // cannot create a plan, choose a model or supply child inputs.
 export function createQualifiedPairStaging({database,taskId,scopeHash,sourcePaths,builderRequest,
-  readBuilder,startBuilder,startReviewer,readReviewer,workspaceBusy=()=>false}) {
+  readBuilder,startBuilder,startReviewer,readReviewer,workspaceBusy=()=>false,
+  parentCompletionTokenCap=localPairCompletionTokenLimit}) {
   const spec={title:'Protected two-file builder and reviewer',parentTaskId:taskId,scopeHash,maxConcurrent:1,nodes:[
     {id:'build',role:'builder',request:builderRequest,route,dependsOn:[],writes:sourcePaths},
     {id:'review',role:'reviewer',request:'Review the checked two-file patch',route,dependsOn:['build'],writes:[]},
   ]};
-  const prepared=prepareSwarmPlan(spec);
+  const cappedSpec={...spec,parentCompletionTokenCap};
+  const prepared=prepareSwarmPlan(cappedSpec);
+  // Legacy staging plans already used the same fixed two-worker bound and keep their exact approval digest.
+  const legacyHash=parentCompletionTokenCap===localPairCompletionTokenLimit?prepareSwarmPlan(spec).planHash:null;
   const coordinator=new SwarmCoordinator(database);
   let builderRequestId;
   const readBuilderOutcome=job=>{
@@ -61,8 +66,8 @@ export function createQualifiedPairStaging({database,taskId,scopeHash,sourcePath
   }});
   const existing=database.prepare('SELECT id FROM swarm_plans LIMIT 2').all();
   if(existing.length>1)throw Error('The staged pair needs recovery.');
-  const current=existing.length?dispatch.view(existing[0].id):dispatch.create(spec);
-  if(current.planHash!==prepared.planHash)throw Error('The staged pair scope changed.');
+  const current=existing.length?dispatch.view(existing[0].id):dispatch.create(cappedSpec);
+  if(current.planHash!==prepared.planHash&&current.planHash!==legacyHash)throw Error('The staged pair scope changed.');
   const {id}=current;
   builderRequestId=workerRequestId(id,'build');
   let approvalRevoked=false;
@@ -104,6 +109,7 @@ export function createQualifiedPairStaging({database,taskId,scopeHash,sourcePath
       }
     } catch(error) {
       if(error.status)throw error;
+      if(error.code==='PARENT_COMPLETION_CAP_EXCEEDED')fail(409,error.message);
       fail(409,'The staged pair cannot proceed. Check its approval or recovery status.');
     }
     return status();
