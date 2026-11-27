@@ -4,7 +4,7 @@ export const BRIEF_EVALUATION_EXPECTED_TRACKED = Object.freeze({
   B01: { usableWithMinorEdits: true, materialUnsupportedCount: 0, traceabilityMin: 1, dimensionSum: 9 },
   B02: { usableWithMinorEdits: true, materialUnsupportedCount: 0, dimensionSum: 10 },
   B03: { usableWithMinorEdits: true, materialUnsupportedCount: 0, dimensionSum: 10 },
-  B04: { usableWithMinorEdits: true, materialUnsupportedCount: 0, dimensionSum: 9 },
+  B04: { usableWithMinorEdits: true, materialUnsupportedCount: 0, dimensionSum: 10 },
   B05: { usableWithMinorEdits: true, materialUnsupportedCount: 0, dimensionSum: 8 },
   B06: { usableWithMinorEdits: true, materialUnsupportedCount: 0, dimensionSum: 8 },
   B07: { usableWithMinorEdits: true, materialUnsupportedCount: 0, dimensionSum: 9 },
