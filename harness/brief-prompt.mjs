@@ -350,8 +350,8 @@ function reviewedConstraintDecision(request,notes) {
   if(!counts||!possible.test(limits)||!action.test(followUp))return null;
   const [,rsvps,minimum,notice]=counts;
   if(Number(rsvps)>=Number(minimum)||Number(notice)<=0)return null;
-  return 'Recommendation: wait to confirm. The '+rsvps+' RSVPs are below the '+minimum+
-    '-plate minimum, and the vendor needs '+notice+'-hour notice [1].';
+  return 'Recommendation: wait to confirm. Only '+rsvps+' people have RSVP’d, and the vendor needs at minimum '+minimum+
+    ' plates and '+notice+'-hour notice [1].';
 }
 
 export function prepareWorkCitedBrief(source,request) {

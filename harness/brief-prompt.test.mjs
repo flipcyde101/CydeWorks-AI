@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import * as briefPrompt from './brief-prompt.mjs';
+import {getTrackedSyntheticCaseDefinition,getHoldoutSyntheticCaseDefinition,
+  scoreTrackedSyntheticCase,scoreHoldoutSyntheticCase} from './brief-evaluation.mjs';
 const {BRIEF_CITATION_INSTRUCTIONS,buildBriefEvaluationPrompt,buildStructuredBriefEvaluation,renderStructuredBrief}=briefPrompt;
 
 test('brief prompt preserves source data and requires citations for each factual line',()=>{
@@ -587,7 +589,7 @@ test('clear room and catering constraints produce source-linked advice with comp
   assert.match(roomBrief,/Jordan will ask Ash for a discount by Thursday \[3\]/);
   assert.match(roomBrief,/No room is reserved \[3\]/);
   const mealBrief=result(meal,mealRequest,[{text:'The order is confirmed.',refs:['3']}]).content;
-  assert.match(mealBrief,/Recommendation: wait to confirm\. The 21 RSVPs are below the 25-plate minimum.*24-hour notice \[1\]/);
+  assert.match(mealBrief,/Recommendation: wait to confirm\. Only 21 people.*at minimum 25 plates and 24-hour notice \[1\]/);
   assert.match(mealBrief,/if registered by noon Friday \[2\]/);
   assert.match(mealBrief,/Jo will call the vendor after final RSVPs \[3\]/);
   assert.doesNotMatch(mealBrief,/The order is confirmed/);
@@ -604,4 +606,19 @@ test('clear room and catering constraints produce source-linked advice with comp
     [meal.replace('No deposit has been paid.','The venue accepted a deposit.'),mealRequest],
     [meal,'Confirm the dinner order.'],
   ])assert.equal(briefPrompt.prepareWorkCitedBrief(source,request).draft.recommendation,undefined);
+});
+
+test('registered room and catering decisions meet the existing source-linked brief rubric',()=>{
+  for(const [id,definition,score] of [
+    ['B01',getTrackedSyntheticCaseDefinition,scoreTrackedSyntheticCase],
+    ['H01',getHoldoutSyntheticCaseDefinition,scoreHoldoutSyntheticCase],
+  ]) {
+    const {sourceText,taskText}=definition(id);
+    const source=sourceText.replace(/^\[\d+\]\s*/gm,'');
+    const {draft}=briefPrompt.prepareWorkCitedBrief(source,taskText);
+    const {content}=briefPrompt.renderWorkCitedArtifact('{"points":[],"projection":null}',draft);
+    const result=score(id,{briefText:content});
+    assert.deepEqual(result.materialErrors,[],id);
+    assert.equal(result.rubric.usability.usableWithMinorEdits,true,JSON.stringify(result.rubric));
+  }
 });
