@@ -64,6 +64,30 @@ export function evidenceProblem(inventory, nowMs) {
 }
 const SCOPE_LABELS = [['request', 'request'], ['sourceHash', 'source snapshot'], ['kind', 'workflow'], ['filename', 'file name'], ['expected', 'expected text']];
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const contextId=/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/;
+const contextDigest=/^[a-f0-9]{64}$/;
+
+export function contextRouteEligible(route) {
+  return route?.type==='local' && ['ollama','opencode'].includes(route.engine) && route.readiness?.eligible===true;
+}
+
+export function captureContextReview(task,route,entryIds,preview) {
+  const included=Array.isArray(preview?.included)?preview.included.map(entry=>entry?.entryId):[];
+  if(!task || !contextRouteEligible(route) || !Array.isArray(entryIds) || !entryIds.length || entryIds.length>64 ||
+      !entryIds.every(id=>typeof id==='string'&&contextId.test(id)) || new Set(entryIds).size!==entryIds.length ||
+      preview?.projectId!=='default-workspace' || preview.taskId!==task.id ||
+      typeof preview.bindingDigest!=='string' || !contextDigest.test(preview.bindingDigest) || typeof preview.promptText!=='string' ||
+      !preview.promptText || preview.promptText.length>262144 ||
+      !same([...entryIds].sort(),[...included].sort()))
+    throw Error('The project context preview could not be verified.');
+  return Object.freeze({scope:Object.freeze(scopeIdentity(task)),route:Object.freeze(routeFacts(route)),
+    entryIds:Object.freeze([...entryIds].sort()),bindingDigest:preview.bindingDigest,promptText:preview.promptText});
+}
+
+export function matchesContextReview(review,task,route,entryIds) {
+  return !!review && Array.isArray(entryIds) && contextRouteEligible(route) && same(review.scope,scopeIdentity(task)) &&
+    !routeChanges(review.route,routeFacts(route)).length && same(review.entryIds,[...entryIds].sort());
+}
 
 // Names of the route fact groups that differ. A missing route counts as a change.
 export function routeChanges(before, after) {
@@ -73,15 +97,17 @@ export function routeChanges(before, after) {
   return GROUPS.filter(([, keys]) => keys.some(key => !same(before[key], after[key]))).map(([label]) => label);
 }
 
-export function captureApproval(task, route, {requestId}) {
+export function captureApproval(task, route, {requestId, context=null}) {
   if (!task || !route || typeof requestId !== 'string' || !requestId) throw Error('An approval needs a task, a route and a request identity.');
+  if(context&&!matchesContextReview(context,task,route,context.entryIds))throw Error('Review the project context preview again.');
+  const approvedContext=context?Object.freeze({entryIds:context.entryIds,bindingDigest:context.bindingDigest}):null;
   return Object.freeze({taskId: task.id, scope: Object.freeze(scopeIdentity(task)), route: Object.freeze(routeFacts(route)),
-    attemptNumber: (task.attempts?.length ?? 0) + 1, requestId});
+    attemptNumber: (task.attempts?.length ?? 0) + 1, requestId,...(approvedContext?{context:approvedContext}:{})});
 }
 
 // Every reason the captured approval no longer describes what is on screen. Empty means it still holds.
 // Pass {inventory, now} to include route evidence freshness.
-export function approvalProblems(binding, task, route, {inventory = null, now = null} = {}) {
+export function approvalProblems(binding, task, route, {inventory = null, now = null, context} = {}) {
   if (!binding) return ['no approval is recorded'];
   const problems = [];
   if (!task || task.id !== binding.taskId) return ['a different task is open'];
@@ -97,18 +123,33 @@ export function approvalProblems(binding, task, route, {inventory = null, now = 
   else if (!binding.route.eligible) problems.push('the route does not pass the preview check');
   const stale = now === null ? null : evidenceProblem(inventory, now);
   if (stale) problems.push(stale);
+  if(context!==undefined&&(!same(binding.context?.entryIds??null,context?.entryIds??null)||
+      (binding.context?.bindingDigest??null)!==(context?.bindingDigest??null)))
+    problems.push('the context review changed');
   return problems;
 }
 
 // The host's keyed run body (harness/run-submission.mjs), built only from the captured binding.
 // routeRevision is the selected route's own revision (never the aggregate inventory revision); the
 // host compares it before dispatch and records a failed preflight on mismatch.
-export function submissionBody(binding) {
-  const {scope, route, requestId} = binding;
-  const body = {requestId, version: scope.version, sourceHash: scope.sourceHash, approve: true,
+function routeSubmission(scope,route) {
+  const body = {version: scope.version, sourceHash: scope.sourceHash,
     model: route.model, engine: route.engine, backend: route.backend};
   if (route.engine !== 'fixture') body[route.backend === 'llamacpp' ? 'modelFingerprint' : 'modelDigest'] = route.identity;
   if (route.revision) body.routeRevision = route.revision;
+  return body;
+}
+
+export function contextPreviewBody(task,route,entryIds) {
+  return {...routeSubmission(scopeIdentity(task),routeFacts(route)),contextEntryIds:entryIds};
+}
+
+export function submissionBody(binding) {
+  const body={requestId:binding.requestId,approve:true,...routeSubmission(binding.scope,binding.route)};
+  if(binding.context) {
+    body.contextEntryIds=[...binding.context.entryIds];
+    body.contextBindingDigest=binding.context.bindingDigest;
+  }
   return body;
 }
 

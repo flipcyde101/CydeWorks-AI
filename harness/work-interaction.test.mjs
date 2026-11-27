@@ -4,6 +4,7 @@ import {readFile} from 'node:fs/promises';
 import test from 'node:test';
 import {runInNewContext} from 'node:vm';
 import {readSourceFile} from './web-experience/logic/parity.js';
+import * as approval from './web-experience/logic/approval.js';
 
 const application = await readFile(new URL('./web-experience/app.js', import.meta.url), 'utf8');
 const controller = application.replace(/^import .+;\r?$/gm, '');
@@ -25,6 +26,7 @@ async function browser(adapter) {
   for (const [, list] of application.matchAll(/^import \{([^}]+)\}/gm))
     for (const name of list.split(',').map(item => item.trim())) imports[name] = noop;
   Object.assign(imports, {
+    ...approval,
     readSourceFile, classifyError: error => ({kind: error.status === 401 ? 'locked' : 'unknown', message: error.message}),
     mode: {synthetic: false}, readAdapterMode: () => 'http',
     createHttpAdapter: () => ({session: async () => ({unlocked: true}), listTasks: async () => ({tasks: []}),
@@ -53,6 +55,69 @@ test('the newest task can open while the previous task read is stalled', async (
   assert.equal(openedWhileAWasPending, 'b');
   assert.equal(other.state.task.id, 'b');
   assert.equal(other.state.routes.taskId, 'b');
+});
+
+test('context previews clear on route changes and delayed results cannot return after Lock',async()=>{
+  const delayed=deferred();
+  const route={key:'local-a',id:'qwen3:1.7b',type:'local',engine:'ollama',backend:'ollama',
+    identity:{value:'a'.repeat(64)},readiness:{eligible:true}};
+  const alternative={...route,key:'local-b',id:'other-local-model'};
+  const preview={projectId:'default-workspace',taskId:'a',bindingDigest:'b'.repeat(64),
+    included:[{entryId:'format'}],promptText:'SYNTHETIC_CONTEXT_PREVIEW'};
+  let request=0;
+  const view=await browser({getTask:id=>Promise.resolve({...draft(id),sourceHash:'c'.repeat(64),attempts:[]}),
+    listRoutes:async()=>({routes:[route,alternative],suggestion:{routeKey:route.key}}),
+    listProjectContext:async()=>({entries:[{entryId:'format',status:'approved'}]}),
+    previewProjectContext:async()=>++request===1?preview:await delayed.value});
+  view.go('#/task/a');
+  await turn();
+  await view.actions.loadProjectContext();
+  view.actions.toggleProjectContext('format',true);
+  view.actions.setApprove(true);
+  assert.equal(view.state.approve,false);
+  await view.actions.previewProjectContext();
+  assert.equal(view.state.projectContext.review.promptText,preview.promptText);
+  view.actions.setApprove(true);
+  assert.equal(view.state.approve,true);
+  view.actions.selectRoute(alternative.key);
+  assert.equal(view.state.projectContext.review,null);
+  assert.equal(view.state.approve,false);
+  const pending=view.actions.previewProjectContext();
+  view.sharedLock();
+  delayed.resolve(preview);
+  await pending;
+  assert.equal(view.state.projectContext,null);
+  assert.equal(view.state.approval,null);
+});
+
+test('the context approval sends one exact reviewed digest without prompt text',async()=>{
+  const requests=[];
+  const route={key:'local-a',id:'qwen3:1.7b',type:'local',engine:'ollama',backend:'ollama',
+    identity:{value:'a'.repeat(64)},readiness:{eligible:true}};
+  const subject={...draft('a'),sourceHash:'c'.repeat(64),attempts:[]};
+  const digest='d'.repeat(64);
+  const view=await browser({getTask:async()=>subject,
+    listRoutes:async()=>({routes:[route],suggestion:{routeKey:route.key}}),
+    listProjectContext:async()=>({entries:[{entryId:'approved-note',status:'approved'}]}),
+    previewProjectContext:async()=>({projectId:'default-workspace',taskId:'a',bindingDigest:digest,
+      included:[{entryId:'approved-note'}],promptText:'CONTEXT_SHOULD_NOT_BE_IN_RUN_BODY'}),
+    async run(taskId,body){
+      requests.push({taskId,body});
+      return {...subject,status:'running',attempts:[{id:'attempt'}]};
+    }});
+  view.go('#/task/a');
+  await turn();
+  await view.actions.loadProjectContext();
+  view.actions.toggleProjectContext('approved-note',true);
+  await view.actions.previewProjectContext();
+  view.actions.setApprove(true);
+  await view.actions.run();
+  assert.equal(requests.length,1);
+  assert.equal(requests[0].taskId,'a');
+  assert.equal(requests[0].body.contextBindingDigest,digest);
+  assert.equal(JSON.stringify(requests[0].body.contextEntryIds),'["approved-note"]');
+  assert.doesNotMatch(JSON.stringify(requests),/CONTEXT_SHOULD_NOT_BE_IN_RUN_BODY/);
+  assert.equal(view.state.projectContext,null);
 });
 
 test('Lock signaled by a superseded task read conceals the active session', async () => {

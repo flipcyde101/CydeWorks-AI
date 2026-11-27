@@ -243,6 +243,17 @@ export function createHttpAdapter({base = '', fetchImpl = globalThis.fetch?.bind
 
     listRoutes: taskId => inventory(taskId),
     refreshRoutes: taskId => inventory(taskId),
+    listProjectContext: () => checked(get('/api/project-context'),value =>
+      Array.isArray(value?.entries)&&value.entries.length<=256&&value.entries.every(entry =>
+        typeof entry?.entryId==='string'&&/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(entry.entryId))
+        ?null:'the project context list is invalid'),
+    inspectProjectContext: entryId => checked(get('/api/project-context/entries/'+encodeURIComponent(entryId)),value =>
+      value?.entryId===entryId&&typeof value.content==='string'?null:'the project context entry did not match'),
+    saveProjectContext(action,body) {
+      if(!['register','revise','approve','revoke'].includes(action))throw statusError(400,'Choose a supported project context action.');
+      return post('/api/project-context/'+action,body);
+    },
+    previewProjectContext: (id,body) => post(taskPath(id)+'/context-preview',body),
 
     // Resolves only with the requested task carrying the runSubmission for this request ID, whose
     // attempt is in that task. Anything else, including {} or another task, is an unknown outcome:

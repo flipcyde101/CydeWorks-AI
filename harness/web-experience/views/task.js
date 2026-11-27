@@ -2,12 +2,13 @@ import {h, icon, swap, stableKey} from '../core/dom.js';
 import {button, chip, notice, kv, panel, disclosure, planned, simulated, approximation, confirmDialog, announce} from '../ui/primitives.js';
 import {STATUS_LABEL, STATUS_TONE, STEPS, journeyStep, describeSituation, dispatchEvidence, attemptTiming, timingLine} from '../logic/situation.js';
 import {progressUiState} from '../vendor/harness-web/progress-ui.js';
-import {terminalTarget, terminalTargetHolds} from '../logic/approval.js';
+import {terminalTarget, terminalTargetHolds, matchesContextReview} from '../logic/approval.js';
 import {describeCost, formatDuration, formatClock, formatDateTime, formatCount, formatAge, shortHash} from '../core/format.js';
 import {demoAcceptance} from '../demo/acceptance.js';
 import {openProposalEditor, openCopyDialog, openExportDialog, openRemovalDialog} from './dialogs.js';
 import {summarizeUsage, describeStepReceipt} from '../vendor/harness-web/usage.js';
 import {acceptedAttemptComparison} from '../logic/parity.js';
+import {projectContextPanel} from './project-context.js';
 
 const QUESTIONS = [['happening', 'What is happening'], ['decision', 'What needs your decision'], ['next', 'What happens next'],
   ['data', 'Where your data goes'], ['cost', 'What this costs']];
@@ -75,7 +76,7 @@ export function renderTask(container, ctx) {
     const showApproval = !task.recovery?.blocked && task.status !== 'review' && (!decided || state.anotherAttempt === task.id);
     const acceptance = attempt?.artifact ? demoAcceptance(task) : null;
     swap(primary, stableKey([task.version, task.status, state.routes, state.routeKey, state.approve, state.approvalNotice, locked, acceptance,
-      showApproval, !!pending, state.now - (state.now % 30000)]), () => [
+      showApproval, !!pending, state.contextRevision, state.now - (state.now % 30000)]), () => [
       ['failed', 'cancelled', 'interrupted'].includes(task.status) ? problemPanel(task, attempt) : null,
       savedScopedProgress(attempt,progressView),
       savedTerminalPanel(attempt),
@@ -134,10 +135,13 @@ function approvePanel(ctx, locked, {pending, secondary}) {
   const selected = ctx.selectedRoute(), suggestion = inventory.suggestion;
   const number = task.attempts.length + 1;
   const ready = !!selected?.readiness.eligible;
+  const context=state.projectContext;
+  const contextReady=!context?.entryIds.length||matchesContextReview(context.review,task,selected,context.entryIds);
   const available = inventory.routes.filter(route => route.readiness.eligible);
   const unavailable = inventory.routes.filter(route => !route.readiness.eligible);
   const lines = task.source.split('\n').filter(line => line.trim()).length;
   const blockedBy = pending ? 'Resolve the earlier submission first.' : !ready ? 'Choose a route that passes the preview check.'
+    : !contextReady ? 'Review your project context selection.'
     : !state.approve ? 'Tick the approval to enable this.' : 'One attempt runs. The server checks everything again before it starts.';
   return h('section', {class: 'panel approve', id: 'approve-panel', 'aria-labelledby': 'approve-heading'},
     h('div', {class: 'panel-head'}, h('h2', {id: 'approve-heading', tabindex: '-1'}, number === 1 ? 'Review and approve' : 'Approve attempt ' + number),
@@ -172,13 +176,16 @@ function approvePanel(ctx, locked, {pending, secondary}) {
         ['Isolation', 'Not verified. A loopback address does not prove OS-level isolation.'],
         ['Evidence', 'Observed ' + formatAge(Math.max(0, state.now - Date.parse(inventory.observedAt)))],
         ['Preview check', selected.readiness.reason + ' Passing it is not permission to run.']]))) : null,
+    projectContextPanel(ctx,locked||pending),
     h('div', {class: 'decision'},
       h('label', {class: 'check'},
-        h('input', {type: 'checkbox', checked: state.approve, disabled: !ready || locked || pending, dataset: {fid: 'approve'},
+        h('input', {type: 'checkbox', checked: state.approve, disabled: !ready || !contextReady || locked || pending, dataset: {fid: 'approve'},
           onchange: event => actions.setApprove(event.target.checked)}),
-        h('span', null, 'I approve sending this source snapshot and request to ' + (selected?.label ?? 'the selected route') + ' for attempt ' + number + '.')),
+        h('span', null, 'I approve sending this source snapshot and request' +
+          (context?.entryIds.length?' with the reviewed project context':'')+' to ' +
+          (selected?.label ?? 'the selected route') + ' for attempt ' + number + '.')),
       h('div', {class: 'row'},
-        button('Approve and run attempt ' + number, {kind: 'primary', fid: 'run', disabled: !ready || !state.approve || locked || pending, onClick: actions.run}),
+        button('Approve and run attempt ' + number, {kind: 'primary', fid: 'run', disabled: !ready || !contextReady || !state.approve || locked || pending, onClick: actions.run}),
         h('span', {class: 'faint', id: 'run-hint'}, blockedBy)),
       h('p', {class: 'faint'}, 'A change to this task or to any material route fact (model identity or build, destination, cloud setting, permissions, readiness) clears the approval. A held route never falls back to a paid one.')));
 }

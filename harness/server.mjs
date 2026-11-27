@@ -161,11 +161,20 @@ function contextEntry(action,data) {
   try {
     const library=projectContext();
     if(action==='register')return library.registerEntry(input);
-    if(action==='revise')return library.proposeEntryVersion(input);
+    if(action==='revise'){
+      const {expectedRevisionId,...proposal}=input;
+      if(expectedRevisionId!==undefined){
+        if(typeof expectedRevisionId!=='string'||!(/^[a-f0-9]{64}$/).test(expectedRevisionId))
+          fail(400,'Choose a valid context revision.');
+        const current=library.getEntry({projectId:DEFAULT_PROJECT_ID,entryId:proposal.entryId});
+        if(current?.revisionId!==expectedRevisionId)fail(409,'The context entry changed. Review the current revision before saving.');
+      }
+      return library.proposeEntryVersion(proposal);
+    }
     if(action==='approve')return library.approveEntry({...input,approvedBy:'owner-local'});
     return library.revokeEntry({...input,revokedBy:'owner-local'});
   } catch(error) {
-    if(error.status===503)throw error;
+    if(error.status===503||error.status===409)throw error;
     fail(400,'The context entry request is invalid. Review its current version and digest.');
   }
 }
@@ -539,6 +548,12 @@ const server=http.createServer(async (req,res) => {
     if(path==='/api/project-context'&&req.method==='GET') {
       const entries=projectContext().listEntries({projectId:DEFAULT_PROJECT_ID}).map(({content,...entry})=>entry);
       return send(200,{entries,lifetime:database===':memory:'?'service-session':'workspace'});
+    }
+    const contextEntryId=/^\/api\/project-context\/entries\/([a-zA-Z0-9][a-zA-Z0-9_-]{0,63})$/.exec(path)?.[1];
+    if(contextEntryId&&req.method==='GET') {
+      const entry=projectContext().getEntry({projectId:DEFAULT_PROJECT_ID,entryId:contextEntryId});
+      if(!entry)fail(404,'Context entry not found.');
+      return send(200,entry);
     }
     const contextAction=/^\/api\/project-context\/(register|revise|approve|revoke)$/.exec(path)?.[1];
     if(contextAction&&req.method==='POST')

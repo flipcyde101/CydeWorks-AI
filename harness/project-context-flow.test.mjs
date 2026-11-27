@@ -34,7 +34,7 @@ test('HTTP task context is reviewed for one scope and denied if revoked before d
   });
   provider.listen(0,'127.0.0.1');await once(provider,'listening');
   const child=spawn(process.execPath,['server.mjs'],{cwd:new URL('.',import.meta.url),windowsHide:true,
-    env:{...process.env,BFE_PORT:'0',BFE_TEST_MEMORY:'1',BFE_TEST_KEY:key,BFE_OLLAMA_PORT:String(provider.address().port)},
+    env:{...process.env,BFE_UI:'experience',BFE_PORT:'0',BFE_TEST_MEMORY:'1',BFE_TEST_KEY:key,BFE_OLLAMA_PORT:String(provider.address().port)},
     stdio:['ignore','pipe','pipe']});
   t.after(async()=>{
     if(child.exitCode===null&&child.signalCode===null){const stopped=once(child,'exit');child.kill();await stopped;}
@@ -51,6 +51,9 @@ test('HTTP task context is reviewed for one scope and denied if revoked before d
     assert.equal(response.status,status,JSON.stringify(data));return data;
   };
   const library='/api/project-context';
+  const uiModule=await request('/views/project-context.js');
+  assert.equal(uiModule.status,200);
+  assert.match(await uiModule.text(),/export function projectContextPanel/);
   await json(library,undefined,401);
   const session=await request('/api/session',{key});assert.equal(session.status,200);
   cookie=session.headers.get('set-cookie').split(';')[0];
@@ -59,6 +62,17 @@ test('HTTP task context is reviewed for one scope and denied if revoked before d
     projectId:'other-project'},400);
   const entry=await json(library+'/register',{entryId:'format',kind:'skill',purposeLabel:'Synthetic formatting',
     content:contextText,provenance:{selectionMode:'explicit',sourceKind:'owner-authored',sourceRef:'format',version:'1.0.0'}},201);
+  assert.equal((await json(library+'/entries/format')).content,contextText);
+  assert.equal(Object.hasOwn((await json(library)).entries[0],'content'),false);
+  await json(library+'/entries/missing',undefined,404);
+  const editing=await json(library+'/register',{entryId:'revision-probe',kind:'memory',purposeLabel:'Revision probe',
+    content:'Synthetic first revision',provenance:{selectionMode:'explicit',sourceKind:'owner-authored',
+      sourceRef:'revision-probe',version:'1.0.0'}},201);
+  await json(library+'/revise',{entryId:editing.entryId,expectedRevisionId:editing.revisionId,content:'Synthetic second revision',
+    provenance:{selectionMode:'explicit',sourceKind:'owner-authored',sourceRef:'revision-probe',version:'2.0.0'}});
+  await json(library+'/revise',{entryId:editing.entryId,expectedRevisionId:editing.revisionId,content:'Synthetic stale attempt',
+    provenance:{selectionMode:'explicit',sourceKind:'owner-authored',sourceRef:'revision-probe',version:'3.0.0'}},409);
+  assert.equal((await json(library+'/entries/revision-probe')).content,'Synthetic second revision');
   const draft=()=>json('/api/tasks',{title:'Context workflow',kind:'change',filename:'example.txt',
     request:'Revise example',source:'Original example',expected:'Revised example'},201);
   const approval=task=>({version:task.version,sourceHash:task.sourceHash,approve:true,engine:'ollama',model,modelDigest:digest});
