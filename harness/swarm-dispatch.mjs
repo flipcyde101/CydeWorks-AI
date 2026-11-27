@@ -1,5 +1,4 @@
-import {createHash} from 'node:crypto';
-import {prepareSwarmPlan} from './swarm.mjs';
+import {prepareSwarmPlan,workerRequestId} from './swarm.mjs';
 
 const hashPattern=/^[a-f0-9]{64}$/;
 const idPattern=/^[A-Za-z0-9][A-Za-z0-9._:-]{0,79}$/;
@@ -8,7 +7,6 @@ const validHash=value=>typeof value==='string'&&hashPattern.test(value);
 const workerTimeoutMs=195000;
 const workerCleanupMs=10000;
 const approvalTtlMs=420000;
-const requestId=(swarmId,nodeId)=>'swarm-'+createHash('sha256').update(JSON.stringify([swarmId,nodeId])).digest('hex');
 
 function requirePair(plan,localRoute) {
   const builder=plan.nodes.find(node=>node.role==='builder');
@@ -24,12 +22,11 @@ function requirePair(plan,localRoute) {
 
 function workerResult(job,outcome,operatorStop,builderReceiptId) {
   if(!outcome||outcome.requestId!==job.requestId||outcome.role!==job.role||outcome.scopeHash!==job.scopeHash||
-     outcome.cleanup!=='verified'||!validId(outcome.receiptId))return {status:'unknown'};
+     outcome.cleanup!=='verified'||!validId(outcome.receiptId)||outcome.receiptId===builderReceiptId)return {status:'unknown'};
   if(operatorStop||outcome.outcome==='stopped') {
     return {status:'stopped',receipt:{requestId:job.requestId,receiptId:outcome.receiptId,outcome:'stopped',cleanup:'verified'}};
   }
-  if(outcome.outcome!=='passed'||!validHash(outcome.artifactHash)||outcome.reviewedArtifactHash!==job.reviewedArtifactHash||
-    outcome.receiptId===builderReceiptId)
+  if(outcome.outcome!=='passed'||!validHash(outcome.artifactHash)||outcome.reviewedArtifactHash!==job.reviewedArtifactHash)
     return {status:'failed'};
   return {status:'succeeded',artifactHash:outcome.artifactHash,
     receipt:{requestId:job.requestId,receiptId:outcome.receiptId,outcome:'passed',cleanup:'verified',
@@ -59,7 +56,7 @@ export function createSwarmDispatch({coordinator,runner,localRoute}) {
     const state=coordinator.view(id);
     const running=active.get(id);
     return {...state,status:running?.operatorStop?'stopping':state.status,
-      nodes:state.nodes.map(node=>({...node,requestId:node.status==='pending'?null:requestId(id,node.id),receipt:node.receipt??null}))};
+      nodes:state.nodes.map(node=>({...node,requestId:node.status==='pending'?null:workerRequestId(id,node.id),receipt:node.receipt??null}))};
   }
   function create(input) {
     const {plan}=prepareSwarmPlan(input);
@@ -68,7 +65,7 @@ export function createSwarmDispatch({coordinator,runner,localRoute}) {
   }
   function approve(id,planHash,scopeHash) {
     requirePair(coordinator.view(id).plan,route);
-    return coordinator.approve(id,planHash,scopeHash,approvalTtlMs);
+    return coordinator.approve(id,planHash,scopeHash,approvalTtlMs,{exclusive:true});
   }
   async function runNext(id,scopeHash) {
     const state=coordinator.view(id);
@@ -86,7 +83,7 @@ export function createSwarmDispatch({coordinator,runner,localRoute}) {
       signal.throwIfAborted();
       coordinator.validateDispatch(id,claim.nodeId,claim.claim,scopeHash);
     };
-    const job=Object.freeze({requestId:requestId(id,claim.nodeId),parentTaskId:state.plan.parentTaskId,
+    const job=Object.freeze({requestId:workerRequestId(id,claim.nodeId),parentTaskId:state.plan.parentTaskId,
       role:claim.role,scopeHash,request:claim.request,route,writes:Object.freeze(claim.writes),
       ...(claim.nodeId===reviewer.id?{reviewedArtifactHash:built.artifactHash}:{}),signal,authorize});
     const running={stop,operatorStop:false};
@@ -101,7 +98,7 @@ export function createSwarmDispatch({coordinator,runner,localRoute}) {
       } catch {result={status:'unknown'};}
       const stored=coordinator.view(id);
       if(stored.nodes.find(node=>node.id===claim.nodeId)?.status==='running')
-        coordinator.finish(id,claim.nodeId,claim.claim,result);
+        coordinator.finish(id,claim.nodeId,claim.claim,result,{exclusive:true});
     } finally {active.delete(id);}
     return view(id);
   }

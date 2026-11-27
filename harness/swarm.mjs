@@ -3,8 +3,37 @@ import {createHash,randomUUID} from 'node:crypto';
 const roles=new Set(['planner','researcher','builder','reviewer']);
 const identifier=/^[a-z][a-z0-9_-]{0,39}$/;
 const digest=/^[a-f0-9]{64}$/;
+const receiptIdPattern=/^[A-Za-z0-9][A-Za-z0-9._:-]{0,79}$/;
 const fail=message=>{throw new Error(message);};
 const hash=value=>createHash('sha256').update(value).digest('hex');
+export const workerRequestId=(swarmId,nodeId)=>'swarm-'+hash(JSON.stringify([swarmId,nodeId]));
+
+function checkDispatchMode(plan,exclusive) {
+  if((plan.parentTaskId!==undefined)!==exclusive)fail('Use the dispatcher for a managed pair.');
+}
+
+function storedReceipt(body) {
+  if(body===null)return null;
+  try {return JSON.parse(body);}
+  catch {fail('The checked worker receipt needs recovery.');}
+}
+
+function checkedReceipt(id,plan,node,states,status,receipt) {
+  const proofRequired=['succeeded','stopped'].includes(status);
+  if(!proofRequired&&receipt===null)return null;
+  const reviewsArtifact=node.role==='reviewer'&&status==='succeeded';
+  const keys=reviewsArtifact?'cleanup,outcome,receiptId,requestId,reviewedArtifactHash':'cleanup,outcome,receiptId,requestId';
+  const builder=states.find(item=>item.node_id===plan.nodes.find(item=>item.role==='builder')?.id);
+  const builderReceipt=node.role==='reviewer'&&builder?storedReceipt(builder.receipt):null;
+  if(!proofRequired||!receipt||typeof receipt!=='object'||Object.keys(receipt).sort().join(',')!==keys||
+     receipt.requestId!==workerRequestId(id,node.id)||typeof receipt.receiptId!=='string'||!receiptIdPattern.test(receipt.receiptId)||
+     receipt.cleanup!=='verified'||receipt.outcome!==(status==='succeeded'?'passed':'stopped')||
+     (node.role==='reviewer'&&(!builderReceipt||receipt.receiptId===builderReceipt.receiptId))||
+     (reviewsArtifact&&(!digest.test(builder.artifact)||receipt.reviewedArtifactHash!==builder.artifact)))
+    fail('The checked worker receipt needs recovery.');
+  return {requestId:receipt.requestId,receiptId:receipt.receiptId,outcome:receipt.outcome,cleanup:receipt.cleanup,
+    ...(reviewsArtifact?{reviewedArtifactHash:receipt.reviewedArtifactHash}:{})};
+}
 
 function text(value,max,label) {
   if(typeof value!=='string'||!value.trim()||value.length>max)fail('Invalid '+label+'.');
@@ -125,22 +154,25 @@ export class SwarmCoordinator {
   view(id) {
     const row=this.readPlan.get(id);
     if(!row)fail('Swarm not found.');
-    const states=new Map(this.readNodes.all(id).map(node=>[node.node_id,node]));
+    const rows=this.readNodes.all(id),states=new Map(rows.map(node=>[node.node_id,node]));
     const plan=JSON.parse(row.definition);
     return {id,version:row.version,status:row.status,planHash:row.digest,plan,
       nodes:plan.nodes.map(node=>{
         const state=states.get(node.id);
+        const proof=plan.parentTaskId===undefined?null:checkedReceipt(id,plan,node,rows,state.status,storedReceipt(state.receipt));
+        if(proof&&state.status==='succeeded'&&!digest.test(state.artifact))fail('The checked worker artifact needs recovery.');
         return {id:node.id,status:state.status,artifactHash:state.artifact,
-          ...(state.receipt?{receipt:JSON.parse(state.receipt)}:{})};
+          ...(proof?{receipt:proof}:{})};
       })};
   }
-  approve(id,planHash,scopeHash,ttlMs=3600000) {
+  approve(id,planHash,scopeHash,ttlMs=3600000,{exclusive=false}={}) {
     if(!Number.isSafeInteger(ttlMs)||ttlMs<1||ttlMs>86400000)fail('The approval duration is invalid.');
     const grantId=this.nonce();
     this.transaction(()=>{
       const row=this.readPlan.get(id);
       if(!row)fail('Swarm not found.');
       const plan=JSON.parse(row.definition);
+      checkDispatchMode(plan,exclusive);
       if(row.digest!==planHash||hash(row.definition)!==row.digest||plan.scopeHash!==scopeHash)fail('The plan or source snapshot changed.');
       if(!['draft','needs-approval'].includes(row.status))fail('This plan cannot be approved in its current state.');
       this.db.prepare('UPDATE swarm_plans SET status=?,grant_id=? WHERE id=?').run('approved',grantId,id);
@@ -153,6 +185,8 @@ export class SwarmCoordinator {
     const grant=this.grants.get(id);
     const result=this.transaction(()=>{
       const row=this.readPlan.get(id);
+      const plan=row?JSON.parse(row.definition):null;
+      if(plan)checkDispatchMode(plan,exclusive);
       if(!grant||!row||row.grant_id!==grant.grantId)return {error:'Swarm approval is missing or expired.'};
       if(this.clock()>=grant.deadline) {
         if(['approved','running'].includes(row.status)) {
@@ -165,9 +199,10 @@ export class SwarmCoordinator {
       if(row.digest!==grant.planHash||hash(row.definition)!==row.digest||grant.scopeHash!==scopeHash||
         (expectedVersion!==undefined&&row.version!==expectedVersion))fail('The approved plan or source snapshot changed.');
       if(!['approved','running'].includes(row.status))fail('This swarm needs attention before further work.');
-      const plan=JSON.parse(row.definition),states=new Map(this.readNodes.all(id).map(node=>[node.node_id,node]));
+      const states=new Map(this.readNodes.all(id).map(node=>[node.node_id,node]));
       if([...states.values()].some(node=>['unknown','failed'].includes(node.status)))fail('A previous agent outcome needs review.');
-      if(exclusive&&this.db.prepare("SELECT 1 FROM swarm_nodes WHERE status IN ('running','unknown') LIMIT 1").get())
+      if(this.db.prepare(`SELECT 1 FROM swarm_nodes n JOIN swarm_plans p ON n.swarm_id=p.id
+        WHERE n.status IN ('running','unknown') AND (? OR json_type(p.definition,'$.parentTaskId')='text') LIMIT 1`).get(Number(exclusive)))
         fail('The worker is active or an earlier claim needs recovery.');
       let slots=plan.maxConcurrent-[...states.values()].filter(node=>node.status==='running').length;
       if(exclusive)slots=Math.min(slots,1);
@@ -204,6 +239,7 @@ export class SwarmCoordinator {
   stopBetweenStages(id) {
     this.transaction(()=>{
       const row=this.readPlan.get(id);
+      if(row)checkDispatchMode(JSON.parse(row.definition),true);
       if(row?.status==='stopped')return;
       if(!row||!['approved','running','needs-approval'].includes(row.status)||
          this.readNodes.all(id).some(node=>['running','unknown'].includes(node.status)))
@@ -214,14 +250,23 @@ export class SwarmCoordinator {
     this.grants.delete(id);
     return this.view(id);
   }
-  finish(id,nodeId,claim,{status,artifactHash=null,receipt=null}) {
-    if(!['succeeded','failed','stopped','unknown'].includes(status))fail('Unsupported agent outcome.');
+  finish(id,nodeId,claim,{status,artifactHash=null,receipt=null},{exclusive=false}={}) {
+    if(!['succeeded','failed'].includes(status)&&!(exclusive&&['stopped','unknown'].includes(status)))
+      fail('Unsupported agent outcome.');
+    if(!exclusive&&receipt!==null)fail('Only a managed pair can store a worker receipt.');
     if(status==='succeeded'&&(typeof artifactHash!=='string'||!digest.test(artifactHash)))fail('A verified artifact hash is required.');
     if(status!=='succeeded'&&artifactHash!==null)fail('An incomplete agent cannot provide an accepted artifact.');
-    const receiptBody=receipt===null?null:JSON.stringify(receipt);
     const result=this.transaction(()=>{
-      const node=this.readNodes.all(id).find(item=>item.node_id===nodeId);
+      const row=this.readPlan.get(id);
+      if(!row)fail('Swarm not found.');
+      const plan=JSON.parse(row.definition);
+      checkDispatchMode(plan,exclusive);
+      const before=this.readNodes.all(id);
+      const node=before.find(item=>item.node_id===nodeId);
       if(!node||node.claim!==claim)fail('The agent claim is no longer valid.');
+      const spec=plan.nodes.find(item=>item.id===nodeId);
+      const proof=exclusive?checkedReceipt(id,plan,spec,before,status,receipt):null;
+      const receiptBody=proof===null?null:JSON.stringify(proof);
       if(node.status===status&&node.artifact===artifactHash&&node.receipt===receiptBody)return {duplicate:true};
       if(node.status!=='running')fail('The agent outcome conflicts with an earlier result.');
       this.db.prepare('UPDATE swarm_nodes SET status=?,artifact=? WHERE swarm_id=? AND node_id=?').run(status,artifactHash,id,nodeId);

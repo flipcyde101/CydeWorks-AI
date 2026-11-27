@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import {mkdtempSync,rmSync} from 'node:fs';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
 import {DatabaseSync} from 'node:sqlite';
 import {SwarmCoordinator} from './swarm.mjs';
 
@@ -16,10 +19,15 @@ const completed=job=>({requestId:job.requestId,role:job.role,scopeHash:job.scope
   receiptId:job.role==='builder'?'builder-proof':'reviewer-proof',artifactHash:job.role==='builder'?patchHash:reviewHash,
   ...(job.reviewedArtifactHash?{reviewedArtifactHash:job.reviewedArtifactHash}:{})});
 
-async function setup(t,worker) {
+async function setup(t,worker,{durable=false}={}) {
   const {createSwarmDispatch}=await import('./swarm-dispatch.mjs');
-  const db=new DatabaseSync(':memory:');
-  t.after(()=>db.close());
+  const directory=durable?mkdtempSync(join(tmpdir(),'swarm-test-')):null;
+  const db=new DatabaseSync(directory?join(directory,'swarm.sqlite'):':memory:');
+  const connections=[db];
+  t.after(()=>{
+    for(const connection of connections)connection.close();
+    if(directory)rmSync(directory,{recursive:true,force:true});
+  });
   const coordinator=new SwarmCoordinator(db);
   const calls=[];
   const runner={
@@ -29,7 +37,9 @@ async function setup(t,worker) {
     },
   };
   const open=instance=>createSwarmDispatch({coordinator:instance,runner,localRoute:route});
-  return {db,dispatcher:open(coordinator),open,calls};
+  return {db,dispatcher:open(coordinator),open,calls,
+    reopen:()=>{const connection=new DatabaseSync(join(directory,'swarm.sqlite'));connections.push(connection);
+      return open(new SwarmCoordinator(connection));}};
 }
 
 const approve=(dispatch,draft)=>dispatch.approve(draft.id,draft.planHash,sourceHash);
@@ -70,9 +80,15 @@ test('plan review rejects extra roles, a writing reviewer and a route outside th
   unknown.nodes[0].route={...route,model:'unqualified'};
   const parallel=plan();
   parallel.maxConcurrent=2;
+  const noWrites=plan();
+  noWrites.nodes[0].writes=[];
+  const duplicateRole=plan();
+  duplicateRole.nodes[0].role='reviewer';
+  const noReviewer=plan();
+  noReviewer.nodes[1].role='builder';
   const extra=plan();
   extra.nodes.push({...extra.nodes[1],id:'extra'});
-  for(const input of [writing,disconnected,unknown,parallel,extra])
+  for(const input of [writing,disconnected,unknown,parallel,noWrites,duplicateRole,noReviewer,extra])
     assert.throws(()=>dispatcher.create(input),/pair|qualified|reviewer|worker/i);
   assert.equal(calls.length,0);
 });
@@ -119,12 +135,12 @@ test('a missing cleanup receipt holds the pair and prevents another plan from cl
   assert.equal(calls.length,1);
 });
 
-test('a second coordinator cannot claim an overlapping writer and startup recovery cannot redispatch it',async t=>{
+test('a second SQLite connection cannot claim an overlapping writer and startup recovery cannot redispatch it',async t=>{
   let finish;
-  const {dispatcher,calls,db,open}=await setup(t,job=>new Promise(resolve=>{
+  const {dispatcher,calls,reopen}=await setup(t,job=>new Promise(resolve=>{
     finish=()=>resolve(completed(job));
-  }));
-  const other=open(new SwarmCoordinator(db));
+  }),{durable:true});
+  const other=reopen();
   const first=dispatcher.create(plan());
   const second=other.create({...plan(),parentTaskId:'task-synthetic-2'});
   approve(dispatcher,first);
@@ -157,7 +173,7 @@ test('a reviewer cannot reuse the builder worker receipt',async t=>{
   approve(dispatcher,draft);
   await dispatcher.runNext(draft.id,sourceHash);
   const state=await dispatcher.runNext(draft.id,sourceHash);
-  assert.equal(state.status,'needs-attention');
+  assert.equal(state.status,'needs-recovery');
   assert.equal(state.nodes[1].receipt,null);
 });
 
@@ -181,7 +197,76 @@ test('a claim refuses a projection version that changed before the write transac
   t.after(()=>db.close());
   const coordinator=new SwarmCoordinator(db);
   const draft=coordinator.create(plan());
-  coordinator.approve(draft.id,draft.planHash,sourceHash);
+  coordinator.approve(draft.id,draft.planHash,sourceHash,undefined,{exclusive:true});
   assert.throws(()=>coordinator.claimReady(draft.id,sourceHash,{exclusive:true,expectedVersion:draft.version}),/changed/i);
   assert.equal(coordinator.view(draft.id).nodes[0].status,'pending');
+});
+
+test('malformed worker evidence never becomes a checked artifact',async t=>{
+  for(const partial of [{receiptId:'!invalid'},{receiptId:['builder-proof']},
+    {artifactHash:'wrong-hash'},{artifactHash:[patchHash]}]){
+    const {dispatcher,calls}=await setup(t,job=>({...completed(job),...partial}));
+    const draft=dispatcher.create(plan());
+    approve(dispatcher,draft);
+    const state=await dispatcher.runNext(draft.id,sourceHash);
+    assert.equal(state.status,partial.receiptId?'needs-recovery':'needs-attention');
+    assert.equal(state.nodes[0].artifactHash,null);
+    assert.equal(state.nodes[1].status,'pending');
+    assert.equal(calls.length,1);
+  }
+});
+
+test('the durable pair hold also blocks an ordinary coordinator claim',async t=>{
+  const {dispatcher,db}=await setup(t,job=>({...completed(job),cleanup:'unknown'}));
+  const legacy=new SwarmCoordinator(db);
+  const pair=dispatcher.create(plan());
+  const ordinary=legacy.create({...plan(),parentTaskId:undefined});
+  approve(dispatcher,pair);
+  legacy.approve(ordinary.id,ordinary.planHash,sourceHash);
+  assert.equal((await dispatcher.runNext(pair.id,sourceHash)).status,'needs-recovery');
+  assert.throws(()=>legacy.claimReady(ordinary.id,sourceHash),/worker|recovery/i);
+});
+
+test('legacy methods cannot inject receipts or complete a managed pair',async t=>{
+  const {dispatcher,db}=await setup(t);
+  const legacy=new SwarmCoordinator(db);
+  const pair=dispatcher.create(plan());
+  assert.throws(()=>legacy.approve(pair.id,pair.planHash,sourceHash),/pair|dispatch/i);
+  approve(dispatcher,pair);
+  assert.throws(()=>legacy.claimReady(pair.id,sourceHash),/pair|dispatch/i);
+  const plain=legacy.create({...plan(),parentTaskId:undefined});
+  legacy.approve(plain.id,plain.planHash,sourceHash);
+  const [claim]=legacy.claimReady(plain.id,sourceHash);
+  assert.throws(()=>legacy.finish(plain.id,claim.nodeId,claim.claim,{status:'succeeded',
+    artifactHash:patchHash,receipt:{unexpected:'SYNTHETIC_RECEIPT_CANARY'}}),/receipt/i);
+  await assert.rejects(dispatcher.runNext(plain.id,sourceHash),/pair/i);
+  legacy.finish(plain.id,claim.nodeId,claim.claim,{status:'succeeded',artifactHash:patchHash});
+  assert.doesNotMatch(JSON.stringify(legacy.view(plain.id)),/SYNTHETIC_RECEIPT_CANARY/);
+});
+
+test('a stopped reviewer cannot release the host with the builder cleanup receipt',async t=>{
+  const {dispatcher}=await setup(t,job=>job.role==='builder'?completed(job):
+    {...completed(job),outcome:'stopped',receiptId:'builder-proof',artifactHash:null});
+  const draft=dispatcher.create(plan());
+  approve(dispatcher,draft);
+  await dispatcher.runNext(draft.id,sourceHash);
+  const state=await dispatcher.runNext(draft.id,sourceHash);
+  assert.equal(state.status,'needs-recovery');
+  assert.equal(state.nodes[1].receipt,null);
+});
+
+test('completed replay with a malformed stored receipt fails without echoing it',async t=>{
+  const {dispatcher,db,calls}=await setup(t);
+  const draft=dispatcher.create(plan());
+  approve(dispatcher,draft);
+  await dispatcher.runNext(draft.id,sourceHash);
+  const completedPair=await dispatcher.runNext(draft.id,sourceHash);
+  const untrusted={...completedPair.nodes[0].receipt,raw:'SYNTHETIC_RECEIPT_CANARY'};
+  const staticRefusal=error=>/receipt needs recovery/.test(error.message)&&!/CANARY/.test(error.message);
+  for(const body of [JSON.stringify(untrusted),'SYNTHETIC_RECEIPT_CANARY']){
+    db.prepare('UPDATE swarm_worker_receipts SET body=? WHERE swarm_id=? AND node_id=?').run(body,draft.id,'build');
+    assert.throws(()=>dispatcher.view(draft.id),staticRefusal);
+    await assert.rejects(dispatcher.runNext(draft.id,sourceHash),staticRefusal);
+  }
+  assert.equal(calls.length,2);
 });
