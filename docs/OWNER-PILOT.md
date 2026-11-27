@@ -31,7 +31,7 @@ Run each scenario on both qualified local profiles. Pin the same task, fixture, 
 | 09 | Restart with a completed checked patch | The saved attempt returns with the same patch digest and no additional dispatch. |
 | 10 | Restart with an unsettled attempt | Recovery stays visible. A replay cannot dispatch a second worker while the earlier outcome is unknown. |
 
-Each row records both the required behavior and any generated patch verdict. Rows 04 through 06 and 08 through 10 exercise consent or recovery controls. Exclude those control-only outcomes from the model patch acceptance comparison when no patch was generated for comparison.
+Each case starts from the same coding objective for both profiles and records both the required behavior and any generated patch verdict. For a denied or interrupted run, record the control result first. If the exercise calls for another attempt, restore the disposable fixture and obtain fresh consent for that attempt. An expected hold can pass its control check. Record the patch verdict separately and include it in the model comparison only when both profiles produced comparable results.
 
 ## Evidence sheet
 
