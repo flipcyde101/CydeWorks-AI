@@ -607,6 +607,7 @@ test('invalid reader responses fail closed without echoing content', async () =>
     ['array', []],
     ['number', 42],
     ['proxy', new Proxy(makeResponse(), {})],
+    ['foreign prototype', Object.assign(Object.create({custom: true}), makeResponse())],
   ];
   const getterResponse = {};
   Object.defineProperty(getterResponse, 'repository', {
@@ -618,6 +619,7 @@ test('invalid reader responses fail closed without echoing content', async () =>
   raw.push(['accessor', getterResponse]);
 
   const mutations = [
+    ['nonenumerable issue body', r => { Object.defineProperty(r.issue, 'body', {value: SECRET, enumerable: false}); }],
     ['extra top-level key', r => { r.extra = SECRET; }],
     ['missing repository', r => { delete r.repository; }],
     ['missing issue', r => { delete r.issue; }],
