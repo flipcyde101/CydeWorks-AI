@@ -54,6 +54,22 @@ test('a passing process only supports the requested repository, PR, checks and e
   }
 });
 
+test('matching malformed identities, digests or clock values never qualify', () => {
+  assert.equal(reconcileGitHubWork(expected, {...snapshot, observedAtMs: 0}, 0).state, 'current');
+  for (const observedAtMs of [-1, 0.5, '0']) {
+    assert.equal(reconcileGitHubWork(expected, {...snapshot, observedAtMs}, 0).state, 'hold');
+  }
+  for (const field of ['repoId', 'number']) {
+    for (const malformed of [0, -1, 0.5, '1', undefined]) {
+      assert.equal(reconcileGitHubWork({...expected, [field]: malformed}, {...snapshot, [field]: malformed}, now).state, 'hold');
+    }
+  }
+  for (const field of ['checkSetDigest', 'environmentDigest']) {
+    assert.equal(classifyGitHubVerification({...expected, [field]: 'invalid'}, snapshot,
+      {...receipt, [field]: 'invalid'}, now).state, 'unverified');
+  }
+});
+
 test('FreeLLMAPI #2033 replay distinguishes dependency setup, test success, and a simulated new head', () => {
   // The lab receipts share this public commit. The pull readback, digests and
   // clock are fixture inputs to keep the replay offline.
