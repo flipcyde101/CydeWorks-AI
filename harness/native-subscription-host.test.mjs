@@ -150,7 +150,7 @@ test('login keeps the process alive through the user handoff and does not return
 
 test('API-key authentication is refused without quota or login calls', async () => {
   const fake = fakeProcessFactory({type:'apiKey'});
-  const adapter = host(fake);
+  const adapter = host(fake,{openLogin:async ()=>assert.fail('An API-key account must not open a login flow.')});
   assert.equal((await adapter.probe({signal:signal()})).reason,'unsupported-account');
   assert.equal((await adapter.startLogin({signal:signal()})).reason,'unsupported-account');
   assert.equal(fake.calls.some(call=>['account/rateLimits/read','account/login/start'].includes(call.method)),false);
