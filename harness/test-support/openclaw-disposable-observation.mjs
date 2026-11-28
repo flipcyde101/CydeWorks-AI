@@ -14,6 +14,7 @@ const endpoint = 'ws://127.0.0.1:18789';
 const sessionKey = 'agent:main:cydeworks-qualification';
 const readScope = 'operator.sessions.read';
 const seedSessionId = 'c95c3092-8a86-4239-9163-9a133cb9e6fc';
+const seedLifecycleRevision = 'cydeworks-seed-1';
 const connectionId = 'openclaw-disposable-gateway';
 const describeParams = Object.freeze({
   key: sessionKey, includeLastMessage: false, includeDerivedTitles: false, includeNativeSubagents: false,
@@ -54,7 +55,7 @@ async function seed() {
   await upsertSessionEntry({
     agentId: 'main',
     sessionKey,
-    entry: {sessionId: seedSessionId, lifecycleRevision: 'cydeworks-seed-1', updatedAt: Date.now()},
+    entry: {sessionId: seedSessionId, lifecycleRevision: seedLifecycleRevision, updatedAt: Date.now()},
   });
   console.log('OPENCLAW_OFFLINE_SEED_WRITTEN');
 }
@@ -113,14 +114,14 @@ async function run() {
       const initial = (await call('sessions.describe', describeParams)).session;
       assert.equal(initial.key, sessionKey);
       assert.equal(initial.sessionId, seedSessionId);
-      assert.equal(typeof initial.lifecycleRevision, 'string');
+      assert.equal(initial.lifecycleRevision, seedLifecycleRevision);
       assert.equal(initial.lastMessagePreview, undefined);
       assert.equal(initial.lastAssistantMessage, undefined);
       assert.equal(initial.derivedTitle, undefined);
       pin = createOpenClawObservationPin({
         connectionId, kind: 'session', externalId: seedSessionId,
         revocationGeneration: 1, dataDestination: 'local-loopback',
-        expectedLifecycleRevision: initial.lifecycleRevision,
+        expectedLifecycleRevision: seedLifecycleRevision,
       });
     }
     const port = createOpenClawSessionDescribePort({
