@@ -357,9 +357,9 @@ const RECOVERY_CHECKPOINT='b'.repeat(64);
 function recoveryInput(nowMs=RECOVERY_TIME) {
   const routes=[
     {routeId:'route-a',accountId:'account-a',poolId:'pool-a',bindingKey:'binding-a',
-      billingType:'subscription',boundary:'remote',grantedScopes:['source'],evidenceObservedAtMs:nowMs},
-    {routeId:'route-b',accountId:'account-b',poolId:'pool-b',bindingKey:'binding-b',
-      billingType:'subscription',boundary:'remote',grantedScopes:['source'],evidenceObservedAtMs:nowMs},
+      billingType:'subscription',boundary:'local',grantedScopes:['source'],evidenceObservedAtMs:nowMs},
+    {routeId:'route-b',accountId:'account-b',poolId:'pool-b',bindingKey:null,
+      billingType:'local',boundary:'local',grantedScopes:['source'],evidenceObservedAtMs:nowMs},
   ];
   return {nowMs,mode:'switch-provider',task:{taskId:RECOVERY_TASK,priorAttemptId:RECOVERY_PRIOR,requiredScopes:['source']},
     policy:{status:'active',revisionDigest:RECOVERY_POLICY,savedRevisionDigest:RECOVERY_POLICY,
@@ -372,25 +372,24 @@ function recoveryInput(nowMs=RECOVERY_TIME) {
       writes:'none',transferable:false,containsVendorSession:false,containsRawSecrets:false},
     plan:{decision:'recommend',evaluatedAtMs:nowMs,executionAuthorized:false,rankedRouteIds:['route-b'],
       routeEvaluations:routes.map(route=>({routeId:route.routeId,eligible:route.routeId==='route-b',
-        billingType:route.billingType,windows:[{bindingKey:route.bindingKey}]}))},routes};
+        billingType:route.billingType,windows:route.bindingKey?[{bindingKey:route.bindingKey}]:[]}))},routes};
 }
 
 function recoveryResolution(job,decision) {
   const {successor,claim}=decision;
   return {dispatchInput:{requestId:job.id,version:1,sourceHash:'c'.repeat(64),approve:true,
-    model:'fixture',routeRevision:'d'.repeat(64)},
+    model:'synthetic-local',engine:'ollama',backend:'ollama',modelDigest:'f'.repeat(64),routeRevision:'d'.repeat(64)},
   binding:{routeId:successor.routeId,accountId:successor.accountId,poolId:successor.poolId,
     bindingKey:successor.bindingKey,billingType:successor.billingType,boundary:successor.boundary,
     policyRevisionDigest:claim.policyRevisionDigest,checkpointDigest:claim.checkpointDigest,resumeFrom:claim.resumeFrom}};
 }
 
-function recoveryQueue(t,resolver=recoveryResolution) {
+function recoveryQueue(t,resolver=recoveryResolution,input=recoveryInput()) {
   const db=new DatabaseSync(':memory:');
   t.after(()=>db.close());
   const queue=openWorkstationQueue(db,{clock:()=>RECOVERY_TIME,
     resolveRecoveryDispatch:({job,decision})=>resolver(job,decision)});
   const claims=openRecoveryClaims(db);
-  const input=recoveryInput();
   const decision=decideQuotaRecovery(input);
   const claimed=claims.claim(input);
   assert.equal(claimed.won,true);
@@ -420,10 +419,12 @@ test('recovery handoff and binding commit atomically, replay idempotently, and r
   db.exec('BEGIN IMMEDIATE');
   const rolledBack=adapter.enqueueInTransaction({db,job,decision});
   assert.equal(rolledBack.created,true);
+  assert.equal(queue.hasRecoveryBinding(job.id),true);
   assert.deepEqual(queue.dispatchInput(job.id),payload);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM workstation_queue_recovery_bindings').get().n,1);
   db.exec('ROLLBACK');
   assert.equal(queue.get(job.id),null);
+  assert.equal(queue.hasRecoveryBinding(job.id),false);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM workstation_queue_recovery_bindings').get().n,0);
 
   db.exec('BEGIN IMMEDIATE');
@@ -464,9 +465,31 @@ test('recovery adapter rejects unbound payloads, invalid decisions, and unknown 
   assert.throws(()=>adapter.enqueueInTransaction({db,job,decision}),{code:'RECOVERY_BINDING_MISMATCH'});
   overrides.payload={approve:false};
   assert.throws(()=>adapter.enqueueInTransaction({db,job,decision}),{status:400});
+  overrides.payload={approve:true,model:'fixture',engine:'fixture',backend:'fixture',modelDigest:null};
+  assert.throws(()=>adapter.enqueueInTransaction({db,job,decision}),{code:'RECOVERY_BINDING_MISMATCH'});
   assert.equal(adapter.getInTransaction({db,id:job.id}),null);
   db.exec('ROLLBACK');
   assert.equal(queue.get(job.id),null);
+});
+
+test('a subscription recovery decision cannot enqueue a fixture as its destination',t=>{
+  const input=recoveryInput();
+  input.routes[1].billingType='subscription';
+  input.routes[1].bindingKey='binding-b';
+  input.plan.routeEvaluations[1].billingType='subscription';
+  input.plan.routeEvaluations[1].windows=[{bindingKey:'binding-b'}];
+  const {db,queue,adapter,job,decision}=recoveryQueue(t,(scope,result)=>{
+    const output=recoveryResolution(scope,result);
+    output.dispatchInput={requestId:scope.id,version:1,sourceHash:'c'.repeat(64),approve:true,
+      model:'fixture',engine:'fixture',backend:'fixture',routeRevision:'d'.repeat(64)};
+    return output;
+  },input);
+  assert.equal(decision.successor.billingType,'subscription');
+  db.exec('BEGIN IMMEDIATE');
+  assert.throws(()=>adapter.enqueueInTransaction({db,job,decision}),{code:'RECOVERY_BINDING_MISMATCH'});
+  db.exec('ROLLBACK');
+  assert.equal(queue.get(job.id),null);
+  assert.equal(queue.hasRecoveryBinding(job.id),false);
 });
 
 test('recovery adapter fails closed without a resolver or with a non-dispatching claim',t=>{

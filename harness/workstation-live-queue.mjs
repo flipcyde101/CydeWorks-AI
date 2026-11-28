@@ -267,6 +267,12 @@ export function openWorkstationQueue(db,{clock=Date.now,resolveRecoveryDispatch=
       const payload=JSON.parse(dispatch);
       if(!payload||typeof payload!=='object'||Array.isArray(payload))
         fail(409,'RECOVERY_DISPATCH_UNAVAILABLE','Recovery dispatch input is unavailable.');
+      // The current submission contract represents local models only. A
+      // fixture or subscription cannot stand in for the selected destination.
+      // The server must still revalidate a recovery binding before dispatch.
+      if(successor.billingType!=='local'||successor.boundary!=='local'||
+          !['ollama','opencode'].includes(payload.engine)||!['ollama','llamacpp'].includes(payload.backend))
+        fail(409,'RECOVERY_BINDING_MISMATCH','Recovery dispatch input does not match the selected scope.');
       const submission=prepareRunSubmission(scope.taskId,payload);
       if(!submission||submission.requestId!==scope.id||String(payload.version)!==scope.taskVersion||
           !Object.hasOwn(payload,'routeRevision'))
@@ -299,6 +305,9 @@ export function openWorkstationQueue(db,{clock=Date.now,resolveRecoveryDispatch=
 
   return {
     recoveryAdapter,
+    hasRecoveryBinding(id) {
+      return !!sql.recoveryBinding.get(needToken(id,'job id'));
+    },
     /** Idempotent by job.id. Returns {created,record}. Throws code QUEUE_ID_CONFLICT (409) or QUEUE_FULL (429). */
     enqueue(job,dispatchInput=null) {
       const scope=parseJob(job);
