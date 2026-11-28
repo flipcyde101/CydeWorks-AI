@@ -97,6 +97,8 @@ test('quota is shared across views, reuses in-flight reads and never grants appr
   const stale = advice.describe();
   assert.equal(stale.quota.windows.find(row => row.window === 'weekly').state, 'stale');
   assert.equal(stale.quota.windows.find(row => row.window === 'weekly').remainingBasisPoints, null);
+  assert.equal(stale.quota.blockingWindows.find(row => row.window === 'weekly').resetAtMs, null);
+  assert.equal(stale.quota.nextCapacityCheckAtMs, null);
   await advice.refresh();
   assert.equal(calls, 2);
 });

@@ -176,7 +176,7 @@ export function createSubscriptionAdvice({read = readCodexQuota, clock = Date.no
       });
       limit.blockingWindows = limit.windows.filter(row => row.state !== 'fresh' || row.remainingBasisPoints === 0)
         .map(row => ({window: row.window, reason: row.state === 'fresh' ? 'exhausted' : row.state,
-          resetAtMs: row.state === 'fresh' && row.resetsAtMs > nowMs ? row.resetsAtMs : null}));
+          resetAtMs: row.state === 'fresh' ? row.resetsAtMs : null}));
       if (limit.blockingWindows.length && limit.blockingWindows.every(row => row.resetAtMs !== null)) {
         limit.nextCapacityCheckAtMs = Math.max(...limit.blockingWindows.map(row => row.resetAtMs));
       }
