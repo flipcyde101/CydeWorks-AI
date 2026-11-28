@@ -13,12 +13,16 @@ const accessKey=randomBytes(32).toString('hex');
 const access=join(await mkdtemp('/tmp/cw-profile-'),'access.key');
 await writeFile(access,accessKey,{mode:0o600,flag:'wx'});
 let origin,workspace,logOverflow=false;
-const logChunks=[];
+const diagnosticStreams=[];
 let logLength=0;
-function retainDiagnostics(chunk) {
-  logLength+=chunk.length;
-  if(logLength>128*1024)logOverflow=true;
-  else logChunks.push(chunk);
+function watchDiagnostics(stream) {
+  const chunks=[];
+  diagnosticStreams.push(chunks);
+  stream.on('data',chunk=>{
+    logLength+=chunk.length;
+    if(logLength>128*1024)logOverflow=true;
+    else chunks.push(chunk);
+  });
 }
 function bounded(promise,milliseconds,message) {
   let timer;
@@ -29,9 +33,11 @@ async function startWorkspace(port) {
   const child=spawn(process.execPath,['start.mjs'],{cwd:'/source/harness',
     env:{...process.env,BFE_UI:'experience',BFE_PORT:String(port),BFE_TEST_MEMORY:'1',
       BFE_TEST_KEY:accessKey,BFE_DESKTOP_BOOTSTRAP:'1',BFE_OLLAMA_PORT:'1'},stdio:['ignore','pipe','pipe','ipc']});
-  for(const stream of [child.stdout,child.stderr])stream.on('data',retainDiagnostics);
+  for(const stream of [child.stdout,child.stderr])watchDiagnostics(stream);
   const exit=once(child,'exit');
-  workspace={child,exit};
+  const close=once(child,'close');
+  void close.catch(()=>{});
+  workspace={child,close};
   const [message]=await bounded(Promise.race([once(child,'message'),
     exit.then(()=>{throw Error('Workspace exited before readiness');})]),6000,'Workspace readiness timed out');
   assert.equal(message.type,'bfe-desktop-ready');
@@ -40,13 +46,13 @@ async function startWorkspace(port) {
 }
 async function stopWorkspace() {
   if(!workspace)return;
-  const {child,exit}=workspace;
+  const {child,close}=workspace;
   if(child.connected)child.disconnect();
   let outcome;
-  try {outcome=await bounded(exit,3000,'Workspace shutdown timed out');}
+  try {outcome=await bounded(close,3000,'Workspace shutdown timed out');}
   catch {
     child.kill('SIGKILL');
-    await bounded(exit,3000,'Workspace exit was not observed');
+    await bounded(close,3000,'Workspace pipe close was not observed');
     workspace=null;
     throw Error('Workspace required forced termination');
   }
@@ -64,14 +70,15 @@ const browser=spawn('/ms-playwright/'+paths[0],[
 let stderrSize=0, externalRequests=0, exceptions=0, fatal=null, nextId=0, buffer='';
 const requestUrls=[];
 let urlOverflow=false;
-browser.stderr.on('data',chunk=>{stderrSize+=chunk.length;retainDiagnostics(chunk);});
+watchDiagnostics(browser.stderr);
+browser.stderr.on('data',chunk=>{stderrSize+=chunk.length;});
 const pending=new Map();
 function fail(error){
   fatal??=error;
   for(const answer of pending.values())answer.reject(fatal);
   pending.clear();
 }
-const exited=new Promise(resolve=>browser.once('exit',resolve));
+const exited=new Promise(resolve=>browser.once('close',resolve));
 browser.on('error',fail);
 browser.on('exit',()=>fail(Error('Chromium closed the DevTools pipe')));
 browser.stdio[3].on('error',fail);
@@ -241,7 +248,9 @@ try {
   finally {await unlink(access);}
   assert.ok(cleaned,'Browser exit must be observed');
   assert.equal(logOverflow,false);
-  const logs=Buffer.concat(logChunks).toString('utf8');
-  assert.ok([...credentials].every(key=>!logs.includes(key)),'Credential in a diagnostic stream');
+  for(const stream of diagnosticStreams) {
+    const logs=Buffer.concat(stream).toString('utf8');
+    assert.ok([...credentials].every(key=>!logs.includes(key)),'Credential in a diagnostic stream');
+  }
   console.log('CYDE_BROWSER_PROFILE_CLOSEOUT '+JSON.stringify({browserExited:cleaned,serviceExited:!workspace,stderrBytes:stderrSize}));
 }
