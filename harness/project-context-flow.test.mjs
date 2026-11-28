@@ -162,13 +162,14 @@ test('HTTP task context is reviewed for one scope and denied if revoked before d
 });
 
 test('OpenCode adds the exact reviewed context to stdin prompt only when supplied',()=>{
-  const task={kind:'brief',request:'Synthetic brief request'};
+  const task={kind:'brief',request:'Synthetic brief request',source:'Synthetic task source'};
   const text='Approved synthetic content\nQuoted "value"';
-  const cited={instructions:'Required structured brief format'};
+  const cited={instructions:'Required structured brief format',numberedLines:[{id:1,text:task.source}]};
   const basic=approvedPrompt(task,cited),reviewed=approvedPrompt(task,cited,text);
   assert.ok(reviewed.startsWith(cited.instructions));
   assert.doesNotMatch(basic,/reviewedProjectContext/);
-  assert.ok(reviewed.startsWith(basic));
+  assert.match(basic,/attached file/);
+  assert.deepEqual(JSON.parse(reviewed.split('\n').at(-3)),{approvedTaskSource:'[1] Synthetic task source'});
   assert.deepEqual(JSON.parse(reviewed.split('\n').at(-1)),{reviewedProjectContext:text});
 });
 
@@ -179,12 +180,13 @@ test('OpenCode context validation binds the actual user task message to the appr
   const messages=content=>[{role:'system',content:'Synthetic system instructions'},{role:'user',content}];
   assert.equal(matchesApprovedContextMessages(messages(prompt),task,context),true);
   assert.equal(matchesApprovedContextMessages(messages([{type:'text',text:prompt}]),task,context),true);
-  assert.equal(matchesApprovedContextMessages([{role:'user',content:prompt},{role:'user',content:task.source}],task,context),true);
-  assert.equal(matchesApprovedContextMessages(messages([{type:'text',text:prompt},{type:'text',text:task.source}]),task,context),true);
   for(const invalid of [
     undefined,[],messages(''),messages(approvedPrompt(task)),
     messages(approvedPrompt(task,null,context+' changed')),
     messages(prompt+'\nAdditional task text'),
+    messages(prompt.replace('Original synthetic source','Changed synthetic source')),
+    messages(prompt.replace(/^.*"approvedTaskSource".*\n/m,'')),
+    [{role:'user',content:prompt},{role:'user',content:task.source}],
     [{role:'system',content:prompt},{role:'user',content:'Different task'}],
     [{role:'user',content:prompt},{role:'user',content:prompt}],
     [{role:'user',content:prompt},{role:'user',content:[]}],
@@ -249,7 +251,7 @@ export const opencode={availability:async()=>'present',models:async()=>[model],m
       const prompt=approvedPrompt(task,null,mode==='changed'?context+' changed':context);
       const messages=mode==='missing'?[]:mode==='ambiguous'?
         [{role:'user',content:prompt},{role:'user',content:prompt}]:
-        [{role:'user',content:prompt},{role:'user',content:task.source}];
+        [{role:'user',content:prompt}];
       beforeContextDispatch(messages);
       await writeFile('dispatched','ready');await gate('release-settle');
       return {settled:true,artifact:{summary:'Synthetic result',content:'After'},usage:null};
@@ -304,12 +306,12 @@ export const opencode={availability:async()=>'present',models:async()=>[model],m
     }
     assert.fail('Synthetic attempt did not settle.');
   };
-  return {json,unlock,path,review,started,waitFor,release,exists,settled};
+  return {json,unlock,path,review,entry,started,waitFor,release,exists,settled};
 }
 
 test('context authority is refreshed at handoff and dispatch, while dispatched work may finish',{timeout:30000},async t=>{
   for(const scenario of ['lock-before-handoff','lock-before-dispatch','revocation-before-dispatch','idle-before-dispatch',
-    'approval-expiry-before-dispatch','lock-after-dispatch']) {
+    'approval-expiry-before-dispatch','revision-before-dispatch','lock-after-dispatch']) {
     await t.test(scenario,{timeout:20000},async t=>{
       const expiresAt=scenario==='approval-expiry-before-dispatch'?Date.now()+5000:undefined;
       const f=await contextGuardFixture(t,{idleMs:scenario==='idle-before-dispatch'?3000:0,expiresAt});
@@ -323,6 +325,14 @@ test('context authority is refreshed at handoff and dispatch, while dispatched w
           await f.unlock();
         }
         if(scenario==='revocation-before-dispatch')await f.json('/api/project-context/revoke',{entryId:'format'});
+        if(scenario==='revision-before-dispatch') {
+          const revision=await f.json('/api/project-context/revise',{
+            entryId:f.entry.entryId,expectedRevisionId:f.entry.revisionId,content:'SYNTHETIC_GUARD_CANARY',
+            provenance:{...f.entry.provenance,version:'2.0.0'},
+          });
+          await f.json('/api/project-context/approve',{entryId:revision.entryId,version:revision.provenance.version,
+            expectedDigest:revision.approvalDigest});
+        }
         if(scenario==='idle-before-dispatch')await delay(3200);
         if(expiresAt)await delay(Math.max(0,expiresAt-Date.now()+100));
         await f.release('release-dispatch');

@@ -395,7 +395,8 @@ export async function createInferenceBroker(destination,{signal,model,connectUps
       }
       // A host-approved schema takes precedence over the CLI request format.
       const upstreamBody=approvedFormat
-        ? Buffer.from(JSON.stringify({...parsed,response_format:approvedFormat})) : body;
+        ? Buffer.from(JSON.stringify({...parsed,response_format:approvedFormat}))
+        : beforeUpstreamDispatch?Buffer.from(JSON.stringify(parsed)):body;
       if(upstreamBody.length>MAX_BODY_BYTES) {
         rejectedBeforeDispatch++;outgoing.writeHead(413);outgoing.end();return;
       }

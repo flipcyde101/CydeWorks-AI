@@ -37,12 +37,16 @@ test('revocation blocks a pending model send and an approved send cannot repeat'
 });
 
 test('the dispatch guard receives only parsed messages and holds mismatched context before dispatch',async t=>{
-  const task={kind:'change',request:'Revise the synthetic source'};
+  const task={kind:'change',request:'Revise the synthetic source',source:'Synthetic approved source'};
   const context='SYNTHETIC_BROKER_CONTEXT';
   const expected=approvedPrompt(task,null,context);
-  let calls=0,dispatchRecords=0,observed;
-  const target=await backend(t,(req,res)=>{
-    calls++;req.resume();res.end('{"choices":[{"index":0,"finish_reason":"stop"}]}');
+  let calls=0,dispatchRecords=0,observed,upstreamBody;
+  const target=await backend(t,async (req,res)=>{
+    calls++;
+    const chunks=[];
+    for await(const chunk of req)chunks.push(chunk);
+    upstreamBody=Buffer.concat(chunks).toString('utf8');
+    res.end('{"choices":[{"index":0,"finish_reason":"stop"}]}');
   });
   const broker=await createInferenceBroker(target,{model:'synthetic-model',maxRequests:1,
     beforeUpstreamDispatch(messages){
@@ -53,7 +57,7 @@ test('the dispatch guard receives only parsed messages and holds mismatched cont
   t.after(()=>broker.close());
   const send=async messages=>{
     const response=await fetch(broker.endpoint+'/v1/chat/completions',{method:'POST',
-      body:JSON.stringify({model:'synthetic-model',messages,unrelated:'not guard data'}),
+      body:JSON.stringify({model:'synthetic-model',messages,unrelated:'not guard data'},null,2),
       headers:{'x-cydeworks-local':broker.token}});
     await response.text();return response.status;
   };
@@ -64,6 +68,7 @@ test('the dispatch guard receives only parsed messages and holds mismatched cont
   const messages=[{role:'system',content:'Synthetic system'},{role:'user',content:expected}];
   assert.equal(await send(messages),200);
   assert.deepEqual(observed,messages);
+  assert.equal(upstreamBody,JSON.stringify({model:'synthetic-model',messages,unrelated:'not guard data'}));
   assert.equal(dispatchRecords,1);assert.equal(calls,1);assert.equal(broker.settlement().dispatched,1);
   assert.equal(await send(messages),409);
   assert.equal(calls,1);assert.equal(dispatchRecords,1);
