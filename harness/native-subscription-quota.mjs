@@ -149,6 +149,7 @@ export function createSubscriptionAdvice({read = readCodexQuota, clock = Date.no
       const nowMs = clock();
       const limit = {source, label: 'Codex subscription', checked: lastCheck !== null,
         available: false, observedAt: null, windows: [], exitVerified: !teardownUnverified,
+        blockingWindows: [], nextCapacityCheckAtMs: null,
         retryAtMs: lastCheck !== null && nowMs < lastCheck + cooldownMs ? lastCheck + cooldownMs : null};
       const advice = {decision: 'ask', message: 'Check the native subscription quota to review the available evidence.'};
       const envelope = {taskVersion: task?.version ?? null, taskId: task?.id ?? null,
@@ -173,6 +174,12 @@ export function createSubscriptionAdvice({read = readCodexQuota, clock = Date.no
         return {window, state: checked.effectiveState, remainingBasisPoints: checked.isFresh ? checked.remaining : null,
           expiresAtMs: checked.expiresAtMs, resetsAtMs: checked.resetsAtMs};
       });
+      limit.blockingWindows = limit.windows.filter(row => row.state !== 'fresh' || row.remainingBasisPoints === 0)
+        .map(row => ({window: row.window, reason: row.state === 'fresh' ? 'exhausted' : row.state,
+          resetAtMs: row.state === 'fresh' && row.resetsAtMs > nowMs ? row.resetsAtMs : null}));
+      if (limit.blockingWindows.length && limit.blockingWindows.every(row => row.resetAtMs !== null)) {
+        limit.nextCapacityCheckAtMs = Math.max(...limit.blockingWindows.map(row => row.resetAtMs));
+      }
       if (task) {
         // The ordinary workspace runner currently admits local routes only.
         // Account telemetry cannot contribute a runnable subscription candidate.

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {EventEmitter} from 'node:events';
 import {PassThrough} from 'node:stream';
 import {createSubscriptionAdvice, readCodexQuota} from './native-subscription-quota.mjs';
+import {quotaRecheckText} from './web-experience/views/auto-route.js';
 
 const now = Date.parse('2026-11-27T20:00:00.000Z');
 const reset = 1796354171;
@@ -89,6 +90,8 @@ test('quota is shared across views, reuses in-flight reads and never grants appr
   assert.equal(scoped.quota.source, 'codex-app-server');
   assert.equal(scoped.quota.windows.find(row => row.window === 'five-hour').state, 'missing');
   assert.equal(scoped.quota.windows.find(row => row.window === 'weekly').remainingBasisPoints, 7100);
+  assert.deepEqual(scoped.quota.blockingWindows, [{window: 'five-hour', reason: 'missing', resetAtMs: null}]);
+  assert.equal(scoped.quota.nextCapacityCheckAtMs, null);
   assert.equal(JSON.stringify(scoped).includes(task.source), false);
   clock += 300000;
   const stale = advice.describe();
@@ -112,7 +115,26 @@ test('positive telemetry remains advice, and zero is kept distinct from missing'
     assert.equal(view.executionAuthorized, false);
     assert.equal(view.advice.decision, 'ask');
     assert.match(view.advice.message, usedPercent === 100 ? /exhausted/ : /qualified connection/);
+    assert.deepEqual(view.quota.blockingWindows, usedPercent === 100
+      ? [{window: 'five-hour', reason: 'exhausted', resetAtMs: reset * 1000}] : []);
+    assert.equal(view.quota.nextCapacityCheckAtMs, usedPercent === 100 ? reset * 1000 : null);
   }
+});
+
+test('both exhausted windows constrain the next capacity check without granting authority', async () => {
+  const fixture = {observedAt: new Date(now).toISOString(), windows: [
+    ['five-hour', reset - 60], ['weekly', reset],
+  ].map(([window, at]) => ({pool: 'codex', window, usedPercent: 100, remainingPercent: 0,
+    remainingTokens: null, limitTokens: null, resetsAt: new Date(at * 1000).toISOString(), state: 'fresh'}))};
+  const controller = createSubscriptionAdvice({read: async () => fixture, clock: () => now});
+  await controller.refresh();
+  const {quota, executionAuthorized} = controller.describe();
+  assert.deepEqual(quota.blockingWindows.map(row => row.window), ['five-hour', 'weekly']);
+  assert.equal(quota.nextCapacityCheckAtMs, reset * 1000);
+  assert.equal(executionAuthorized, false);
+  assert.match(quotaRecheckText(quota, now), /Check capacity after .+ fresh reading is required/);
+  assert.equal(quotaRecheckText(quota, now + 300000), null);
+  assert.equal(quotaRecheckText(null, now), null);
 });
 
 test('a native child without verified exit prevents later checks from overlapping', async () => {

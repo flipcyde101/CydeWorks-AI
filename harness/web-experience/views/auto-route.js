@@ -15,9 +15,16 @@ function describeWindow(row, nowMs) {
 export const quotaExpired = (quota, nowMs) => (quota?.windows ?? []).some(row =>
   [row.expiresAtMs, row.resetsAtMs].some(time => time !== null && nowMs >= time));
 
+export function quotaRecheckText(quota, nowMs) {
+  const target = quota?.nextCapacityCheckAtMs;
+  if (quotaExpired(quota, nowMs) || !Number.isSafeInteger(target) || target <= nowMs || target > 8_640_000_000_000_000) return null;
+  return 'Check capacity after ' + formatDateTime(new Date(target).toISOString()) + '. A fresh reading is required.';
+}
+
 export function quotaPanel({quota, nowMs, message, check, busy, useLocal}) {
   const rows = quota?.available ? quota.windows : [];
   const stale = quotaExpired(quota, nowMs);
+  const recheck = quotaRecheckText(quota, nowMs);
   return panel('Subscription-aware Auto Route',
     h('p', {class: 'muted', 'aria-live': 'polite'}, stale ? 'The quota evidence expired. Check again.' : message ??
       (quota?.available ? 'Quota from the signed-in Codex CLI. Subscription task execution requires a qualified connection.'
@@ -26,7 +33,9 @@ export function quotaPanel({quota, nowMs, message, check, busy, useLocal}) {
       : quota?.retryAtMs > nowMs && (!quota.available || stale) ? h('p', {class: 'faint'}, 'Check again after ' +
         formatDateTime(new Date(quota.retryAtMs).toISOString()) + '.') : null,
     quota?.observedAt ? kv([['Observed', formatDateTime(quota.observedAt)],
+      ['Account', quota.label],
       ...rows.map(row => [labels[row.window], describeWindow(row, nowMs)])]) : null,
+    recheck ? h('p', {class: 'faint'}, recheck) : null,
     h('div', {class: 'row'},
       button('Check subscription quota', {fid: 'check-subscription-quota', kind: 'quiet', onClick: check, disabled: busy || quota?.exitVerified === false}),
       useLocal ? button('Use suggested local route', {fid: 'use-suggested-local', onClick: useLocal, disabled: busy}) : null));
