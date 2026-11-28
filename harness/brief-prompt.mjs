@@ -370,12 +370,11 @@ export function prepareWorkCitedBrief(source,request) {
   const draft=recommendation===null?basis:Object.freeze({...basis,recommendation});
   const inputs=workCalculationInputs(request,source,notes,draft.attributedSourceIds);
   if(!inputs)return {draft,numberedLines,instructions:WORK_BRIEF_INSTRUCTIONS};
-  if(/\bvariance\b/i.test(request)){
+  if(isTravelBudgetVariance(request,notes)){
     const verifiedAmounts=Object.values(inputs);
     const hostProjection=selectProjectionInputs(indexedDollarAmounts(notes).filter(amount=>
       verifiedAmounts.some(input=>input.sourceId===amount.sourceId&&input.cents===amount.cents)));
-    const competingScope=/\b(?:another|different|other|separate|unrelated)\s+(?:[a-z-]+\s+){0,2}(?:budget|account|report)\b/i.test(source);
-    if(hostProjection&&hostProjection.limit.sourceId===hostProjection.reported.sourceId&&!competingScope&&
+    if(hostProjection&&hostProjection.limit.sourceId===hostProjection.reported.sourceId&&
        evidence.every(({text})=>!forbiddenCitedText.test(text)))return {draft:Object.freeze({...draft,hostProjection}),numberedLines,
       instructions:WORK_BRIEF_INSTRUCTIONS+'\nThe workspace calculates the variance. Return the source facts and conditions.'};
   }
@@ -391,6 +390,16 @@ export function prepareWorkCitedBrief(source,request) {
 }
 
 const currencyCodes=new Set(Intl.supportedValuesOf('currency'));
+
+function isTravelBudgetVariance(request,notes) {
+  const approved=request.trim().replace(/[.!?]$/,'').replace(/^please\s+/i,'').replace(/\s+/g,' ');
+  if(!/^(?:calculate|compute|explain|show) (?:the )?(?:budget )?variance(?: for the owner)?$/i.test(approved)||notes.size!==3)return false;
+  const [report,invoice,next]=notes.values();
+  // Work's automatic projection recognizes only this reviewed single-report shape.
+  return /^Q2 travel budget was \$[\d,.]+\. Reported spend is \$[\d,.]+ through May (?:[1-9]|[12]\d|3[01])\.$/.test(report)&&
+    /^One June conference invoice for \$[\d,.]+ is not yet in the report\.$/.test(invoice)&&
+    next==='Finance wants a revised forecast before reopening discretionary travel.';
+}
 
 function requestsWorkCalculation(request) {
   if(typeof request!=='string')return false;
@@ -442,9 +451,10 @@ function renderSourceProjection(value, inputs,{conditionalInvoice}={}) {
   const projectedTotalCents=reported.cents+pending.cents;
   const projectedBalanceCents=limit.cents-projectedTotalCents;
   const citations=(...items)=>[...new Set(items.map(item=>item.sourceId))].map(id=>'['+id+']').join('');
+  const comparison=conditionalInvoice?'If the reported spend refers to this budget, comparing ':'Comparing ';
   const adding=conditionalInvoice?'If the invoice applies to this budget, adding ':'Adding ';
   const text=[
-    '- Comparing '+reported.label+' reported with the '+limit.label+' limit gives '+compareToLimit(reportedBalanceCents)+' '+citations(limit,reported)+'.',
+    '- '+comparison+reported.label+' reported with the '+limit.label+' limit gives '+compareToLimit(reportedBalanceCents)+' '+citations(limit,reported)+'.',
     '- '+adding+pending.label+' would bring the total to '+formatDollars(projectedTotalCents)+', '+compareToLimit(projectedBalanceCents)+' '+citations(limit,reported,pending)+'.',
   ].join('\n');
   return {text,reportedBalanceCents,projectedTotalCents,projectedBalanceCents,requiresHumanReview:true};

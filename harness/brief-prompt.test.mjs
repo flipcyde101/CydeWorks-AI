@@ -416,6 +416,7 @@ test('Work supplies a requested budget variance even when the model returns sour
   assert.equal(draft.responseFormat.schema.properties.projection.type,'null');
   assert.equal(draft.responseFormat.schema.properties.calculations,undefined);
   const artifact=briefPrompt.renderWorkCitedArtifact(facts,draft);
+  assert.match(artifact.content,/If the reported spend refers to this budget/);
   assert.match(artifact.content,/\$550 below the limit \[1\]/);
   assert.match(artifact.content,/\$12,350, \$350 above the limit \[1\]\[2\]/);
   const authored=JSON.stringify({points:[{text:'The projected spend after the invoice is $12,000.',refs:['1','2']}],projection:null});
@@ -433,8 +434,12 @@ test('Work supplies a requested budget variance even when the model returns sour
   assert.equal(briefPrompt.prepareWorkCitedBrief(duplicateRole,'Explain the variance for the owner.').draft.hostProjection,undefined);
   for(const mismatched of [source+'\nThe pending conference invoice belongs to a different budget.',
     source.replace('$12,000. Reported spend','$12,000.\nReported spend'),
-    source.replace('One June conference','Alex believes the June conference')])
+    source.replace('One June conference','Alex believes the June conference'),
+    source+'\nThose reported figures reflect Q1 travel.',
+    source.replace('May 31.','May 31. Those reported figures reflect Q1 travel.')])
     assert.equal(briefPrompt.prepareWorkCitedBrief(mismatched,'Explain the variance for the owner.').draft.hostProjection,undefined);
+  assert.equal(briefPrompt.prepareWorkCitedBrief(source,'Explain the fee variance for the owner.').draft.hostProjection,undefined);
+  assert.ok(briefPrompt.prepareWorkCitedBrief(source,'Explain the budget variance.').draft.hostProjection);
   const qualification=briefPrompt.buildCitedBriefPrompt({taskText:'Explain the variance.',allowProjection:true,
     sourceText:source.split('\n').map((line,index)=>'['+(index+1)+'] '+line).join('\n')});
   assert.equal(qualification.responseFormat.schema.properties.projection.anyOf[1].additionalProperties,false);
