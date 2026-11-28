@@ -200,6 +200,11 @@ test('attestation and teardown evidence are read as exact own data properties',(
   assert.equal(verifyHermesAcpTeardown(good,pin).dispatchCount,1);
   assert.equal(verifyHermesAcpTeardown(undefined,pin).reason,'teardown-shape');
   assert.equal(verifyHermesAcpTeardown({...good,processTree:{verified:true}},pin).reason,'teardown-shape');
+  assert.equal(verifyHermesAcpTeardown({...good,scratch:{bytes:0.5,removed:true}},pin).reason,'teardown-shape');
+  const withoutDispatch={...good.modelRequests,count:0,promptSha256:null};
+  assert.equal(verifyHermesAcpTeardown({...good,modelRequests:withoutDispatch},pin).dispatchCount,0);
+  const uncorrelated={...withoutDispatch,count:1};
+  assert.equal(verifyHermesAcpTeardown({...good,modelRequests:uncorrelated},pin).dispatchCount,null);
 });
 
 test('unproven process-tree, scratch or exit evidence fails the run and withholds the artifact',{timeout:8000},async()=>{
