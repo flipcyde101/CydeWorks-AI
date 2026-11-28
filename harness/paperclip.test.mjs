@@ -335,17 +335,25 @@ const evidenceIssue = {
   parentId: null,
   checkoutRunId: null,
   executionRunId: null,
+  conversationAgentId: null,
+  conversationUserId: null,
 };
-const evidencePin = { ...pinFor(evidenceIssue), testExecutionDisabled: true };
+const evidencePin = {
+  ...pinFor(evidenceIssue),
+  expectedInstanceId: 'test-instance-1',
+  observedInstanceId: 'test-instance-1',
+  testExecutionDisabled: true,
+};
 
 test('plans one pinned digest-only synthetic comment and holds an unknown send', () => {
   const expectedKey = sha256([
-    'cydeworks.paperclip-evidence-comment.v1', COMPANY_ID, ISSUE_ID, receiptDigest,
+    'cydeworks.paperclip-evidence-comment.v1', 'test-instance-1', COMPANY_ID, ISSUE_ID, receiptDigest,
   ]);
   const result = planPaperclipEvidenceComment(evidenceIssue, evidencePin, receiptDigest);
   assert.deepEqual(result, {
     ok: true,
     plan: {
+      instanceId: 'test-instance-1',
       companyId: COMPANY_ID,
       issueId: ISSUE_ID,
       replayKey: expectedKey,
@@ -360,17 +368,23 @@ test('plans one pinned digest-only synthetic comment and holds an unknown send',
     },
   });
   assert.equal(Object.isFrozen(result.plan.body), true);
+  const otherInstance = { ...evidencePin, expectedInstanceId: 'test-instance-2', observedInstanceId: 'test-instance-2' };
+  assert.notEqual(planPaperclipEvidenceComment(evidenceIssue, otherInstance, receiptDigest).plan.replayKey, expectedKey);
   const changed = planPaperclipEvidenceComment(evidenceIssue, evidencePin, 'a'.repeat(64));
   assert.notEqual(changed.plan.replayKey, expectedKey);
   const other = { ...evidenceIssue, id: 'different-issue' };
   assert.notEqual(
-    planPaperclipEvidenceComment(other, { ...pinFor(other), testExecutionDisabled: true }, receiptDigest)
+    planPaperclipEvidenceComment(other, { ...evidencePin, expectedIssueId: other.id }, receiptDigest)
       .plan.replayKey,
     expectedKey,
   );
 });
 
 test('evidence return holds when test isolation, exact target, or digest is unverified', () => {
+  assert.deepEqual(codes(planPaperclipEvidenceComment(evidenceIssue,
+    { ...evidencePin, observedInstanceId: 'somewhere-else' }, receiptDigest)), ['instance-mismatch']);
+  assert.deepEqual(codes(planPaperclipEvidenceComment(evidenceIssue,
+    { ...evidencePin, observedInstanceId: undefined }, receiptDigest)), ['invalid-identifier']);
   for (const flag of [undefined, false, 'true']) {
     assert.deepEqual(codes(planPaperclipEvidenceComment(null,
       { ...evidencePin, testExecutionDisabled: flag }, receiptDigest)), ['sandbox-unverified']);
@@ -395,6 +409,9 @@ test('evidence return rejects assigned, child, active, and underspecified issues
     ['parentId', 'parent-1'],
     ['checkoutRunId', 'checkout-1'],
     ['executionRunId', 'execution-1'],
+    ['conversationAgentId', 'conversation-agent-1'],
+    ['conversationUserId', 'conversation-user-1'],
+    ['conversationAgentId', undefined],
     ['status', 'in_progress'],
     ['assigneeAgentId', undefined],
   ]) {

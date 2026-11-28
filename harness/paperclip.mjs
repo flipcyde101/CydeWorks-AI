@@ -57,6 +57,7 @@ const MESSAGES = Object.freeze({
   'input-too-large': 'The issue object has more properties than the documented limit.',
   'authority-inactive': 'The caller authority for this selection is not active.',
   'company-mismatch': 'The issue does not belong to the pinned company.',
+  'instance-mismatch': 'The observed test instance does not match the pinned Paperclip instance.',
   'sandbox-unverified': 'Evidence return requires a dedicated Paperclip test instance with execution disabled.',
   'issue-not-inert': 'Evidence return requires an unassigned, standalone backlog issue.',
   'invalid-receipt-digest': 'Expected a lowercase SHA-256 receipt digest.',
@@ -270,6 +271,12 @@ export function planPaperclipEvidenceComment(issue, pin, receiptDigest) {
   const pinned = readPin(pin, pinIssues);
   if (pinned === null) return fail(pinIssues);
   if (!pinned.active) return fail([makeIssue('$.pin.authorityActive', 'authority-inactive')]);
+  const expectedInstanceId = readId(pin, 'expectedInstanceId', '$.pin.expectedInstanceId', pinIssues);
+  const observedInstanceId = readId(pin, 'observedInstanceId', '$.pin.observedInstanceId', pinIssues);
+  if (pinIssues.length > 0) return fail(pinIssues);
+  if (observedInstanceId !== expectedInstanceId) {
+    return fail([makeIssue('$.pin.observedInstanceId', 'instance-mismatch')]);
+  }
   if (ownValue(pin, 'testExecutionDisabled') !== true) {
     return fail([makeIssue('$.pin.testExecutionDisabled', 'sandbox-unverified')]);
   }
@@ -279,18 +286,22 @@ export function planPaperclipEvidenceComment(issue, pin, receiptDigest) {
   const draft = planPaperclipIssueDraftImport(issue, pin);
   if (!draft.ok) return draft;
 
+  const linkedFields = [
+    'assigneeAgentId', 'assigneeUserId', 'parentId', 'checkoutRunId', 'executionRunId',
+    'conversationAgentId', 'conversationUserId',
+  ];
   if (ownValue(issue, 'status') !== 'backlog' ||
-      ['assigneeAgentId', 'assigneeUserId', 'parentId', 'checkoutRunId', 'executionRunId']
-        .some((key) => ownValue(issue, key) !== null)) {
+      linkedFields.some((key) => ownValue(issue, key) !== null)) {
     return fail([makeIssue('$.issue', 'issue-not-inert')]);
   }
 
   const replayKey = digestOf([
-    'cydeworks.paperclip-evidence-comment.v1', pinned.companyId, pinned.issueId, receiptDigest,
+    'cydeworks.paperclip-evidence-comment.v1', expectedInstanceId, pinned.companyId, pinned.issueId, receiptDigest,
   ]);
   return deepFreeze({
     ok: true,
     plan: {
+      instanceId: expectedInstanceId,
       companyId: pinned.companyId,
       issueId: pinned.issueId,
       replayKey,
