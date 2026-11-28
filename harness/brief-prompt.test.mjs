@@ -423,7 +423,13 @@ test('Work supplies a requested budget variance even when the model returns sour
   const grounded=briefPrompt.renderWorkCitedArtifact(authored,draft);
   assert.doesNotMatch(grounded.content,/The projected spend after the invoice is/);
   assert.match(grounded.content,/If the invoice applies to this budget/);
+  const empty='{"points":[],"projection":null}';
+  assert.deepEqual(briefPrompt.renderWorkCitedArtifact(empty,draft),artifact);
+  assert.throws(()=>briefPrompt.renderWorkCitedArtifact('{"points":[]}',draft),/cited brief/);
+  assert.throws(()=>briefPrompt.renderWorkCitedArtifact(
+    '{"points":[{"text":"Reported spend is $99.","refs":["1"]}],"projection":null}',draft),/cited brief/);
   const status=briefPrompt.prepareWorkCitedBrief(source,'Report the finance status.');
+  assert.throws(()=>briefPrompt.renderWorkCitedArtifact(empty,status.draft),/did not provide a cited answer/);
   assert.doesNotMatch(briefPrompt.renderWorkCitedArtifact(facts,status.draft).content,/\$550|\$12,350/);
   const uncertain=briefPrompt.prepareWorkCitedBrief(source.replace('One June conference','Alex said one June conference'),
     'Explain the variance for the owner.');
