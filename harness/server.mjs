@@ -1,10 +1,10 @@
 import http from 'node:http';
 import {createHash, randomUUID, randomBytes, timingSafeEqual} from 'node:crypto';
-import {readFile, readdir, mkdir, writeFile} from 'node:fs/promises';
+import {lstat, readFile, readdir, mkdir, writeFile} from 'node:fs/promises';
 import {freemem} from 'node:os';
 import {DatabaseSync} from 'node:sqlite';
 import {fileURLToPath} from 'node:url';
-import {resolve, dirname} from 'node:path';
+import {resolve, dirname, isAbsolute} from 'node:path';
 import {fixture, ollama, ollamaEndpoint} from './providers.mjs';
 import {unifiedPatch} from './patch.mjs';
 import {opencode} from './opencode.mjs';
@@ -49,8 +49,17 @@ let origin = 'http://' + host;
 const scopedRequested=process.env.BFE_SCOPED_TERMINAL_BWRAP!==undefined||
   process.env.BFE_SCOPED_TERMINAL_STATE!==undefined;
 const scopedTerminal=scopedRequested?(await import('./scoped-terminal.mjs')).scopedTerminalFactory():null;
+const previewState=process.env.BFE_WORKSPACE_STATE_DIR;
+if(previewState!==undefined) {
+  if(!isAbsolute(previewState)||scopedTerminal||process.env.BFE_TEST_MEMORY==='1'||
+      !(await lstat(previewState)).isDirectory()||
+      !(await lstat(resolve(previewState,'access.key'))).isFile()||
+      !(await lstat(resolve(previewState,'workspace.sqlite'))).isFile())
+    throw Error('Choose an existing workspace state directory with its access and database files.');
+}
+const workspaceState=previewState??resolve(root,'.state');
 const database = scopedTerminal?resolve(scopedTerminal.stateDir,'workspace.sqlite')
-  :process.env.BFE_TEST_MEMORY === '1' ? ':memory:' : resolve(root,'.state','workspace.sqlite');
+  :process.env.BFE_TEST_MEMORY === '1' ? ':memory:' : resolve(workspaceState,'workspace.sqlite');
 const demo=process.env.BFE_DEMO==='1';
 if(demo && (database!==':memory:' || uiMode!=='experience' || process.env.BFE_STAGING_RUNNER==='qualified-qwen-two-file'))
   throw Error('The fixture needs the isolated demo launch.');
@@ -64,11 +73,13 @@ if(demo) {
 if (database !== ':memory:') await mkdir(dirname(database), {recursive:true});
 const workspaceLock=acquireWorkspaceLock(database);
 process.once('exit',()=>workspaceLock.close());
-const keyPath=resolve(root,'.state','access.key');
+const keyPath=resolve(workspaceState,'access.key');
 let key=process.env.BFE_TEST_KEY;
 if (database !== ':memory:'&&!scopedTerminal) {
-  try { await writeFile(keyPath,randomBytes(32).toString('hex'),{flag:'wx',mode:0o600}); }
-  catch (error) { if (error.code!=='EEXIST') throw error; }
+  if(previewState===undefined) {
+    try { await writeFile(keyPath,randomBytes(32).toString('hex'),{flag:'wx',mode:0o600}); }
+    catch (error) { if (error.code!=='EEXIST') throw error; }
+  }
   key=(await readFile(keyPath,'utf8')).trim();
 }
 if (!/^[a-f0-9]{64}$/.test(key ?? '')) throw Error('The workspace access key is invalid.');
