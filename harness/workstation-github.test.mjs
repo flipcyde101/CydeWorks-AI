@@ -132,6 +132,34 @@ test('abort signals are passed through and stop further reads', async () => {
   await rejects(aborting.readPull(link), 'github-aborted');
 });
 
+test('only genuine strings pass link and head validation', async () => {
+  const {adapter, calls} = harness({[repoPath]: meta(), [pullPath]: pull({head: {sha: [head]}})});
+  for (const value of [{...link, head: [head]}, {...link, owner: ['Acme']}, {...link, repo: ['widgets']}]) {
+    await rejects(adapter.readPull(value), 'github-link-invalid');
+  }
+  assert.equal(calls.length, 0);
+  await rejects(adapter.readPull(link), 'github-readback-invalid');
+});
+
+test('a transport that ignores the signal cannot deliver a late answer', async () => {
+  const controller = new AbortController();
+  const getJson = async path => {
+    controller.abort();
+    return path === repoPath ? meta() : pull();
+  };
+  const adapter = createWorkstationGitHub({getJson});
+  await rejects(adapter.readPull(link, {signal: controller.signal}), 'github-aborted');
+});
+
+test('fixed module errors propagate but caller-supplied codes are not trusted', async () => {
+  const trusted = createWorkstationGitHub({getJson: async () => { throw new WorkstationGitHubError('github-readback-invalid'); }});
+  await rejects(trusted.readPull(link), 'github-readback-invalid');
+  const forged = createWorkstationGitHub({getJson: async () => {
+    throw Object.assign(new Error('raw provider text'), {code: 'github-not-found', status: 500});
+  }});
+  await assert.rejects(forged.readPull(link), error => error.code === 'github-unavailable' && !error.message.includes('raw'));
+});
+
 test('cli read issues exact bounded gh api GET arguments for the two scoped paths', async () => {
   const runs = [];
   const run = async (file, args, options) => {

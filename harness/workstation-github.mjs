@@ -5,6 +5,7 @@ const sha = /^[a-f0-9]{40}$/;
 const ownerName = /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$/;
 const repoName = /^(?!\.{1,2}$)[A-Za-z0-9._-]{1,100}$/;
 const positive = value => Number.isSafeInteger(value) && value > 0;
+const text = (value, pattern) => typeof value === 'string' && pattern.test(value);
 
 const messages = {
   'github-link-invalid': 'The saved GitHub link is not valid.',
@@ -28,6 +29,8 @@ export class WorkstationGitHubError extends Error {
 const fail = code => new WorkstationGitHubError(code);
 
 function failureCode(error, signal) {
+  // Only this module's own error class is trusted; a caller-supplied code is not.
+  if (error instanceof WorkstationGitHubError) return error.code;
   if (signal?.aborted || error?.name === 'AbortError') return 'github-aborted';
   const status = error?.status ?? error?.statusCode;
   if (status === 401 || status === 403) return 'github-auth-failed';
@@ -43,6 +46,8 @@ async function read(getJson, path, signal) {
   } catch (error) {
     throw fail(failureCode(error, signal));
   }
+  // A transport that ignored the signal must not have its late answer accepted.
+  if (signal?.aborted) throw fail('github-aborted');
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw fail('github-readback-invalid');
   return body;
 }
@@ -51,8 +56,8 @@ const sameName = (actual, owner, repo) =>
   typeof actual === 'string' && actual.toLowerCase() === `${owner}/${repo}`.toLowerCase();
 
 function checkedLink(link) {
-  if (!link || typeof link !== 'object' || !ownerName.test(link.owner) || !repoName.test(link.repo) ||
-      !positive(link.repoId) || !positive(link.number) || !sha.test(link.head) ||
+  if (!link || typeof link !== 'object' || !text(link.owner, ownerName) || !text(link.repo, repoName) ||
+      !positive(link.repoId) || !positive(link.number) || !text(link.head, sha) ||
       (link.visibility !== undefined && link.visibility !== 'public' && link.visibility !== 'private')) {
     throw fail('github-link-invalid');
   }
@@ -79,7 +84,7 @@ export function createWorkstationGitHub({getJson, clock = Date.now} = {}) {
       }
       const head = pull.head?.sha;
       const merged = pull.merged === true || typeof pull.merged_at === 'string';
-      if (!sha.test(head) || (pull.state !== 'open' && pull.state !== 'closed') ||
+      if (!text(head, sha) || (pull.state !== 'open' && pull.state !== 'closed') ||
           (merged && pull.state !== 'closed')) {
         throw fail('github-readback-invalid');
       }
