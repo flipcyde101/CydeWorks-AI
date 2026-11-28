@@ -13,9 +13,9 @@
 // d16017cae3475337964d4dca64bb0b125a1981aa (MIT, notices in
 // ../../research/upstream-reuse/openclaw/). No other upstream code is ported.
 //
-// Evidence boundary: the inspection port shape below is a CydeWorks host
-// contract. It is not a claim about the real OpenClaw gateway protocol, and
-// the synthetic tests do not establish real protocol support.
+// The describe port below maps the pinned upstream sessions.describe service.
+// The host still owns the connection and parsed response. Fixture tests do
+// not qualify a live gateway.
 //
 // Trust boundary: the pin (connection identity, scoped external id, revocation
 // generation, data destination) comes from the project. Everything returned by
@@ -40,7 +40,7 @@ export const OPENCLAW_OBSERVATION_BOUNDS = Object.freeze({
 });
 
 export const OPENCLAW_OBSERVATION_LIMITS = Object.freeze([
-  'Synthetic tests only. No OpenClaw gateway, protocol, session or job API was contacted, and the inspection port shape is a CydeWorks host contract, not an OpenClaw protocol.',
+  'Fixture tests use injected responses. A live OpenClaw gateway is required to qualify the sessions.describe integration.',
   'Read-only projection. This module never creates, restarts, stops, executes, retries or writes a job or session, and it cannot verify that the injected port behaves the same way.',
   'Remote strings, content, credentials and provider cost are never copied into the projection. Unknown remote fields make the observation invalid.',
   'Scope state, expiry and revocation generation come from the host. This module does not refresh, extend or revoke scope.',
@@ -384,4 +384,60 @@ export function createOpenClawObserver({pin, port, getScope, now, requestId, max
 
   let pending = null;
   return Object.freeze({observe: () => (pending ??= Promise.resolve().then(run))});
+}
+
+
+function ownJsonField(record, key) {
+  if (record === null || typeof record !== 'object' || types.isProxy(record) || Array.isArray(record)) return undefined;
+  const prototype = Object.getPrototypeOf(record);
+  if (prototype !== Object.prototype && prototype !== null) return undefined;
+  const descriptor = Object.getOwnPropertyDescriptor(record, key);
+  return descriptor?.enumerable && Object.hasOwn(descriptor, 'value') ? descriptor.value : undefined;
+}
+
+// The host supplies a response-decoded client bound to this connection. This
+// port calls a single metadata method. The observer owns scope, time and
+// lifecycle reconciliation. No message or result content is retained.
+export function createOpenClawSessionDescribePort({pin, sessionKey, request} = {}) {
+  if (!ISSUED_PINS.has(pin) || pin.kind !== 'session' || !isId(pin.expectedLifecycleRevision)) fail('INVALID_PIN');
+  if (!isId(sessionKey) || !/^agent:[a-z0-9][a-z0-9_-]*:[a-z0-9][a-z0-9._:-]*$/.test(sessionKey) ||
+      typeof request !== 'function') fail('INVALID_OPTIONS');
+  const params = Object.freeze({
+    key: sessionKey,
+    includeLastMessage: false,
+    includeDerivedTitles: false,
+    includeNativeSubagents: false,
+  });
+  return Object.freeze({
+    async inspect(input) {
+      const r = readRecord(input, ['operation', 'connectionId', 'targetKind', 'externalId', 'requestId']);
+      if (!r || r.operation !== 'inspect' || r.connectionId !== pin.connectionId ||
+          r.targetKind !== pin.kind || r.externalId !== pin.externalId || !isId(r.requestId)) return null;
+      const result = await request('sessions.describe', params);
+      const row = ownJsonField(result, 'session');
+      if (ownJsonField(row, 'key') !== sessionKey) return null;
+
+      const externalId = ownJsonField(row, 'sessionId');
+      const lifecycleRevision = ownJsonField(row, 'lifecycleRevision');
+      const observedAtMs = ownJsonField(row, 'snapshotAt');
+      if (!isId(externalId) || !isId(lifecycleRevision) || !isCount(observedAtMs) ||
+          observedAtMs > OPENCLAW_OBSERVATION_BOUNDS.maxClockMs) return null;
+
+      const wireStatus = ownJsonField(row, 'status');
+      // A terminal status describes one run, and another can follow on
+      // the same session. Keep this projection limited to active work.
+      const status = wireStatus === 'queued' || wireStatus === 'running' ? wireStatus : 'unknown';
+      return Object.freeze({
+        requestId: r.requestId,
+        connectionId: pin.connectionId,
+        kind: 'session',
+        externalId,
+        lifecycleRevision,
+        status,
+        sequence: observedAtMs,
+        observedAtMs,
+        outcomeAvailable: false,
+      });
+    },
+  });
 }

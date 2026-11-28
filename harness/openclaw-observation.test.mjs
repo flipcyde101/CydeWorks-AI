@@ -12,6 +12,7 @@ import {
   OpenClawObservationError,
   createOpenClawObservationPin,
   createOpenClawObserver,
+  createOpenClawSessionDescribePort,
   projectOpenClawObservation,
   reconcileOpenClawObservation,
 } from './providers/openclaw-observation.mjs';
@@ -561,8 +562,8 @@ test('a response for another request is discarded even when everything else matc
 test('limits state the synthetic evidence boundary and the module source stays inert', () => {
   assert.equal(Object.isFrozen(OPENCLAW_OBSERVATION_LIMITS), true);
   assert.equal(Object.isFrozen(OPENCLAW_OBSERVATION_BOUNDS), true);
-  assert.equal(OPENCLAW_OBSERVATION_LIMITS.some(entry => /Synthetic tests only/.test(entry)), true);
-  assert.equal(OPENCLAW_OBSERVATION_LIMITS.some(entry => /not an OpenClaw protocol/.test(entry)), true);
+  assert.equal(OPENCLAW_OBSERVATION_LIMITS.some(entry => /Fixture tests use injected responses/.test(entry)), true);
+  assert.equal(OPENCLAW_OBSERVATION_LIMITS.some(entry => /live OpenClaw gateway is required/.test(entry)), true);
   assert.equal(OPENCLAW_OBSERVATION_LIMITS.some(entry => /never creates, restarts, stops, executes, retries or writes/.test(entry)), true);
   assert.equal(OPENCLAW_OBSERVATION_LIMITS.some(entry => /does not cancel the underlying remote request/.test(entry)), true);
 
@@ -572,4 +573,83 @@ test('limits state the synthetic evidence boundary and the module source stays i
   assert.equal(source.includes(String.fromCharCode(0x2014)), false);
   const testSource = readFileSync(new URL('./openclaw-observation.test.mjs', import.meta.url), 'utf8');
   assert.equal(testSource.includes(String.fromCharCode(0x2014)), false);
+});
+
+
+const SESSION_KEY = 'agent:main:qualification';
+const describeRow = Object.freeze({
+  key: SESSION_KEY,
+  sessionId: PIN_INPUT.externalId,
+  lifecycleRevision: PIN_INPUT.expectedLifecycleRevision,
+  status: 'running',
+  snapshotAt: OBSERVED_AT,
+});
+const describeRequest = Object.freeze({
+  operation: 'inspect', connectionId: PIN_INPUT.connectionId,
+  targetKind: 'session', externalId: PIN_INPUT.externalId, requestId: 'req-1',
+});
+
+test('OpenClaw uses one exact sessions.describe call and returns only bounded session evidence', async () => {
+  const pin = mkPin();
+  const requests = [];
+  const row = {...describeRow};
+  Object.defineProperty(row, 'lastMessagePreview', {get() { assert.fail('unexpected content read'); }});
+  row.label = SENTINEL;
+  const port = createOpenClawSessionDescribePort({
+    pin, sessionKey: SESSION_KEY, request: async (...args) => {
+      requests.push(args);
+      return {session: row};
+    },
+  });
+  const actual = await port.inspect(describeRequest);
+  assert.deepEqual(requests, [['sessions.describe', {
+    key: SESSION_KEY, includeLastMessage: false, includeDerivedTitles: false, includeNativeSubagents: false,
+  }]]);
+  assert.equal(Object.isFrozen(requests[0][1]), true);
+  assert.equal(JSON.stringify(actual).includes(SENTINEL), false);
+  assert.deepEqual(actual, obsFor({sequence: OBSERVED_AT}));
+  assert.equal((await port.inspect({...describeRequest, operation: 'stop'})), null);
+  assert.equal((await port.inspect({...describeRequest, externalId: 'unapproved-id'})), null);
+  assert.equal(requests.length, 1);
+});
+
+test('OpenClaw describes only an explicitly pinned session and refuses unverifiable snapshots', async () => {
+  const pin = mkPin();
+  const request = async () => ({session: describeRow});
+  assert.throws(() => createOpenClawSessionDescribePort({pin: mkPin({kind: 'job'}), sessionKey: SESSION_KEY, request}), {code: 'INVALID_PIN'});
+  assert.throws(() => createOpenClawSessionDescribePort({pin: mkPin({expectedLifecycleRevision: undefined}), sessionKey: SESSION_KEY, request}), {code: 'INVALID_PIN'});
+  assert.throws(() => createOpenClawSessionDescribePort({pin, sessionKey: 'global', request}), {code: 'INVALID_OPTIONS'});
+  const accessor = Object.defineProperty({...describeRow}, 'snapshotAt', {get() { assert.fail('unexpected getter call'); }});
+  for (const session of [
+    null, {...describeRow, key: 'agent:main:wrong'}, {...describeRow, snapshotAt: undefined},
+    {...describeRow, snapshotAt: '100000'}, {...describeRow, lifecycleRevision: undefined},
+    {...describeRow, sessionId: 'bad/id'}, accessor,
+  ]) {
+    const port = createOpenClawSessionDescribePort({pin, sessionKey: SESSION_KEY, request: async () => ({session})});
+    assert.equal(await port.inspect(describeRequest), null);
+  }
+});
+
+test('OpenClaw reconnect uses the gateway sampling time and leaves outcomes and unrelated data unavailable', async () => {
+  const pin = mkPin();
+  const read = async (requestId, row) => {
+    const port = createOpenClawSessionDescribePort({pin, sessionKey: SESSION_KEY, request: async () => ({session: row})});
+    return createOpenClawObserver({pin, port, getScope: () => ACTIVE, now: () => NOW, requestId}).observe();
+  };
+  const first = await read('req-1', describeRow);
+  const same = await read('req-2', describeRow);
+  assert.equal(reconcileOpenClawObservation(first, same).decision, 'unchanged');
+  const stale = await read('req-3', {...describeRow, snapshotAt: OBSERVED_AT - 1});
+  assert.equal(reconcileOpenClawObservation(first, stale).decision, 'stale');
+  const changed = await read('req-4', {...describeRow, lifecycleRevision: 'rev-2'});
+  assert.equal(changed.reason, 'lifecycle-changed');
+  const different = await read('req-5', {...describeRow, sessionId: 'session:other'});
+  assert.equal(different.reason, 'binding-mismatch');
+  const finished = await read('req-6', {...describeRow, status: 'done', snapshotAt: OBSERVED_AT + 1});
+  assert.equal(finished.status, 'unknown');
+  assert.equal(finished.outcome, 'unknown');
+  const resumed = await read('req-8', {...describeRow, snapshotAt: OBSERVED_AT + 2});
+  assert.equal(reconcileOpenClawObservation(finished, resumed).decision, 'advanced');
+  const unknown = await read('req-7', {...describeRow, status: 'constructor'});
+  assert.equal(unknown.status, 'unknown');
 });
