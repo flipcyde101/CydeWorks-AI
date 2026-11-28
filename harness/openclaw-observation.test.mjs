@@ -620,7 +620,12 @@ test('OpenClaw describes only an explicitly pinned session and refuses unverifia
   assert.throws(() => createOpenClawSessionDescribePort({pin: mkPin({expectedLifecycleRevision: undefined}), sessionKey: SESSION_KEY, request}), {code: 'INVALID_PIN'});
   assert.throws(() => createOpenClawSessionDescribePort({pin, sessionKey: 'global', request}), {code: 'INVALID_OPTIONS'});
   const accessor = Object.defineProperty({...describeRow}, 'snapshotAt', {get() { assert.fail('unexpected getter call'); }});
+  const hiddenId = Object.defineProperty({...describeRow}, 'sessionId', {enumerable: false});
+  const arrayRecord = Object.setPrototypeOf(Object.assign([], describeRow), null);
+  const proxy = new Proxy({...describeRow}, {getPrototypeOf() { assert.fail('unexpected proxy trap'); }});
+  const exotic = Object.assign(Object.create({unexpected: true}), describeRow);
   for (const session of [
+    hiddenId, arrayRecord, proxy, exotic,
     null, {...describeRow, key: 'agent:main:wrong'}, {...describeRow, snapshotAt: undefined},
     {...describeRow, snapshotAt: '100000'}, {...describeRow, lifecycleRevision: undefined},
     {...describeRow, sessionId: 'bad/id'}, accessor,
@@ -628,6 +633,11 @@ test('OpenClaw describes only an explicitly pinned session and refuses unverifia
     const port = createOpenClawSessionDescribePort({pin, sessionKey: SESSION_KEY, request: async () => ({session})});
     assert.equal(await port.inspect(describeRequest), null);
   }
+  const plainNullPrototype = Object.assign(Object.create(null), describeRow);
+  const port = createOpenClawSessionDescribePort({
+    pin, sessionKey: SESSION_KEY, request: async () => Object.assign(Object.create(null), {session: plainNullPrototype}),
+  });
+  assert.deepEqual(await port.inspect(describeRequest), obsFor({sequence: OBSERVED_AT}));
 });
 
 test('OpenClaw reconnect uses the gateway sampling time and leaves outcomes and unrelated data unavailable', async () => {
