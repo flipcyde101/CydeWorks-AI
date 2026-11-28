@@ -22,7 +22,7 @@ const HANG=Symbol('hang'),THROW=Symbol('throw');
 function engineFixture({agentVersion='1.2.3',model='local/model-a',promptMode='complete',text=goodText}={}) {
   const input=new PassThrough();
   const frames=[];
-  let modelRequests=0,promptText=null;
+  let modelRequests=0,promptText=null,promptId=null,modelInFlight=false;
   const send=(...values)=>{if(!input.writableEnded)input.write(Buffer.concat(values.map(wire)));};
   const output=new Writable({write(chunk,_encoding,done) {
     const message=JSON.parse(chunk.toString('utf8'));
@@ -33,24 +33,31 @@ function engineFixture({agentVersion='1.2.3',model='local/model-a',promptMode='c
       send(reply(message.id,{sessionId:'synthetic-session',models:{currentModelId:model}}));
     else if(message.method==='session/prompt') {
       modelRequests++;
+      promptId=message.id;
+      modelInFlight=promptMode!=='complete';
       promptText=message.params.prompt[0].text;
       if(promptMode==='complete')send(update(text),reply(message.id,{stopReason:'end_turn',
         usage:{inputTokens:30,outputTokens:12,cachedReadTokens:4}}));
+    } else if(message.method==='session/cancel'&&promptMode==='cancel') {
+      modelInFlight=false;
+      send(reply(promptId,{stopReason:'cancelled'}));
     }
     done();
   }});
-  return {input,output,frames:()=>frames,modelRequests:()=>modelRequests,promptText:()=>promptText};
+  return {input,output,frames:()=>frames,modelRequests:()=>modelRequests,promptText:()=>promptText,
+    modelInFlight:()=>modelInFlight};
 }
 
 const goodAttestation=role=>({processId:'process-'+role,networkNone:true,sourceReadonly:true,
   toolchainReadonly:true,toolSha256:pin.toolSha256,modelEndpointIdentity:pin.modelEndpoint,
   scratchLimitBytes:pin.maxScratchBytes,hostDeadlineMs:pin.hostDeadlineMs});
-const goodTeardown=engine=>({engineExited:true,processTree:{verified:true,remaining:0},
+const goodTeardown=(engine,processId='process-brief')=>({engineExited:true,processTree:{verified:true,remaining:0},
   scratch:{bytes:1024,removed:true},forcedKill:false,
-  modelRequests:{endpointIdentity:pin.modelEndpoint,count:engine.modelRequests()}});
+  modelRequests:{endpointIdentity:pin.modelEndpoint,count:engine.modelRequests(),processId,model:pin.model,
+    promptSha256:engine.promptText()?sha(engine.promptText()):null}});
 
-function hostFixture({engine=role=>({promptMode:role==='cancel'?'hang':'complete'}),attestation={},
-  teardown={},spawn:custom}={}) {
+function hostFixture({engine=role=>({promptMode:role==='cancel'?'cancel':'complete'}),attestation={},
+  inFlight={},teardown={},spawn:custom}={}) {
   const spawned=[],requests=[];
   const pick=(value,role)=>typeof value==='function'?value(role):value;
   return {spawned,requests,async spawn(request) {
@@ -60,15 +67,21 @@ function hostFixture({engine=role=>({promptMode:role==='cancel'?'hang':'complete
     const fake=engineFixture(pick(engine,role));
     const entry={role,engine:fake,teardowns:0};
     spawned.push(entry);
-    return {readable:fake.input,writable:fake.output,cwd:'/synthetic',
-      attestation:{...goodAttestation(role),...pick(attestation,role)},
+    const proof={...goodAttestation(role),...pick(attestation,role)};
+    return {readable:fake.input,writable:fake.output,cwd:'/synthetic',attestation:proof,
+      async waitForModelInFlight() {
+        await new Promise(resolve=>setImmediate(resolve));
+        return {processId:proof.processId,model:pin.model,endpointIdentity:pin.modelEndpoint,
+          promptSha256:fake.promptText()?sha(fake.promptText()):null,inFlight:fake.modelInFlight(),...inFlight};
+      },
       async teardown() {
         entry.teardowns++;
         const override=pick(teardown,role);
         if(override===THROW)throw Error('PRIVATE_HOST_DETAIL');
         if(override===HANG)return new Promise(()=>{});
         fake.input.end();
-        return {...goodTeardown(fake),...override};
+        const defaults=goodTeardown(fake,proof.processId||'process-'+role);
+        return {...defaults,...override,modelRequests:{...defaults.modelRequests,...override.modelRequests}};
       }};
   }};
 }
@@ -100,8 +113,11 @@ test('a pinned brief and one explicit cancel yield a qualified digest-only recei
   assert.equal(first.adapterProcessExited,true);
   assert.equal(second.artifactSha256,null);
   assert.equal(second.settled,false);
+  assert.equal(second.modelInFlight,true);
+  assert.equal(second.cancelSent,true);
+  assert.equal(second.wireStopReason,'cancelled');
   assert.deepEqual(second.calls,{initialize:1,newSession:1,prompt:1,cancel:1});
-  assert.deepEqual(receipt.cancel,{attempts:1,outcome:'unresolved'});
+  assert.deepEqual(receipt.cancel,{attempts:1,outcome:'cancelled'});
   assert.notEqual(first.processSha256,second.processSha256);
   assert.equal(receipt.sourceSha256,sha(HERMES_ACP_SYNTHETIC_INPUT.source));
   assert.equal(receipt.requestSha256,sha(HERMES_ACP_SYNTHETIC_INPUT.request));
@@ -171,7 +187,7 @@ test('attestation and teardown evidence are read as exact own data properties',(
   assert.equal(verifyHermesAcpAttestation(goodAttestation('brief'),pin),null);
   assert.equal(verifyHermesAcpAttestation(null,pin),'attestation-shape');
   assert.equal(verifyHermesAcpAttestation([],pin),'attestation-shape');
-  const good=goodTeardown({modelRequests:()=>1});
+  const good=goodTeardown({modelRequests:()=>1,promptText:()=>null});
   assert.equal(verifyHermesAcpTeardown(good,pin).reason,null);
   assert.equal(verifyHermesAcpTeardown(good,pin).dispatchCount,1);
   assert.equal(verifyHermesAcpTeardown(undefined,pin).reason,'teardown-shape');
@@ -225,6 +241,13 @@ test('model dispatch must be observed at the approved endpoint, not inferred fro
   assert.equal(receipt.processes[0].settled,true);
   assert.equal(receipt.processes[0].artifactSha256,null);
   assert.equal(receipt.processes[0].dispatchCount,0);
+  for(const modelRequests of [{processId:'unrelated-process'},{model:'local/other'},
+    {promptSha256:'f'.repeat(64)},{count:2}]) {
+    const wrong=await qualifyHermesAcp({host:hostFixture({teardown:{modelRequests}}),pin});
+    assert.equal(wrong.verdict,'failed');
+    assert.ok(wrong.reasons.includes('model-dispatch-unproven'));
+    assert.equal(wrong.processes[0].artifactSha256,null);
+  }
 });
 
 test('engine identity drift holds before the approved source is sent',{timeout:5000},async()=>{
@@ -243,6 +266,7 @@ test('engine identity drift holds before the approved source is sent',{timeout:5
 
 test('output that is not a valid cited brief is withheld',{timeout:5000},async()=>{
   for(const text of ['not json',JSON.stringify({points:[{text:'Unsupported claim.',refs:['9']}],projection:null}),
+    JSON.stringify({points:[{text:'Supervisor signoff is complete.',refs:['2']}],projection:null}),
     JSON.stringify({points:[],projection:null})]) {
     const receipt=await qualifyHermesAcp({host:hostFixture({engine:{text}}),pin});
     assert.equal(receipt.verdict,'failed');
@@ -255,7 +279,7 @@ test('output that is not a valid cited brief is withheld',{timeout:5000},async()
 test('spawn failure, spawn timeout and an invalid spawn result are blocked and cleaned up',{timeout:8000},async()=>{
   const failed=await qualifyHermesAcp({host:{async spawn(){throw Error('PRIVATE_HOST_DETAIL');}},pin});
   assert.equal(failed.verdict,'blocked');
-  assert.deepEqual(failed.reasons,['spawn-failed']);
+  assert.deepEqual(failed.reasons,['spawn-failed','spawn-cleanup-unresolved']);
   assert.ok(!JSON.stringify(failed).includes('PRIVATE_HOST_DETAIL'));
 
   let lateTeardowns=0,signal;
@@ -266,7 +290,8 @@ test('spawn failure, spawn timeout and an invalid spawn result are blocked and c
       async teardown(){lateTeardowns++;}}),700));
   }},pin});
   assert.equal(slow.verdict,'blocked');
-  assert.deepEqual(slow.reasons,['spawn-timeout']);
+  assert.deepEqual(slow.reasons,['spawn-timeout','spawn-cleanup-unresolved']);
+  assert.equal(slow.processes[0].teardownVerified,false);
   assert.equal(signal.aborted,true);
   await new Promise(resolve=>setTimeout(resolve,900));
   assert.equal(lateTeardowns,1);
@@ -303,7 +328,7 @@ test('a cancel the engine finishes first is reported as not exercised',{timeout:
   assert.ok(host.spawned[1].engine.frames().every(frame=>frame.method!=='session/cancel'));
 });
 
-test('an unverified teardown after the cancel keeps the run failed but the outcome unresolved',{timeout:8000},async()=>{
+test('a confirmed cancellation does not qualify when process teardown is unverified',{timeout:8000},async()=>{
   const host=hostFixture({teardown:role=>role==='cancel'?{processTree:{verified:true,remaining:2}}:{}});
   const receipt=await qualifyHermesAcp({host,pin});
   assert.equal(receipt.verdict,'failed');
@@ -312,7 +337,26 @@ test('an unverified teardown after the cancel keeps the run failed but the outco
   assert.equal(receipt.processes[0].teardownVerified,true);
   assert.equal(receipt.processes[0].artifactSha256,sha('- Supervisor signoff is pending [2].'));
   assert.equal(receipt.processes[1].teardownVerified,false);
+  assert.deepEqual(receipt.cancel,{attempts:1,outcome:'cancelled'});
+});
+
+test('a written cancel without acknowledgement does not qualify',{timeout:5000},async()=>{
+  const host=hostFixture({engine:role=>({promptMode:role==='cancel'?'hang':'complete'})});
+  const receipt=await qualifyHermesAcp({host,pin});
+  assert.equal(receipt.verdict,'failed');
+  assert.deepEqual(receipt.reasons,['cancel-acknowledgement-unverified']);
+  assert.equal(receipt.processes[1].cancelSent,true);
+  assert.equal(receipt.processes[1].teardownVerified,true);
   assert.deepEqual(receipt.cancel,{attempts:1,outcome:'unresolved'});
+});
+
+test('a stale in-flight claim does not trigger an explicit cancel',{timeout:5000},async()=>{
+  const host=hostFixture({inFlight:{promptSha256:'f'.repeat(64)}});
+  const receipt=await qualifyHermesAcp({host,pin});
+  assert.equal(receipt.verdict,'failed');
+  assert.ok(receipt.reasons.includes('model-in-flight-unproven'));
+  assert.equal(receipt.processes[1].teardownVerified,true);
+  assert.deepEqual(receipt.cancel,{attempts:0,outcome:'not-exercised'});
 });
 
 test('the receipt guard accepts only digests, bounded counters and fixed words',()=>{
