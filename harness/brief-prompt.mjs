@@ -376,7 +376,7 @@ export function prepareWorkCitedBrief(source,request) {
       verifiedAmounts.some(input=>input.sourceId===amount.sourceId&&input.cents===amount.cents)));
     if(hostProjection&&hostProjection.limit.sourceId===hostProjection.reported.sourceId&&
        evidence.every(({text})=>!forbiddenCitedText.test(text)))return {draft:Object.freeze({...draft,hostProjection}),numberedLines,
-      instructions:WORK_BRIEF_INSTRUCTIONS+'\nThe workspace calculates the variance. Return the source facts and conditions.'};
+      instructions:WORK_BRIEF_INSTRUCTIONS+'\nThe workspace calculates the variance. Quote complete source notes with their citations, or return empty points. Do not calculate or infer the variance.'};
   }
   const operand={enum:Object.keys(inputs)};
   const calculationSchema={type:'array',maxItems:2,items:{type:'object',additionalProperties:false,
@@ -547,9 +547,12 @@ export function renderWorkCitedArtifact(response,draft) {
     return {summary:'Source-linked brief. The recommendation compares explicit constraints from the approved notes.',
       content:draft.recommendation+'\n'+draft.sourceEvidence};
   }
-  if(proposedAnswer===null)throw Error('The model did not provide a cited answer.');
   const hostProjection=renderSourceProjection(null,draft.hostProjection,{conditionalInvoice:true});
+  if(hostProjection) {
+    return {summary:'Source-linked brief. The workspace calculated the conditional variance from approved notes.',
+      content:draft.sourceEvidence+'\n'+hostProjection.text};
+  }
+  if(proposedAnswer===null)throw Error('The model did not provide a cited answer.');
   return {summary:'Source-linked brief. Check each statement against its cited lines.',
-    content:hostProjection?draft.sourceEvidence+'\n'+hostProjection.text:
-      [proposedAnswer,calculated].filter(Boolean).join('\n')};
+    content:[proposedAnswer,calculated].filter(Boolean).join('\n')};
 }
