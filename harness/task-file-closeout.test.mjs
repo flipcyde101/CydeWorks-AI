@@ -3,6 +3,9 @@ import test from 'node:test';
 
 import {
   MAX_ARTIFACTS,
+  MAX_PATH_LENGTH,
+  MAX_PATH_SEGMENTS,
+  MAX_SEGMENT_LENGTH,
   MAX_REASON_LENGTH,
   TaskFileCloseoutError,
   buildTaskFileCloseout,
@@ -248,6 +251,15 @@ test('accepts ordinary safe paths unchanged', () => {
   for (const value of ['file.txt', 'evidence/run-1/log.txt', 'a.b/c-d_e/f.tar.gz', 'dir/.hidden']) {
     assert.equal(validateScopeRelativePath(value), value);
   }
+});
+
+test('accepts safe paths at the exact length and depth limits', () => {
+  const wide = ['x'.repeat(MAX_SEGMENT_LENGTH), 'y'.repeat(MAX_SEGMENT_LENGTH),
+    'z'.repeat(MAX_PATH_LENGTH - 2 * MAX_SEGMENT_LENGTH - 2)].join('/');
+  const deep = Array(MAX_PATH_SEGMENTS).fill('a').join('/');
+  assert.equal(wide.length, MAX_PATH_LENGTH);
+  assert.equal(validateScopeRelativePath(wide), wide);
+  assert.equal(validateScopeRelativePath(deep), deep);
 });
 
 test('an unsafe path rejects the whole view and reports the artifact index', () => {
