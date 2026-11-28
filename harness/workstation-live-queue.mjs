@@ -118,6 +118,9 @@ export function openWorkstationQueue(db,{clock=Date.now}={}) {
     dispatching:db.prepare("SELECT * FROM workstation_queue_jobs WHERE state='dispatching' ORDER BY seq"),
     interrupt:db.prepare(`UPDATE workstation_queue_jobs SET state='held',reason=?,updated_at_ms=?
       WHERE id=? AND state='dispatching'`),
+    releaseAttestedStop:db.prepare(`UPDATE workstation_queue_jobs
+      SET state='cancelled',reason='stop_attested',active_slot=NULL,updated_at_ms=?
+      WHERE id=? AND state='held' AND reason='interrupted_unknown' AND active_slot=1`),
     recent:db.prepare(`SELECT * FROM (SELECT * FROM workstation_queue_jobs ORDER BY seq DESC LIMIT ?) ORDER BY seq ASC`),
   };
 
@@ -221,6 +224,15 @@ export function openWorkstationQueue(db,{clock=Date.now}={}) {
       return tx(()=>{
         sql.cancel.run(now(),id);
         return load(id);
+      });
+    },
+
+    releaseAttestedStop(id) {
+      needToken(id,'job id');
+      return tx(()=>{
+        const job=load(id);
+        if(job?.state==='cancelled'&&job.reason==='stop_attested')return job;
+        return sql.releaseAttestedStop.run(now(),id).changes===1?load(id):null;
       });
     },
 
