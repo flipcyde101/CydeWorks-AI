@@ -492,6 +492,49 @@ test('a subscription recovery decision cannot enqueue a fixture as its destinati
   assert.equal(queue.hasRecoveryBinding(job.id),false);
 });
 
+test('a subscription claim cannot be disguised as a local model',t=>{
+  const input=recoveryInput();
+  input.routes[1].billingType='subscription';
+  input.routes[1].bindingKey='binding-b';
+  input.plan.routeEvaluations[1].billingType='subscription';
+  input.plan.routeEvaluations[1].windows=[{bindingKey:'binding-b'}];
+  const {db,queue,adapter,job,decision}=recoveryQueue(t,recoveryResolution,input);
+  db.exec('BEGIN IMMEDIATE');
+  assert.throws(()=>adapter.enqueueInTransaction({db,job,decision}),{code:'RECOVERY_BINDING_MISMATCH'});
+  db.exec('ROLLBACK');
+  assert.equal(queue.get(job.id),null);
+});
+
+test('a remote data boundary cannot be relabeled as a local recovery destination',t=>{
+  const input=recoveryInput();
+  input.routes[0].boundary='remote';
+  input.routes[1].boundary='remote';
+  const {db,queue,adapter,job,decision}=recoveryQueue(t,recoveryResolution,input);
+  assert.equal(decision.successor.billingType,'local');
+  assert.equal(decision.successor.boundary,'remote');
+  db.exec('BEGIN IMMEDIATE');
+  assert.throws(()=>adapter.enqueueInTransaction({db,job,decision}),{code:'RECOVERY_BINDING_MISMATCH'});
+  db.exec('ROLLBACK');
+  assert.equal(queue.get(job.id),null);
+});
+
+test('a recovery payload must use an allowed local engine and backend independently',t=>{
+  const overrides={};
+  const {db,queue,adapter,job,decision}=recoveryQueue(t,(scope,result)=>{
+    const output=recoveryResolution(scope,result);
+    Object.assign(output.dispatchInput,overrides);
+    return output;
+  });
+  db.exec('BEGIN IMMEDIATE');
+  overrides.engine='unknown';
+  assert.throws(()=>adapter.enqueueInTransaction({db,job,decision}),{code:'RECOVERY_BINDING_MISMATCH'});
+  overrides.engine='ollama';
+  overrides.backend='fixture';
+  assert.throws(()=>adapter.enqueueInTransaction({db,job,decision}),{code:'RECOVERY_BINDING_MISMATCH'});
+  db.exec('ROLLBACK');
+  assert.equal(queue.get(job.id),null);
+});
+
 test('recovery adapter fails closed without a resolver or with a non-dispatching claim',t=>{
   const {db,job,decision}=recoveryQueue(t);
   const unresolved=openWorkstationQueue(db,{clock:()=>RECOVERY_TIME});
