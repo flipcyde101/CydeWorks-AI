@@ -169,9 +169,24 @@ test('one durable successor wins across two connections and a restart', () => {
     const alternative = makeInput();
     alternative.plan = plan(['route-codex']);
     assert.deepEqual(next.claim(alternative), {state: 'claimed', won: false, record: won.record});
+    assert.equal(next.beginDispatch(alternative, won.record.successorId).won, false);
+    assert.equal(next.beginDispatch(makeInput(), 'wrong-successor').won, false);
     firstDb.close();
     firstDb = new DatabaseSync(path);
-    assert.deepEqual(openRecoveryClaims(firstDb).claim(makeInput()), {state: 'claimed', won: false, record: won.record});
+    const afterRestart = openRecoveryClaims(firstDb);
+    const refreshed = makeInput();
+    refreshed.nowMs += 6 * MIN;
+    refreshed.plan.evaluatedAtMs = refreshed.nowMs;
+    assert.equal(afterRestart.beginDispatch(refreshed, won.record.successorId).state, 'queued');
+    findRoute(refreshed, 'route-gemini').evidenceObservedAtMs = refreshed.nowMs;
+    const dispatched = afterRestart.beginDispatch(refreshed, won.record.successorId);
+    assert.equal(dispatched.won, true);
+    assert.equal(dispatched.state, 'dispatching');
+    assert.equal(dispatched.record.successorId, won.record.successorId);
+    assert.notEqual(dispatched.record.decisionDigest, won.record.decisionDigest);
+    assert.deepEqual(afterRestart.claim(makeInput()), {...dispatched, won: false});
+    assert.deepEqual(afterRestart.beginDispatch(makeInput(), won.record.successorId), {...dispatched, won: false});
+    assert.deepEqual(afterRestart.cancel('task-1', 'attempt-1', NOW), {...dispatched, won: false});
   } finally {
     try { firstDb?.close(); } finally {
       try { nextDb?.close(); } finally { rmSync(scratch, {recursive: true, force: true}); }
@@ -200,9 +215,29 @@ test('holds and waits never claim a successor and cancelled recovery cannot rest
     other.cleanup.attemptId = 'attempt-2';
     const claimed = journal.claim(other);
     assert.equal(claimed.won, true);
-    assert.deepEqual(journal.cancel('task-1', 'attempt-2', NOW), {...claimed, won: false});
+    const stopped = journal.cancel('task-1', 'attempt-2', NOW);
+    assert.equal(stopped.won, true);
+    assert.equal(stopped.state, 'cancelled');
+    assert.equal(stopped.record.successorId, claimed.record.successorId);
+    assert.deepEqual(journal.beginDispatch(other, claimed.record.successorId), {...stopped, won: false});
     assert.throws(() => journal.cancel('task-1', 'attempt-2', -1), /clock/);
     assert.throws(() => journal.get('invalid id', 'attempt-2'), /identity/);
+  } finally { db.close(); }
+});
+
+test('a caller transaction cannot roll back a recorded launch right', () => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    const journal = openRecoveryClaims(db);
+    db.exec('BEGIN');
+    assert.throws(() => journal.claim(makeInput()), /transaction/i);
+    db.exec('ROLLBACK');
+    const {record} = journal.claim(makeInput());
+    db.exec('BEGIN');
+    assert.throws(() => journal.beginDispatch(makeInput(), record.successorId), /transaction/i);
+    db.exec('ROLLBACK');
+    assert.equal(journal.get('task-1', 'attempt-1').state, 'claimed');
+    assert.equal(journal.beginDispatch(makeInput(), record.successorId).won, true);
   } finally { db.close(); }
 });
 
