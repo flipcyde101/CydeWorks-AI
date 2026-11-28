@@ -12,7 +12,14 @@ import {setTimeout as sleep} from 'node:timers/promises';
 const accessKey=randomBytes(32).toString('hex');
 const access=join(await mkdtemp('/tmp/cw-profile-'),'access.key');
 await writeFile(access,accessKey,{mode:0o600,flag:'wx'});
-let origin,workspace,logsContainAccessKey=false;
+let origin,workspace,logOverflow=false;
+const logChunks=[];
+let logLength=0;
+function retainDiagnostics(chunk) {
+  logLength+=chunk.length;
+  if(logLength>128*1024)logOverflow=true;
+  else logChunks.push(chunk);
+}
 function bounded(promise,milliseconds,message) {
   let timer;
   return Promise.race([promise,new Promise((_,reject)=>{timer=setTimeout(()=>reject(Error(message)),milliseconds);})])
@@ -22,14 +29,7 @@ async function startWorkspace(port) {
   const child=spawn(process.execPath,['start.mjs'],{cwd:'/source/harness',
     env:{...process.env,BFE_UI:'experience',BFE_PORT:String(port),BFE_TEST_MEMORY:'1',
       BFE_TEST_KEY:accessKey,BFE_DESKTOP_BOOTSTRAP:'1',BFE_OLLAMA_PORT:'1'},stdio:['ignore','pipe','pipe','ipc']});
-  for(const stream of [child.stdout,child.stderr]) {
-    let tail='';
-    stream.on('data',chunk=>{
-      const text=tail+chunk.toString('utf8');
-      if(text.includes(accessKey))logsContainAccessKey=true;
-      tail=text.slice(-(accessKey.length-1));
-    });
-  }
+  for(const stream of [child.stdout,child.stderr])stream.on('data',retainDiagnostics);
   const exit=once(child,'exit');
   workspace={child,exit};
   const [message]=await bounded(Promise.race([once(child,'message'),
@@ -42,8 +42,16 @@ async function stopWorkspace() {
   if(!workspace)return;
   const {child,exit}=workspace;
   if(child.connected)child.disconnect();
-  try {assert.deepEqual(await bounded(exit,3000,'Workspace shutdown timed out'),[0,null]);}
-  finally {if(child.exitCode===null&&child.signalCode===null)child.kill('SIGKILL');workspace=null;}
+  let outcome;
+  try {outcome=await bounded(exit,3000,'Workspace shutdown timed out');}
+  catch {
+    child.kill('SIGKILL');
+    await bounded(exit,3000,'Workspace exit was not observed');
+    workspace=null;
+    throw Error('Workspace required forced termination');
+  }
+  workspace=null;
+  assert.deepEqual(outcome,[0,null]);
 }
 
 const paths=readdirSync('/ms-playwright',{recursive:true}).filter(name=>name.endsWith('/chrome-headless-shell'));
@@ -54,8 +62,9 @@ const browser=spawn('/ms-playwright/'+paths[0],[
   '--user-data-dir=/tmp/cw-profile-trust','about:blank',
 ],{stdio:['ignore','ignore','pipe','pipe','pipe'],env:process.env});
 let stderrSize=0, externalRequests=0, exceptions=0, fatal=null, nextId=0, buffer='';
-let urlsContainAccessKey=false;
-browser.stderr.on('data',chunk=>{stderrSize+=chunk.length;});
+const requestUrls=[];
+let urlOverflow=false;
+browser.stderr.on('data',chunk=>{stderrSize+=chunk.length;retainDiagnostics(chunk);});
 const pending=new Map();
 function fail(error){
   fatal??=error;
@@ -82,7 +91,8 @@ browser.stdio[4].on('data',chunk=>{
     else if(entry.method==='Network.requestWillBeSent') {
       const {url} = entry.params.request;
       if(new URL(url).origin!==origin && url!=='about:blank') externalRequests++;
-      if(url.includes(accessKey))urlsContainAccessKey=true;
+      if(requestUrls.length>=300||url.length>2048)urlOverflow=true;
+      else requestUrls.push(url);
     }
   }
 });
@@ -101,6 +111,15 @@ const fid=name=>`[data-fid="${name}"]`;
 const element=selector=>`document.querySelector(${JSON.stringify(selector)})`;
 const loggedIn=element(fid('lock'));
 const locked=element(fid('access-file'));
+const credentials=new Set([accessKey]);
+async function readSessionCookie(view) {
+  const {cookies}=await cdp('Storage.getCookies',{browserContextId:view.browserContextId});
+  const cookie=cookies.find(item=>item.name==='bfe_session');
+  assert.ok(cookie?.httpOnly&&cookie.path==='/api'&&cookie.sameSite==='Strict','Session cookie is restricted');
+  assert.ok(/^[a-f0-9]{64}$/.test(cookie.value),'Session cookie format is valid');
+  credentials.add(cookie.value);
+  return cookie.value;
+}
 async function openProfile() {
   const {browserContextId}=await cdp('Target.createBrowserContext');
   const {targetId}=await cdp('Target.createTarget',{url:'about:blank',browserContextId});
@@ -162,11 +181,8 @@ try {
   assert.equal(await second.evaluate(`Boolean(${locked})`),true);
   await second.unlock();
   assert.equal((await second.api('/api/tasks')).status,200);
-  for(const view of [first,second]) {
-    const {cookies}=await cdp('Storage.getCookies',{browserContextId:view.browserContextId});
-    const cookie=cookies.find(item=>item.name==='bfe_session');
-    assert.ok(cookie?.httpOnly&&cookie.path==='/api'&&cookie.sameSite==='Strict','Session cookie is restricted');
-  }
+  await readSessionCookie(first);
+  await readSessionCookie(second);
   const created=await first.api('/api/tasks',{kind:'brief',title:'Synthetic profile-trust task',
     request:'Summarize the example.',source:'CYDEWORKS_PROFILE_TRUST_SYNTHETIC'});
   assert.equal(created.status,201);
@@ -180,28 +196,39 @@ try {
   await first.until(locked,'first profile locked');
   assert.equal((await second.api('/api/tasks/'+id)).status,401);
   await second.until(locked,'second profile concealed after server revocation');
-  assert.equal(await second.evaluate(`document.body.textContent.includes('Synthetic profile-trust task')`),false);
+  assert.equal(await second.evaluate(`['Synthetic profile-trust task','Summarize the example.',
+    'CYDEWORKS_PROFILE_TRUST_SYNTHETIC'].some(text=>document.body.textContent.includes(text))`),false);
   await second.unlock();
   assert.equal((await second.api('/api/tasks/'+id)).status,200);
   assert.equal((await first.api('/api/tasks')).status,401);
-  for(const view of [first,second]) {
-    const retained=await view.evaluate(`(accessKey=>[location.href,document.cookie,JSON.stringify(localStorage),JSON.stringify(sessionStorage)]
-      .some(value=>value.includes(accessKey)))(${JSON.stringify(accessKey)})`);
-    assert.equal(retained,false);
-  }
+  const staleCookie=await readSessionCookie(second);
+  const withOldCookie=async()=>{
+    const response=await fetch(origin+'/api/tasks',{headers:{Cookie:'bfe_session='+staleCookie},
+      redirect:'error',signal:AbortSignal.timeout(2000)});
+    await response.body?.cancel();
+    return response.status;
+  };
+  assert.equal(await withOldCookie(),200);
   await stopWorkspace();
   assert.equal(await startWorkspace(port),port);
   assert.equal((await second.api('/api/health')).status,200);
   assert.equal((await second.api('/api/tasks')).status,401);
+  assert.equal(await withOldCookie(),401);
   await second.call('Page.reload');
   await second.until(locked,'explicit unlock after restart');
   await second.unlock();
   assert.equal((await second.api('/api/tasks')).status,200);
+  await readSessionCookie(second);
+  for(const view of [first,second]) {
+    const retained=await view.evaluate(`(keys=>[location.href,document.cookie,JSON.stringify(localStorage),JSON.stringify(sessionStorage)]
+      .some(value=>keys.some(key=>value.includes(key))))(${JSON.stringify([...credentials])})`);
+    assert.equal(retained,false,'Credential retained in profile');
+  }
   assert.equal(externalRequests,0);
   assert.equal(exceptions,0);
-  assert.equal(urlsContainAccessKey,false);
+  assert.equal(urlOverflow,false);
+  assert.ok(requestUrls.every(url=>[...credentials].every(key=>!url.includes(key))),'Credential in browser traffic URL');
   await stopWorkspace();
-  assert.equal(logsContainAccessKey,false);
   await cdp('Target.disposeBrowserContext',{browserContextId:first.browserContextId});
   await cdp('Target.disposeBrowserContext',{browserContextId:second.browserContextId});
   console.log('CYDE_BROWSER_PROFILE_TRUST '+JSON.stringify({profiles:2,isolatedUnlock:true,crossProfileLock:true,
@@ -213,5 +240,8 @@ try {
   try {await stopWorkspace();}
   finally {await unlink(access);}
   assert.ok(cleaned,'Browser exit must be observed');
+  assert.equal(logOverflow,false);
+  const logs=Buffer.concat(logChunks).toString('utf8');
+  assert.ok([...credentials].every(key=>!logs.includes(key)),'Credential in a diagnostic stream');
   console.log('CYDE_BROWSER_PROFILE_CLOSEOUT '+JSON.stringify({browserExited:cleaned,serviceExited:!workspace,stderrBytes:stderrSize}));
 }
