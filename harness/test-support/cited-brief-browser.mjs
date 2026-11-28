@@ -34,7 +34,7 @@ const cases = [
 let stage = 'preflight';
 let failure = null;
 let temp = null, accessIdentity = null, service = null, browser = null, provider = null;
-let serviceClosed = null, browserClosed = null, browserContextId = null, controlledTargetId = null;
+let serviceExited = null, browserClosed = null, browserContextId = null, controlledTargetId = null;
 let browserExit = false, serviceExit = false, providerExit = false;
 let browserCdp = null, browserChildClosed = false, browserGroupEnded = false;
 let workOrigin = null, browserRequests = 0, blockedRequests = 0, browserExceptions = 0;
@@ -69,12 +69,12 @@ function closedChild(child) {
     child.once('close', (code, signal) => resolve({code, signal}));
   });
 }
-async function stopChild(child, closed, graceful) {
+async function stopChild(child, closed, graceful, gracefulMs = 3000) {
   if (!child) return {absent:true};
   if (child.exitCode === null && child.signalCode === null) {
     try { graceful(); } catch {}
   }
-  let result = await cleanupWait(closed, 3000);
+  let result = await cleanupWait(closed, gracefulMs);
   if (!result && child.exitCode === null && child.signalCode === null) {
     try { child.kill('SIGTERM'); } catch {}
     result = await cleanupWait(closed, 2000);
@@ -191,13 +191,16 @@ async function startWorkspace(port) {
     BFE_UI:'experience', BFE_PORT:'0', BFE_DESKTOP_BOOTSTRAP:'1',
     BFE_OPENCODE_EXECUTABLE:'/nonexistent/cydeworks-opencode', BFE_OLLAMA_PORT:String(port)};
   service = fork(ROOT + '/server.mjs', [], {cwd:ROOT, env, execArgv:[], stdio:['ignore','ignore','ignore','ipc']});
-  serviceClosed = closedChild(service);
+  serviceExited = new Promise(resolve => {
+    service.once('error', () => resolve({error:true}));
+    service.once('exit', (code, signal) => resolve({code, signal}));
+  });
   const ready = new Promise((resolve, reject) => {
     service.on('message', message => {
       if (message?.type === 'bfe-desktop-ready' && Number.isInteger(message.port) && message.port > 0)
         resolve(message.port);
     });
-    void serviceClosed.then(() => reject(new CheckFailure('WORKSPACE_EXIT')));
+    void serviceExited.then(() => reject(new CheckFailure('WORKSPACE_EXIT')));
   });
   return timeLimit(ready, 10000, 'WORKSPACE_START');
 }
@@ -443,9 +446,13 @@ try {
   browserChildClosed = browserResult !== null && browserResult.error !== true;
   try { browserGroupEnded = await stopBrowserGroup(browserChild?.pid); } catch {}
   browserExit = browserChildClosed && browserGroupEnded;
-  const serviceResult = await stopChild(service, serviceClosed, () => { if (service.connected) service.disconnect(); });
-  serviceExit = serviceResult !== null;
-  if (service && serviceExit && serviceResult.code !== 0) failure ??= 'WORKSPACE_EXIT';
+  const serviceResult = await stopChild(service, serviceExited, () => { if (service.connected) service.disconnect(); }, 8000);
+  serviceExit = serviceResult !== null && serviceResult.error !== true;
+  if (service && serviceExit && (serviceResult.code !== 0 || serviceResult.signal !== null)) failure ??= 'WORKSPACE_EXIT';
+  console.log('CYDE_CITED_WORKSPACE_EXIT ' + JSON.stringify({
+    observed:serviceExit, code:serviceResult?.code ?? null,
+    signal:serviceResult?.signal ?? null, launchError:serviceResult?.error === true,
+  }));
   if (provider?.listening) {
     for (const socket of ownedSockets) socket.destroy();
     providerExit = !!(await cleanupWait(new Promise(resolve => provider.close(error => resolve(!error))), 3000));
