@@ -44,5 +44,18 @@ test('work lifecycle endpoint is authenticated, same-origin and read-only', {tim
   assert.equal(result.executionAuthorized, false);
   assert.deepEqual(result.report.actions.map(action => action.state), ['pending', 'pending', 'pending']);
   assert.equal((await send(endpoint, {...data, currentHead: ''}, {Cookie})).status, 400);
+  const readiness = {schemaVersion: 1, kind: 'readiness',
+    plan: {revision: 'a'.repeat(40), runnerId: 'isolated', minScratchBytes: 0,
+      checks: [{id: 'focused', requires: ['git-process']}]},
+    runner: {id: 'isolated', observedAtMs: Date.now(), freeScratchBytes: 0,
+      capabilities: {'git-process': 'available'}}};
+  const fresh = await send(endpoint, readiness, {Cookie});
+  assert.equal(fresh.status, 200);
+  assert.equal((await fresh.json()).report.state, 'ready');
+  for (const observation of [Date.now() - 60000, Date.now() + 60000]) {
+    const held = await send(endpoint, {...readiness, runner: {...readiness.runner, observedAtMs: observation}}, {Cookie});
+    assert.equal(held.status, 200);
+    assert.equal((await held.json()).report.state, 'unknown');
+  }
   assert.equal(await (await send('/api/tasks', undefined, {Cookie})).text(), before);
 });

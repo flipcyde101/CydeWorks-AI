@@ -502,7 +502,7 @@ const server=http.createServer(async (req,res) => {
     }
     if(path==='/api/work-lifecycle/evaluate') {
       if(req.method!=='POST')fail(405,'Use POST for a bounded lifecycle report.');
-      const result=evaluateWorkLifecycle(await authenticatedBody(),now());
+      const result=evaluateWorkLifecycle(await authenticatedBody(),Date.now());
       return send(result.ok?200:400,result);
     }
     if(path==='/api/cost-presentation'||path==='/api/handoffs/review') {
