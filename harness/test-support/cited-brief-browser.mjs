@@ -36,6 +36,7 @@ let failure = null;
 let temp = null, accessIdentity = null, service = null, browser = null, provider = null;
 let serviceClosed = null, browserClosed = null, browserContextId = null, controlledTargetId = null;
 let browserExit = false, serviceExit = false, providerExit = false;
+let browserCdp = null, browserChildClosed = false, browserGroupEnded = false;
 let workOrigin = null, browserRequests = 0, blockedRequests = 0, browserExceptions = 0;
 let unapprovedNetworkEvents = 0, unexpectedTargets = 0, providerViolations = 0, focusChecks = 0;
 const deadline = Date.now() + 90000;
@@ -84,19 +85,37 @@ async function stopChild(child, closed, graceful) {
   }
   return result;
 }
-function browserGroupExists(pid) {
+async function browserGroupHasLiveProcesses(pid) {
   if (!pid) return false;
-  try { process.kill(-pid, 0); return true; }
+  try { process.kill(-pid, 0); }
   catch (error) { return error.code !== 'ESRCH'; }
+  // A retired Chromium descendant may wait for the container init to reap it.
+  const entries = await readdir('/proc');
+  for (const entry of entries.filter(value => /^\d+$/.test(value))) {
+    let stat;
+    try { stat = await readFile('/proc/' + entry + '/stat', 'utf8'); }
+    catch (error) {
+      if (error.code === 'ENOENT' || error.code === 'ESRCH') continue;
+      return true;
+    }
+    const delimiter = stat.lastIndexOf(') ');
+    if (delimiter < 0) return true;
+    const [state,,group] = stat.slice(delimiter + 2).split(' ');
+    if (!/^\d+$/.test(group ?? '')) return true;
+    if (Number(group) === pid && state !== 'Z' && state !== 'X') return true;
+  }
+  return false;
 }
 async function stopBrowserGroup(pid) {
-  if (!browserGroupExists(pid)) return true;
-  try { process.kill(-pid, 'SIGTERM'); } catch {}
-  for (let i = 0; i < 20 && browserGroupExists(pid); i++) await delay(100);
-  if (!browserGroupExists(pid)) return true;
-  try { process.kill(-pid, 'SIGKILL'); } catch {}
-  for (let i = 0; i < 20 && browserGroupExists(pid); i++) await delay(100);
-  return !browserGroupExists(pid);
+  if (!await browserGroupHasLiveProcesses(pid)) return true;
+  for (const signal of ['SIGTERM', 'SIGKILL']) {
+    try { process.kill(-pid, signal); } catch {}
+    for (let attempt = 0; attempt < 20; attempt++) {
+      if (!await browserGroupHasLiveProcesses(pid)) return true;
+      await delay(100);
+    }
+  }
+  return !await browserGroupHasLiveProcesses(pid);
 }
 
 async function preflight() {
@@ -271,7 +290,7 @@ async function run() {
   }
   checkDeadline();
   stage = 'browser';
-  const cdp = startBrowser(executable, assets);
+  const cdp = browserCdp = startBrowser(executable, assets);
   const version = await cdp('Browser.getVersion');
   check(/Chrom(e|ium)/.test(version.product), 'BROWSER_IDENTITY');
   ({browserContextId} = await cdp('Target.createBrowserContext'));
@@ -413,10 +432,17 @@ try {
   failure = error instanceof CheckFailure ? error.code : 'UNEXPECTED';
 } finally {
   const browserChild = browser;
-  const browserResult = await stopChild(browserChild, browserClosed, () => {
+  let browserResult = null;
+  if (browserCdp && browserChild?.exitCode === null && browserChild.signalCode === null) {
+    await cleanupWait(browserCdp('Browser.close').catch(() => null), 1500);
+    browserResult = await cleanupWait(browserClosed, 2000);
+  }
+  browserResult ??= await stopChild(browserChild, browserClosed, () => {
     if (browserChild.pid) process.kill(-browserChild.pid, 'SIGTERM');
   });
-  browserExit = browserResult !== null && await stopBrowserGroup(browserChild?.pid);
+  browserChildClosed = browserResult !== null && browserResult.error !== true;
+  try { browserGroupEnded = await stopBrowserGroup(browserChild?.pid); } catch {}
+  browserExit = browserChildClosed && browserGroupEnded;
   const serviceResult = await stopChild(service, serviceClosed, () => { if (service.connected) service.disconnect(); });
   serviceExit = serviceResult !== null;
   if (service && serviceExit && serviceResult.code !== 0) failure ??= 'WORKSPACE_EXIT';
@@ -443,7 +469,8 @@ try {
 // The database stays in the disposable state mount with all tasks in review.
 // No keys, task text, provider payloads, process output or browser URLs are printed.
 if (failure) {
-  console.log('CYDE_CITED_BRIEF ' + JSON.stringify({result:'FAIL', stage, code:failure}));
+  console.log('CYDE_CITED_BRIEF ' + JSON.stringify({result:'FAIL', stage, code:failure, browserChildClosed, browserGroupEnded,
+    workspaceExited:serviceExit, providerClosed:providerExit}));
   process.exitCode = 1;
 } else {
   console.log('CYDE_CITED_BRIEF ' + JSON.stringify({result:'PASS', cases:['B01','H01','H05'],
