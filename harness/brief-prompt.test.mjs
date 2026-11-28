@@ -412,7 +412,9 @@ test('Work supplies a requested budget variance even when the model returns sour
     {text:'A conference invoice for $900 is not yet included in the report.',refs:['2']},
     {text:'Finance requires a revised forecast before discretionary travel can reopen.',refs:['3']},
   ],projection:null});
-  const {draft}=briefPrompt.prepareWorkCitedBrief(source,'Explain the variance for the owner.');
+  const {draft,instructions}=briefPrompt.prepareWorkCitedBrief(source,'Explain the variance for the owner.');
+  assert.equal(draft.responseFormat.schema.properties.points.maxItems,0);
+  assert.ok(instructions.includes('{"points":[],"projection":null}'));
   assert.equal(draft.responseFormat.schema.properties.projection.type,'null');
   assert.equal(draft.responseFormat.schema.properties.calculations,undefined);
   const artifact=briefPrompt.renderWorkCitedArtifact(facts,draft);
@@ -429,6 +431,7 @@ test('Work supplies a requested budget variance even when the model returns sour
   assert.throws(()=>briefPrompt.renderWorkCitedArtifact(
     '{"points":[{"text":"Reported spend is $99.","refs":["1"]}],"projection":null}',draft),/cited brief/);
   const status=briefPrompt.prepareWorkCitedBrief(source,'Report the finance status.');
+  assert.equal(status.draft.responseFormat.schema.properties.points.maxItems,5);
   assert.throws(()=>briefPrompt.renderWorkCitedArtifact(empty,status.draft),/did not provide a cited answer/);
   assert.doesNotMatch(briefPrompt.renderWorkCitedArtifact(facts,status.draft).content,/\$550|\$12,350/);
   const uncertain=briefPrompt.prepareWorkCitedBrief(source.replace('One June conference','Alex said one June conference'),

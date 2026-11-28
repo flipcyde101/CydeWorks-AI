@@ -375,8 +375,14 @@ export function prepareWorkCitedBrief(source,request) {
     const hostProjection=selectProjectionInputs(indexedDollarAmounts(notes).filter(amount=>
       verifiedAmounts.some(input=>input.sourceId===amount.sourceId&&input.cents===amount.cents)));
     if(hostProjection&&hostProjection.limit.sourceId===hostProjection.reported.sourceId&&
-       evidence.every(({text})=>!forbiddenCitedText.test(text)))return {draft:Object.freeze({...draft,hostProjection}),numberedLines,
-      instructions:WORK_BRIEF_INSTRUCTIONS+'\nThe workspace calculates the variance. Quote complete source notes with their citations, or return empty points. Do not calculate or infer the variance.'};
+       evidence.every(({text})=>!forbiddenCitedText.test(text))) {
+      const {schema}=draft.responseFormat;
+      const responseFormat={...draft.responseFormat,schema:{...schema,properties:{
+        ...schema.properties, points:{...schema.properties.points,maxItems:0},
+      }}};
+      return {draft:Object.freeze({...draft,hostProjection,responseFormat}),numberedLines,
+        instructions:'Return exactly {"points":[],"projection":null}. The workspace computes the conditional variance from the approved notes. Do not supply numbers, additional fields or prose.'};
+    }
   }
   const operand={enum:Object.keys(inputs)};
   const calculationSchema={type:'array',maxItems:2,items:{type:'object',additionalProperties:false,
