@@ -35,6 +35,9 @@ import {openWorkstationQueue} from './workstation-live-queue.mjs';
 import {createWorkstationGitHub, WorkstationGitHubError} from './workstation-github.mjs';
 import {createGitHubWorkTransport, parseWorkstationPullUrl} from './workstation-github-host.mjs';
 import {reconcileGitHubWork} from './github-work-evidence.mjs';
+import {projectWorkstationEvidence} from './workstation-evidence-view.mjs';
+import {loadWorkstationEvidenceSource} from './workstation-evidence-host.mjs';
+import {evaluateTestReadiness} from './test-readiness-gate.mjs';
 
 const root = dirname(fileURLToPath(import.meta.url));
 const serverRevision=createHash('sha256').update(await readFile(fileURLToPath(import.meta.url))).digest('hex');
@@ -141,10 +144,17 @@ const now = () => new Date().toISOString();
 const hash = value => createHash('sha256').update(value).digest('hex');
 const providers = {fixture, ollama, opencode};
 const queue=openWorkstationQueue(db);
-const githubGet=createGitHubWorkTransport(database===':memory:'?process.env.BFE_TEST_WORKSTATION_GITHUB:undefined);
+if(database!==':memory:'&&process.env.BFE_TEST_WORKSTATION_GITHUB!==undefined)
+  throw Error('Synthetic GitHub responses require an in-memory workspace.');
+const githubGet=createGitHubWorkTransport(process.env.BFE_TEST_WORKSTATION_GITHUB);
 const workstationGitHub=createWorkstationGitHub({getJson:githubGet});
+const workstationEvidence=await loadWorkstationEvidenceSource(process.env.BFE_WORKSTATION_EVIDENCE_FILE);
+const configuredCheck=readWorkstationCheckScope(process.env.BFE_WORKSTATION_CHECK_SCOPE);
 let active;
 let queueDispatching=false;
+
+const pendingQueueStates=new Set(['queued','dispatching']);
+const taskQueued=id=>pendingQueueStates.has(queue.forTask(id)?.state);
 
 function publicQueueJob(job) {
   if(!job)return null;
@@ -152,13 +162,49 @@ function publicQueueJob(job) {
   return {id,taskId,state,reason,updatedAtMs};
 }
 
-function workstationStatus(task) {
-  const github=task.workstationLink;
-  return {
-    queue:publicQueueJob(queue.forTask(task.id)),
-    github: github ? {url:github.url, head:github.head,
-      ...reconcileGitHubWork(github,github.snapshot,Date.now())} : null,
-  };
+function readWorkstationCheckScope(raw) {
+  if(raw===undefined)return null;
+  try {
+    if(raw.length>1000)throw Error();
+    const entry=JSON.parse(raw),sha=/^[a-f0-9]{40}$/,digest=/^[a-f0-9]{64}$/;
+    if(Object.keys(entry).sort().join(',')!=='checkSetDigest,environmentDigest,head,number,repoId,scopeDigest'||
+        !Number.isSafeInteger(entry.repoId)||entry.repoId<=0||!Number.isSafeInteger(entry.number)||entry.number<=0||
+        typeof entry.head!=='string'||!sha.test(entry.head)||
+        ![entry.scopeDigest,entry.checkSetDigest,entry.environmentDigest].every(x=>typeof x==='string'&&digest.test(x)))
+      throw Error();
+    return entry;
+  } catch { throw Error('The workstation check scope is invalid.'); }
+}
+
+function checkScope(task,scopeDigest) {
+  const link=task.workstationLink;
+  if(link&&configuredCheck?.repoId===link.repoId&&configuredCheck.number===link.number&&
+      configuredCheck.head===link.head&&configuredCheck.scopeDigest===scopeDigest)return configuredCheck;
+  return null;
+}
+
+async function readTaskEvidence(task,scopeDigest=latest(task)?.scopeHash) {
+  return workstationEvidence?.forTask({id:task.id,sourceHash:task.sourceHash,
+    workstationLink:task.workstationLink??null,scopeDigest,revision:task.workstationLink?.head});
+}
+
+function workstationStatus(task,hostEvidence) {
+  const link=task.workstationLink,nowMs=Date.now(),job=queue.forTask(task.id);
+  const scope=checkScope(task,latest(task)?.scopeHash);
+  const inputs=hostEvidence?.ok?hostEvidence:null;
+  const quota=subscriptionAdvice?.describe(task);
+  const routeDecision=quota?.advice?.decision;
+  const routing=routeDecision==='ask'||routeDecision==='wait'?{decision:routeDecision,
+    recheckAtMs:quota.quota.nextCapacityCheckAtMs,executionAuthorized:false}:null;
+  const evidence=projectWorkstationEvidence({
+    task,job:{id:task.id,queueState:job?.state==='dispatching'?'running':job?.state,repoId:link?.repoId,number:link?.number,
+      head:link?.head??inputs?.revision,checkSetDigest:scope?.checkSetDigest,environmentDigest:scope?.environmentDigest},
+    link,snapshot:link?.snapshot,receipt:inputs?.scopeBound?inputs.verification:null,
+    testPlan:inputs?.testPlan,observation:inputs?.observation,routing,artifacts:inputs?.artifacts,
+    followups:inputs?.followups?{...inputs.followups,pulls:link?.snapshot?[link.snapshot]:[]}:null,nowMs,
+  });
+  return {queue:publicQueueJob(job),
+    github:link?{...reconcileGitHubWork(link,link.snapshot,nowMs),url:link.url,head:link.head}:null,evidence};
 }
 
 function save(task, event) {
@@ -196,13 +242,13 @@ function taskAttention(task) {
   }
   return attentionFor(task,{attemptId:active.attemptId,progress:describeProgress({status:task.status,live},attempt,Date.now())});
 }
-function view(task) {
+function view(task,hostEvidence) {
   const run=active?.taskId===task.id ? active : null;
   const hold=retryHold(task);
   const copyHold=draftCopyHold(task,{active:!!run});
   const attempts=publicAttempts(task.attempts);
   const {workstationLink,...visible}=task;
-  return {...visible,attempts,workstation:workstationStatus(task), copy:{allowed:!copyHold,reason:copyHold},recovery:hold?{blocked:true,message:hold}:null,
+  return {...visible,attempts,workstation:workstationStatus(task,hostEvidence), copy:{allowed:!copyHold,reason:copyHold},recovery:hold?{blocked:true,message:hold}:null,
     live:run?{...liveTerminal(run),terminal:run.terminal}:null};
 }
 function scope(data) {
@@ -271,6 +317,7 @@ function moveArchive(id,action,data) {
     const task=JSON.parse(row.data);
     if(task.version!==data.version)fail(409,'The task changed. Review its saved state.');
     if(archive) {
+      if(taskQueued(id))fail(409,'Stop the queued attempt before archiving the task.');
       if(active?.taskId===id || ['running','cancelling','review'].includes(task.status) || retryHold(task))
         fail(409,'Resolve the current attempt before archiving its task.');
       const at=now();
@@ -395,6 +442,19 @@ async function dispatchQueued(job) {
     if(!submission) return settle('held','approval_missing');
     if(replayRunSubmission(task,submission))return settle('completed','attempt_already_recorded');
     const attempt=prepareAttempt(task,data);
+    const scope=checkScope(task,attempt.scopeHash);
+    if(scope) {
+      const evidence=await readTaskEvidence(task,attempt.scopeHash);
+      const latestRow=find.get(job.taskId);
+      if(!latestRow||JSON.parse(latestRow.data).version!==task.version||closingWorkspace)
+        return settle('held','task_changed');
+      if(!evidence?.ok||!evidence.scopeBound||evidence.testPlan?.repoRevision!==scope.head||
+          evidence.testPlan?.checkSetDigest!==scope.checkSetDigest||
+          evaluateTestReadiness({plan:evidence.testPlan,observation:evidence.observation,now:Date.now}).status!=='ready')
+        return settle('held','test_readiness_unverified');
+      if(reconcileGitHubWork(task.workstationLink,task.workstationLink.snapshot,Date.now()).state!=='current')
+        return settle('held','github_readback_unverified');
+    }
     const run=beginAttempt(task,attempt,submission,job);
     void execute(task,run);
   } catch(error) {
@@ -408,13 +468,14 @@ async function dispatchQueued(job) {
 function queueRun(task,data) {
   if(twoFile||scopedTerminal)fail(409,'The Work queue is unavailable in this preview.');
   const submission=prepareRunSubmission(task.id,data);
-  if(!submission)fail(400,'Approve a run with a unique request ID.');
+  if(!submission||!data.routeRevision)fail(400,'Approve a current route with a unique request ID.');
   const {requestId,version,sourceHash,approve,model,engine,backend,modelDigest,modelFingerprint,routeRevision}=data;
   const input={requestId,version,sourceHash,approve,model,engine,backend,modelDigest,modelFingerprint,routeRevision};
   const previous=queue.get(requestId);
   if(previous && previous.taskId!==task.id)fail(409,'This queue request belongs to different work.');
   if(!previous) {
     if(version!==task.version)fail(409,'This task changed. Refresh and review its current state.');
+    if(taskQueued(task.id))fail(409,'This task already has an attempt in the queue.');
     if(replayRunSubmission(task,submission))fail(409,'This request has already been used for a direct run.');
     prepareAttempt(task,data);
   }
@@ -429,9 +490,11 @@ function enqueueResponse(task,data) {
 }
 
 async function linkWorkstationPull(task,data,requireSession) {
-  if(data.version!==task.version||Object.keys(data).some(key=>key!=='version'&&key!=='url'))
-    fail(409,'Review the current task before linking a pull request.');
-  if(active?.taskId===task.id||['queued','dispatching'].includes(queue.forTask(task.id)?.state))
+  if(Object.keys(data).some(key=>!['version','url','repin'].includes(key))||
+      (data.repin!==undefined&&data.repin!==true))
+    fail(400,'Choose a supported pull request link action.');
+  if(data.version!==task.version)fail(409,'Review the current task before linking a pull request.');
+  if(active?.taskId===task.id||taskQueued(task.id))
     fail(409,'Stop the queued work before changing its GitHub link.');
   const saved=task.workstationLink;
   let link;
@@ -441,18 +504,21 @@ async function linkWorkstationPull(task,data,requireSession) {
     const meta=await githubGet('/repos/'+owner+'/'+repo,{signal});
     if(!Number.isSafeInteger(meta?.id)||meta.id<=0||meta.private!==false||
         meta.full_name?.toLowerCase()!==(owner+'/'+repo).toLowerCase())throw new WorkstationGitHubError('github-identity-mismatch');
-    const pin=saved?.url===url&&saved.repoId===meta.id?saved.head:'0'.repeat(40);
+    const sameLink=saved?.url.toLowerCase()===url.toLowerCase()&&saved.repoId===meta.id;
+    const pin=sameLink?saved.head:'0'.repeat(40);
     const request={owner,repo,repoId:meta.id,number,head:pin,visibility:'public'};
     const snapshot=await workstationGitHub.readPull(request,{signal});
-    link={...request,url,id:randomUUID(),head:pin==='0'.repeat(40)?snapshot.head:pin,snapshot};
+    if((!sameLink||data.repin)&&snapshot.status!=='open')fail(409,'Choose an open pull request.');
+    if(Date.now()-snapshot.observedAtMs>=60_000)fail(409,'Pull request readback expired.');
+    link={...request,url,id:randomUUID(),head:!sameLink||data.repin?snapshot.head:pin,snapshot};
   } catch(error) {
-    if(error.status===400)throw error;
+    if(error.status===400||error.status===409)throw error;
     fail(409,'The public GitHub pull request could not be verified.');
   }
   requireSession();
   const current=find.get(task.id);
   if(!current||JSON.parse(current.data).version!==task.version||active?.taskId===task.id||
-      ['queued','dispatching'].includes(queue.forTask(task.id)?.state))
+      taskQueued(task.id))
     fail(409,'This task changed. Refresh and review its current state.');
   task.workstationLink=link;
   save(task,'workstation.github_linked');
@@ -540,7 +606,7 @@ async function execute(task, run) {
     try {
       if(run.queueClaim) {
         const {id,claimId}=run.queueClaim;
-        if(attempt.execution.phase==='dispatching'||attempt.execution.phase==='uncertain')
+        if(attempt.recovery?.state==='unresolved')
           queue.reconcileInterrupted();
         else queue.settle(id,claimId,{state:task.status==='review'?'completed':task.status==='cancelled'?'cancelled':'failed'});
       }
@@ -871,6 +937,14 @@ const server=http.createServer(async (req,res) => {
       const row=find.get(id);
       if (!row) fail(404,'Task not found.');
       const task=JSON.parse(row.data);
+      if(!action&&workstationEvidence) {
+        const hostEvidence=await readTaskEvidence(task);
+        requireSession();
+        const latestRow=find.get(id);
+        if(!latestRow)fail(404,'Task not found.');
+        const current=JSON.parse(latestRow.data);
+        return send(200,view(current,current.version===task.version?hostEvidence:null));
+      }
       return send(200,action==='export' ? exportTask(task,url.searchParams.get('mode')??'standard')
         :action==='receipt'?exportReceipt(task,{timebase:url.searchParams.get('timebase')??undefined})
         :action==='removal-preview'?previewRemoval(task,{secret:removalSecret,active:active?.taskId===id}):view(task));
@@ -938,6 +1012,7 @@ const server=http.createServer(async (req,res) => {
     }
     if (data.version!==task.version) fail(409,'This task changed. Refresh and review its current state.');
     if (action==='remove') {
+      if(taskQueued(id))fail(409,'Stop the queued attempt before removing the task.');
       db.exec('BEGIN IMMEDIATE');
       try {
         const currentRow=find.get(id);
@@ -952,12 +1027,15 @@ const server=http.createServer(async (req,res) => {
       } catch(error) {db.exec('ROLLBACK');throw error;}
       return send(200,{removed:true,scope:'workspace-record-only-v1'});
     } else if (action==='scope') {
+      if(taskQueued(id))fail(409,'Stop the queued attempt before changing the task.');
       if (task.status!=='draft') fail(409,'Create a new task to change an already approved scope.');
       Object.assign(task,scope(data));
       save(task,'scope.updated');
       return send(200,view(task));
     } else if (action==='run') {
-      if (active || queueDispatching || twoFile?.isActive?.()) fail(409,'Another attempt is still active.');
+      if(task.workstationLink)fail(409,'Queue a linked attempt so its GitHub head is verified before dispatch.');
+      if(active||queueDispatching||queue.hasActiveSlot()||twoFile?.isActive?.()||taskQueued(id))
+        fail(409,'Another attempt is still active or awaiting recovery.');
       const attempt=prepareAttempt(task,data);
       const run=beginAttempt(task,attempt,submission);
       send(202,{...view(task),...(submission?{runSubmission:submissionResult(task,attempt,false)}:{})});
@@ -1040,11 +1118,22 @@ if(utilityParent) {
 server.listen(port,'127.0.0.1',() => {
   host='127.0.0.1:'+server.address().port;
   origin='http://'+host;
-  queue.reconcileInterrupted();
   for (const task of all().filter(task => task.status==='running')) {
     recordInterruption(task,now());
     save(task,'attempt.interrupted');
   }
+  queue.reconcileInterrupted(job=>{
+    const row=find.get(job.taskId);
+    const task=row?JSON.parse(row.data):null;
+    const attempt=task?findRunSubmission(task,job.id):null;
+    if(!attempt)return {state:'held',reason:'provider_not_started'};
+    if(attempt.recovery?.state==='unresolved')return null;
+    if(attempt.status==='review'||attempt.status==='accepted'||attempt.status==='rejected')
+      return {state:'completed',reason:null};
+    if(attempt.execution?.phase==='settled'||attempt.recovery?.state==='retry-safe')
+      return {state:'held',reason:'interrupted_safe'};
+    return null;
+  });
   console.log('CydeWorks AI is available at '+origin);
   if(utilityParent||nodeParent)desktopSend({type:'bfe-desktop-ready',port:server.address().port,session});
   scheduleQueue();

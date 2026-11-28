@@ -115,7 +115,7 @@ export function openWorkstationQueue(db,{clock=Date.now}={}) {
       WHERE id=? AND state='dispatching' AND claim_id=?`),
     cancel:db.prepare(`UPDATE workstation_queue_jobs SET state='cancelled',reason='stopped',active_slot=NULL,updated_at_ms=?
       WHERE id=? AND state IN ('queued','held')`),
-    dispatching:db.prepare("SELECT id FROM workstation_queue_jobs WHERE state='dispatching' ORDER BY seq"),
+    dispatching:db.prepare("SELECT * FROM workstation_queue_jobs WHERE state='dispatching' ORDER BY seq"),
     interrupt:db.prepare(`UPDATE workstation_queue_jobs SET state='held',reason=?,updated_at_ms=?
       WHERE id=? AND state='dispatching'`),
     recent:db.prepare(`SELECT * FROM (SELECT * FROM workstation_queue_jobs ORDER BY seq DESC LIMIT ?) ORDER BY seq ASC`),
@@ -167,6 +167,8 @@ export function openWorkstationQueue(db,{clock=Date.now}={}) {
     list() {
       return sql.recent.all(WORKSTATION_QUEUE_LIST_LIMIT).map(toRecord);
     },
+
+    hasActiveSlot() { return !!sql.slotTaken.get(); },
 
     next() {
       if(sql.slotTaken.get())return null;
@@ -223,12 +225,17 @@ export function openWorkstationQueue(db,{clock=Date.now}={}) {
     },
 
     /** Host boot: every dispatching job becomes held/'interrupted_unknown' and keeps the slot. Never redispatches. */
-    reconcileInterrupted() {
+    reconcileInterrupted(classify=()=>null) {
       return tx(()=>{
-        const ids=sql.dispatching.all().map(row=>row.id);
+        const pending=sql.dispatching.all().map(toRecord);
         const at=now();
-        for(const id of ids)sql.interrupt.run(WORKSTATION_QUEUE_UNCERTAIN_REASON,at,id);
-        return ids.map(load);
+        for(const job of pending) {
+          const safe=classify(job);
+          if(safe&&(safe.state==='completed'||safe.state==='held'))
+            sql.settle.run(safe.state,safe.reason??null,at,job.id,job.claimId);
+          else sql.interrupt.run(WORKSTATION_QUEUE_UNCERTAIN_REASON,at,job.id);
+        }
+        return pending.map(job=>load(job.id));
       });
     },
   };
