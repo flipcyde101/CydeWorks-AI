@@ -212,11 +212,14 @@ function runRoute(task,data) {
   return {scopeBinding,attempt:{model,provider,backend,approvedModelDigest,approvedModelFingerprint,
     ...(revision!==undefined?{approvedRouteRevision:revision}:{})}};
 }
+function contextScopeHash(version,scopeBinding) {
+  return hash(JSON.stringify(['cydeworks.project-context.session.v1',session,version,scopeBinding]));
+}
 function runContextInputs(task,route,selection) {
   if(route.attempt.provider==='fixture'||(task.projectId??DEFAULT_PROJECT_ID)!==DEFAULT_PROJECT_ID)
     fail(409,'Project context is available for the current workspace’s local model routes.');
   return {projectId:DEFAULT_PROJECT_ID,taskId:task.id,entryIds:selection.entryIds,
-    scopeHash:hash(JSON.stringify(['cydeworks.project-context.session.v1',session,task.version,route.scopeBinding]))};
+    scopeHash:contextScopeHash(task.version,route.scopeBinding)};
 }
 function reviewedContext(inputs) {
   try {return projectContext().resolveRunContext(inputs);}
@@ -423,19 +426,33 @@ async function execute(task, run) {
       }});
       attempt.execution.phase='settled';
     }
+    function authorizedContext() {
+      signal.throwIfAborted();
+      expireIdleSession();
+      if(!equal(run.context.scopeHash,run.currentContextScopeHash()))
+        fail(409,'Review the selected context again. Its approval or task scope changed.');
+      const context=reviewedContext(run.context);
+      if(context.promptSha256!==attempt.contextPromptSha256)
+        fail(409,'Review the selected context again. Its approval or task scope changed.');
+      return context;
+    }
     const result = await adapter.run({...task,backend}, {
       attemptId:attempt.id,
       signal,
       ...(run.context?{
         readReviewedContext(){
-          signal.throwIfAborted();
-          const context=reviewedContext(run.context);
+          const context=authorizedContext();
           contextEntries=context.entryContents.map(content=>content.replace(/\r\n?/g,'\n').trim());
           return context.promptText;
         },
-        beforeContextDispatch(){
-          signal.throwIfAborted();
-          reviewedContext(run.context);
+        beforeContextDispatch(messages){
+          const context=authorizedContext();
+          if(attempt.provider==='opencode') {
+            if(!adapter.matchesReviewedContext(messages,task,context.promptText))
+              fail(409,'Review the selected context again. The approved model request changed.');
+            // Prompt validation may take time; do not renew an expired authority.
+            authorizedContext();
+          }
           recordDispatch();
         },
       }:{}),
@@ -895,6 +912,7 @@ const server=http.createServer(async (req,res) => {
       if (task.attempts.length>=20) fail(409,'This task has reached its 20-attempt capacity.');
       if (data.approve!==true || data.sourceHash!==task.sourceHash) fail(409,'Confirm the current source snapshot.');
       const route=runRoute(task,data);
+      const approvedTaskVersion=task.version;
       const attempt={...route.attempt,id:randomUUID(),started:now(),status:'running',usage:null};
       const scopeBinding=[...route.scopeBinding];
       let context;
@@ -917,6 +935,7 @@ const server=http.createServer(async (req,res) => {
       attempt.terminal=[];
       const run={taskId:id,attemptId:attempt.id,get version(){return task.version;},
         controller:new AbortController(),chars:0,lastActivity:now(),terminal:attempt.terminal,relay,context,
+        ...(context?{currentContextScopeHash:()=>contextScopeHash(approvedTaskVersion,route.scopeBinding)}:{}),
         persistTerminal:at=>saveRow.run(id,at,JSON.stringify(task)),
         control:createTerminalControl(attempt.id,{relay})};
       addTerminal(run,'Scope approved. Checking the selected route.');

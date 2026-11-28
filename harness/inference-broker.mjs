@@ -402,7 +402,7 @@ export async function createInferenceBroker(destination,{signal,model,connectUps
       const expectedChoices=parseExpectedChoices(parsed);
       if(dispatched>=maxRequests){rejectedBeforeDispatch++;outgoing.writeHead(409);outgoing.end();return;}
       try {
-        beforeUpstreamDispatch?.();
+        beforeUpstreamDispatch?.(parsed.messages);
       } catch {
         rejectedBeforeDispatch++;outgoing.writeHead(409);outgoing.end();return;
       }

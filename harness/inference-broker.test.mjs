@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {createServer,request} from 'node:http';
 import {once} from 'node:events';
 import {createInferenceBroker} from './inference-broker.mjs';
+import {approvedPrompt,matchesApprovedContextMessages} from './opencode.mjs';
 
 async function backend(t,handler) {
   const server=createServer(handler);
@@ -33,6 +34,40 @@ test('revocation blocks a pending model send and an approved send cannot repeat'
   assert.equal(await send(),409);
   assert.equal(calls,1);
   assert.equal(checks,2);
+});
+
+test('the dispatch guard receives only parsed messages and holds mismatched context before dispatch',async t=>{
+  const task={kind:'change',request:'Revise the synthetic source'};
+  const context='SYNTHETIC_BROKER_CONTEXT';
+  const expected=approvedPrompt(task,null,context);
+  let calls=0,dispatchRecords=0,observed;
+  const target=await backend(t,(req,res)=>{
+    calls++;req.resume();res.end('{"choices":[{"index":0,"finish_reason":"stop"}]}');
+  });
+  const broker=await createInferenceBroker(target,{model:'synthetic-model',maxRequests:1,
+    beforeUpstreamDispatch(messages){
+      observed=messages;
+      if(!matchesApprovedContextMessages(messages,task,context))throw Error('Synthetic binding rejected');
+      dispatchRecords++;
+    }});
+  t.after(()=>broker.close());
+  const send=async messages=>{
+    const response=await fetch(broker.endpoint+'/v1/chat/completions',{method:'POST',
+      body:JSON.stringify({model:'synthetic-model',messages,unrelated:'not guard data'}),
+      headers:{'x-cydeworks-local':broker.token}});
+    await response.text();return response.status;
+  };
+  assert.equal(await send(undefined),409);
+  assert.equal(await send([{role:'user',content:approvedPrompt(task,null,context+' changed')}]),409);
+  assert.equal(await send([{role:'user',content:expected},{role:'user',content:expected}]),409);
+  assert.equal(calls,0);assert.equal(dispatchRecords,0);assert.equal(broker.settlement().dispatched,0);
+  const messages=[{role:'system',content:'Synthetic system'},{role:'user',content:expected}];
+  assert.equal(await send(messages),200);
+  assert.deepEqual(observed,messages);
+  assert.equal(dispatchRecords,1);assert.equal(calls,1);assert.equal(broker.settlement().dispatched,1);
+  assert.equal(await send(messages),409);
+  assert.equal(calls,1);assert.equal(dispatchRecords,1);
+  assert.doesNotMatch(JSON.stringify(broker.settlement()),/SYNTHETIC_BROKER_CONTEXT/);
 });
 
 test('the inference broker blocks redirects without forwarding their location',async t=>{

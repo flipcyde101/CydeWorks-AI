@@ -44,6 +44,38 @@ export function approvedPrompt(task,cited,reviewedContext) {
     JSON.stringify({reviewedProjectContext:reviewedContext});
 }
 
+// Accept the exact task prompt and, when separate, the exact approved source.
+// Unrecognized OpenCode message shapes remain held for qualification.
+export function matchesApprovedContextMessages(messages,task,reviewedContext) {
+  try {
+    if(!Array.isArray(messages)||typeof reviewedContext!=='string'||
+        !task||typeof task.request!=='string')return false;
+    if(messages.some(message=>!message||typeof message!=='object'||Array.isArray(message)||
+        !['system','developer','user'].includes(message.role)))return false;
+    const users=messages.filter(message=>message.role==='user');
+    if(users.length<1||users.length>2)return false;
+    const parts=[];
+    for(const user of users) {
+      if(typeof user.content==='string')parts.push(user.content);
+      else if(Array.isArray(user.content)) {
+        if(user.content.length<1||user.content.length>2)return false;
+        for(const part of user.content) {
+          if(!part||part.type!=='text'||typeof part.text!=='string')return false;
+          parts.push(part.text);
+        }
+      } else return false;
+    }
+    const cited=task.kind==='brief'?prepareWorkCitedBrief(task.source,task.request):null;
+    const prompt=approvedPrompt(task,cited,reviewedContext);
+    if(parts.length===1)return parts[0]===prompt;
+    if(parts.length!==2||typeof task.source!=='string')return false;
+    const source=cited?cited.numberedLines.map(({id,text})=>'['+id+'] '+text).join('\n'):task.source;
+    return source!==prompt&&((parts[0]===prompt&&parts[1]===source)||(parts[0]===source&&parts[1]===prompt));
+  } catch {
+    return false;
+  }
+}
+
 export function classifyDiagnostic(text) {
   if(typeof text!=='string')return null;
   if(/ECONNREFUSED|connection refused/i.test(text))return 'OpenCode reported a refused connection. Check the local service and route.';
@@ -148,6 +180,7 @@ export function createOpenCode({executablePath=executable,workspaceRoot=root,io=
   const candidate=selectOpenCodeExecutable(executablePath,{fallback:null});
   const adapter={
   availability:()=>openCodeAvailability({candidate}),
+  matchesReviewedContext:matchesApprovedContextMessages,
   async models({backend='ollama'}={}) {
     const state=await adapter.availability();
     if(state==='invalid')throw Error('Set an absolute path to the OpenCode executable.');

@@ -5,7 +5,11 @@ import {spawn} from 'node:child_process';
 import {once} from 'node:events';
 import {randomUUID} from 'node:crypto';
 import {setTimeout as delay} from 'node:timers/promises';
-import {approvedPrompt,createOpenCode} from './opencode.mjs';
+import {access,readFile,writeFile} from 'node:fs/promises';
+import {join} from 'node:path';
+import {approvedPrompt,createOpenCode,matchesApprovedContextMessages} from './opencode.mjs';
+import {prepareWorkCitedBrief} from './brief-prompt.mjs';
+import {terminalWorkspace} from './test-support/terminal-workspace.mjs';
 
 test('HTTP task context is reviewed for one scope and denied if revoked before dispatch',{timeout:20000},async t=>{
   const digest='a'.repeat(64),model='qwen3:1.7b',key='b'.repeat(64);
@@ -166,6 +170,208 @@ test('OpenCode adds the exact reviewed context to stdin prompt only when supplie
   assert.doesNotMatch(basic,/reviewedProjectContext/);
   assert.ok(reviewed.startsWith(basic));
   assert.deepEqual(JSON.parse(reviewed.split('\n').at(-1)),{reviewedProjectContext:text});
+});
+
+test('OpenCode context validation binds the actual user task message to the approved prompt',()=>{
+  const task={kind:'change',request:'Revise the synthetic source',source:'Original synthetic source'};
+  const context='[context:memory:format@1.0.0 sha256='+('a'.repeat(64))+']\nSynthetic guidance\n[/context:memory:format]';
+  const prompt=approvedPrompt(task,null,context);
+  const messages=content=>[{role:'system',content:'Synthetic system instructions'},{role:'user',content}];
+  assert.equal(matchesApprovedContextMessages(messages(prompt),task,context),true);
+  assert.equal(matchesApprovedContextMessages(messages([{type:'text',text:prompt}]),task,context),true);
+  assert.equal(matchesApprovedContextMessages([{role:'user',content:prompt},{role:'user',content:task.source}],task,context),true);
+  assert.equal(matchesApprovedContextMessages(messages([{type:'text',text:prompt},{type:'text',text:task.source}]),task,context),true);
+  for(const invalid of [
+    undefined,[],messages(''),messages(approvedPrompt(task)),
+    messages(approvedPrompt(task,null,context+' changed')),
+    messages(prompt+'\nAdditional task text'),
+    [{role:'system',content:prompt},{role:'user',content:'Different task'}],
+    [{role:'user',content:prompt},{role:'user',content:prompt}],
+    [{role:'user',content:prompt},{role:'user',content:[]}],
+    messages([{type:'text',text:prompt},{type:'text',text:prompt}]),
+    messages([{type:'text',text:prompt},{type:'text',text:'Another task'}]),
+    messages([{type:'image_url',image_url:{url:'synthetic'}}]),
+  ]) assert.equal(matchesApprovedContextMessages(invalid,task,context),false);
+  assert.equal(matchesApprovedContextMessages(messages(prompt),{...task,request:'A changed task'},context),false);
+  assert.equal(matchesApprovedContextMessages(messages(prompt),task,context+' changed'),false);
+  const brief={kind:'brief',request:'Summarize the source',source:'A synthetic source sentence.'};
+  const cited=prepareWorkCitedBrief(brief.source,brief.request);
+  const briefPrompt=approvedPrompt(brief,cited,context);
+  const numbered=cited.numberedLines.map(({id,text})=>'['+id+'] '+text).join('\n');
+  assert.equal(matchesApprovedContextMessages([{role:'user',content:briefPrompt},{role:'user',content:numbered}],brief,context),true);
+  assert.equal(matchesApprovedContextMessages([{role:'user',content:briefPrompt},{role:'user',content:brief.source}],brief,context),false);
+});
+
+// The lab fixture runs only synthetic adapters. Marker files let the test
+// observe each boundary without making an authenticated request during idle.
+async function contextGuardFixture(t,{idleMs=0,expiresAt,openCodeMode}={}) {
+  let folder;
+  const priorIdle=process.env.BFE_TEST_SESSION_IDLE_MS;
+  const priorConfiguredIdle=process.env.BFE_SESSION_IDLE_SECONDS;
+  process.env.BFE_TEST_SESSION_IDLE_MS=String(idleMs);
+  process.env.BFE_SESSION_IDLE_SECONDS='0';
+  let rig;
+  try {
+    rig=await terminalWorkspace(t,{startImmediately:false,configure:async dir=>{
+      folder=dir;
+      await writeFile(join(dir,'providers.mjs'),`
+import {access,writeFile} from 'node:fs/promises';
+const model={id:'qwen3:1.7b',bytes:1,digest:'a'.repeat(64),remote:false,cloudDisabled:true};
+const gate=async name=>{for(let i=0;i<1000;i++){try{await access(name);return;}catch{}await new Promise(r=>setTimeout(r,10));}throw Error('Synthetic gate timed out.');};
+export const ollamaEndpoint='http://127.0.0.1:1';
+export const ollama={inspect:async()=>({models:[model],cloudDisabled:true}),models:async()=>[model],
+  async run(task,{readReviewedContext,beforeContextDispatch}){
+    try {
+      await writeFile('ready-read','ready');await gate('release-read');
+      readReviewedContext();
+      await writeFile('ready-dispatch','ready');await gate('release-dispatch');
+      beforeContextDispatch();
+      await writeFile('dispatched','ready');await gate('release-settle');
+      return {settled:true,artifact:{summary:'Synthetic result',content:'After'},usage:null};
+    } finally {await writeFile('adapter-done','ready');}
+  }};
+export const fixture={models:async()=>[]};
+`);
+      if(openCodeMode) {
+        await writeFile(join(dir,'original-opencode.mjs'),await readFile(new URL('./opencode.mjs',import.meta.url),'utf8'));
+        await writeFile(join(dir,'opencode.mjs'),`
+import {access,writeFile} from 'node:fs/promises';
+import {approvedPrompt,matchesApprovedContextMessages} from './original-opencode.mjs';
+const model={id:'qwen3:1.7b',bytes:1,digest:'a'.repeat(64),remote:false,cloudDisabled:true,backend:'ollama'};
+const gate=async name=>{for(let i=0;i<1000;i++){try{await access(name);return;}catch{}await new Promise(r=>setTimeout(r,10));}throw Error('Synthetic gate timed out.');};
+export const opencode={availability:async()=>'present',models:async()=>[model],matchesReviewedContext:matchesApprovedContextMessages,
+  async run(task,{readReviewedContext,beforeContextDispatch}){
+    try {
+      await writeFile('ready-read','ready');await gate('release-read');
+      const context=readReviewedContext();
+      await writeFile('ready-dispatch','ready');await gate('release-dispatch');
+      const mode=${JSON.stringify(openCodeMode)};
+      const prompt=approvedPrompt(task,null,mode==='changed'?context+' changed':context);
+      const messages=mode==='missing'?[]:mode==='ambiguous'?
+        [{role:'user',content:prompt},{role:'user',content:prompt}]:
+        [{role:'user',content:prompt},{role:'user',content:task.source}];
+      beforeContextDispatch(messages);
+      await writeFile('dispatched','ready');await gate('release-settle');
+      return {settled:true,artifact:{summary:'Synthetic result',content:'After'},usage:null};
+    } finally {await writeFile('adapter-done','ready');}
+  }};
+`);
+      }
+    }});
+  } finally {
+    if(priorIdle===undefined)delete process.env.BFE_TEST_SESSION_IDLE_MS;
+    else process.env.BFE_TEST_SESSION_IDLE_MS=priorIdle;
+    if(priorConfiguredIdle===undefined)delete process.env.BFE_SESSION_IDLE_SECONDS;
+    else process.env.BFE_SESSION_IDLE_SECONDS=priorConfiguredIdle;
+  }
+  let cookie;
+  const request=(path,body)=>fetch(rig.origin+path,{method:body===undefined?'GET':'POST',signal:AbortSignal.timeout(5000),
+    headers:{Origin:rig.origin,'Content-Type':'application/json',...(cookie?{Cookie:cookie}:{})},
+    ...(body===undefined?{}:{body:JSON.stringify(body)})});
+  const json=async(path,body,status=200)=>{
+    const response=await request(path,body),data=await response.json();
+    assert.equal(response.status,status,JSON.stringify(data));
+    return data;
+  };
+  const unlock=async()=>{
+    const response=await request('/api/session',{key:'a'.repeat(64)});
+    assert.equal(response.status,200);
+    cookie=response.headers.get('set-cookie').split(';')[0];
+  };
+  const exists=async name=>{try{await access(join(folder,name));return true;}catch{return false;}};
+  const waitFor=async name=>{
+    for(let i=0;i<500;i++){if(await exists(name))return;await delay(10);}
+    assert.fail('Synthetic boundary was not reached: '+name);
+  };
+  const release=name=>writeFile(join(folder,name),'ready');
+  await unlock();
+  const entry=await json('/api/project-context/register',{entryId:'format',kind:'memory',purposeLabel:'Synthetic context',
+    content:'SYNTHETIC_GUARD_CANARY',provenance:{selectionMode:'explicit',sourceKind:'owner-authored',sourceRef:'format',version:'1.0.0'}},201);
+  await json('/api/project-context/approve',{entryId:entry.entryId,version:entry.provenance.version,
+    expectedDigest:entry.approvalDigest,...(expiresAt?{expiresAt}:{})});
+  const path='/api/tasks/'+rig.task.id;
+  const selection={contextEntryIds:['format']};
+  const approved={version:rig.task.version,sourceHash:rig.task.sourceHash,approve:true,
+    engine:openCodeMode?'opencode':'ollama',model:'qwen3:1.7b',modelDigest:'a'.repeat(64)};
+  const review=await json(path+'/context-preview',{...approved,...selection});
+  await json('/api/session/activity',{});
+  const started=await json(path+'/run',{...approved,...selection,contextBindingDigest:review.bindingDigest},202);
+  const settled=async()=>{
+    for(let i=0;i<200;i++){
+      const current=await json(path);
+      if(current.status!=='running')return current;
+      await delay(10);
+    }
+    assert.fail('Synthetic attempt did not settle.');
+  };
+  return {json,unlock,path,review,started,waitFor,release,exists,settled};
+}
+
+test('context authority is refreshed at handoff and dispatch, while dispatched work may finish',{timeout:30000},async t=>{
+  for(const scenario of ['lock-before-handoff','lock-before-dispatch','revocation-before-dispatch','idle-before-dispatch',
+    'approval-expiry-before-dispatch','lock-after-dispatch']) {
+    await t.test(scenario,{timeout:20000},async t=>{
+      const expiresAt=scenario==='approval-expiry-before-dispatch'?Date.now()+5000:undefined;
+      const f=await contextGuardFixture(t,{idleMs:scenario==='idle-before-dispatch'?3000:0,expiresAt});
+      await f.waitFor('ready-read');
+      if(scenario==='lock-before-handoff')await f.json('/api/session/lock',{});
+      await f.release('release-read');
+      if(scenario!=='lock-before-handoff') {
+        await f.waitFor('ready-dispatch');
+        if(scenario==='lock-before-dispatch') {
+          await f.json('/api/session/lock',{});
+          await f.unlock();
+        }
+        if(scenario==='revocation-before-dispatch')await f.json('/api/project-context/revoke',{entryId:'format'});
+        if(scenario==='idle-before-dispatch')await delay(3200);
+        if(expiresAt)await delay(Math.max(0,expiresAt-Date.now()+100));
+        await f.release('release-dispatch');
+      }
+      if(scenario==='lock-after-dispatch') {
+        await f.waitFor('dispatched');
+        await f.json('/api/session/lock',{});
+        await f.release('release-settle');
+      }
+      await f.waitFor('adapter-done');
+      await f.unlock();
+      const result=await f.settled(),attempt=result.attempts[0];
+      assert.equal(attempt.id,f.started.attempts[0].id);
+      assert.equal(attempt.contextBindingDigest,f.review.bindingDigest);
+      assert.equal(attempt.contextPromptSha256,f.review.promptSha256);
+      if(scenario==='lock-after-dispatch') {
+        assert.equal(result.status,'review');
+        assert.equal(attempt.execution.phase,'settled');
+        assert.equal(await f.exists('dispatched'),true);
+        assert.equal(result.events.filter(event=>event.event==='attempt.dispatching').length,1);
+      } else {
+        assert.equal(result.status,'failed');
+        assert.equal(attempt.execution.phase,'claimed');
+        assert.equal(await f.exists('dispatched'),false);
+        assert.equal(result.events.some(event=>event.event==='attempt.dispatching'),false);
+      }
+      assert.doesNotMatch(JSON.stringify(result),/SYNTHETIC_GUARD_CANARY/);
+      assert.doesNotMatch(JSON.stringify(await f.json(f.path+'/receipt')),/SYNTHETIC_GUARD_CANARY/);
+    });
+  }
+});
+
+test('the host guard holds missing, changed and ambiguous OpenCode task bindings',{timeout:30000},async t=>{
+  for(const mode of ['valid','missing','changed','ambiguous']) {
+    await t.test(mode,{timeout:10000},async t=>{
+      const f=await contextGuardFixture(t,{openCodeMode:mode});
+      await f.waitFor('ready-read');await f.release('release-read');
+      await f.waitFor('ready-dispatch');await f.release('release-dispatch');
+      if(mode==='valid') {await f.waitFor('dispatched');await f.release('release-settle');}
+      await f.waitFor('adapter-done');
+      const result=await f.settled();
+      assert.equal(result.status,mode==='valid'?'review':'failed');
+      assert.equal(result.attempts[0].execution.phase,mode==='valid'?'settled':'claimed');
+      assert.equal(await f.exists('dispatched'),mode==='valid');
+      assert.equal(result.events.filter(event=>event.event==='attempt.dispatching').length,mode==='valid'?1:0);
+      assert.doesNotMatch(JSON.stringify(result),/SYNTHETIC_GUARD_CANARY/);
+      assert.doesNotMatch(JSON.stringify(await f.json(f.path+'/receipt')),/SYNTHETIC_GUARD_CANARY/);
+    });
+  }
 });
 
 test('OpenCode rechecks context after asynchronous preparation and before starting the child',async()=>{
