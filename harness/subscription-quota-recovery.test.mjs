@@ -220,8 +220,12 @@ test('holds and waits never claim a successor and cancelled recovery cannot rest
     assert.equal(stopped.state, 'cancelled');
     assert.equal(stopped.record.successorId, claimed.record.successorId);
     assert.deepEqual(journal.beginDispatch(other, claimed.record.successorId), {...stopped, won: false});
+    assert.throws(() => journal.beginDispatch(other, 'invalid id'), /identity/);
     assert.throws(() => journal.cancel('task-1', 'attempt-2', -1), /clock/);
     assert.throws(() => journal.get('invalid id', 'attempt-2'), /identity/);
+    assert.equal(journal.cancel('task-1', 'attempt-3', 0).record.recordedAtMs, 0);
+    const maxClock = 8_640_000_000_000_000;
+    assert.equal(journal.cancel('task-1', 'attempt-4', maxClock).record.recordedAtMs, maxClock);
   } finally { db.close(); }
 });
 

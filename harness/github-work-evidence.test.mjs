@@ -53,3 +53,16 @@ test('a passing process only supports the requested repository, PR, checks and e
     assert.equal(classifyGitHubVerification(expected, snapshot, {...receipt, ...change}, now).state, 'unverified');
   }
 });
+
+test('FreeLLMAPI #2033 replay distinguishes dependency setup, test success, and a simulated new head', () => {
+  // The lab receipts share this public commit. The pull readback, digests and
+  // clock are fixture inputs to keep the replay offline.
+  const head = '259f4587e2908c3f18f2d7ce6760965115407810';
+  const job = {...expected, head};
+  const pull = {...snapshot, head};
+  const checked = {...receipt, revision: head};
+  const setupOnly = {...checked, stage: 'setup', nativeExit: 1};
+  assert.equal(classifyGitHubVerification(job, pull, setupOnly, now).state, 'not-run');
+  assert.equal(classifyGitHubVerification(job, pull, checked, now).state, 'passed');
+  assert.equal(classifyGitHubVerification(job, {...pull, head: 'f'.repeat(40)}, checked, now).state, 'historical');
+});
