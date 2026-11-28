@@ -3,7 +3,7 @@ import {button, chip, notice, kv, panel, planned, simulated, openDialog, disclos
 import {formatDateTime} from '../core/format.js';
 import {readinessView} from '../adapters/slots.js';
 import {mode} from '../core/mode.js';
-import {quotaExpired, quotaPanel} from './auto-route.js';
+import {quotaExpired, quotaPanel, subscriptionPanel} from './auto-route.js';
 
 const TYPE = {local: 'Local', subscription: 'Subscription', metered: 'Metered API', unknown: 'Billing unknown'};
 const FACTS = [['softwareDetected', 'Software detected'], ['connectionConfigured', 'Connection configured'], ['authenticationVerified', 'Sign-in verified'],
@@ -14,7 +14,7 @@ const QUALIFICATION = {ready: ['Qualified', 'ok', '✓'], blocked: ['Not qualifi
 
 function addConnection(opener) {
   openDialog({title: 'Add connection', opener, body: [
-    notice('planned', h('p', null, h('strong', null, 'Planned. '), 'Adding a connection for execution is planned. You can check Codex subscription quota below.')),
+    notice('planned', h('p', null, h('strong', null, 'Planned. '), 'Adding other execution connections is planned. Codex subscription sign-in and policy are shown below when the host supports them.')),
     h('p', null, 'When it exists, each connection will state its provider, the account or project it uses, the models it may run, where your text goes and how it is billed, before you can pick it for a task.'),
     h('ul', {class: 'stack'},
       h('li', null, h('strong', null, 'Local. '), 'A model service on this computer. No account. Not automatically free: electricity and hardware are not metered.'),
@@ -56,12 +56,15 @@ function card(item) {
 export function renderConnections(main, {state,actions}) {
   const data = state.cache.connections;
   const view = data?.readiness ? readinessView(data.readiness) : null;
-  swap(main, stableKey(['connections', data, state.subscriptionQuota, state.busy, quotaExpired(state.subscriptionQuota, state.now)]), () => h('div', {class: 'page'},
+  swap(main, stableKey(['connections', data, state.connectionsError, state.subscriptions, state.subscriptionQuota, state.busy, quotaExpired(state.subscriptionQuota, state.now)]), () => h('div', {class: 'page'},
     h('div', {class: 'row-between page-head'},
       h('div', {class: 'grow'}, h('h1', null, 'Connections'),
         h('p', null, 'How a task reaches a model: the adapter that carries the request, the backend that runs it, and where your text goes. Nothing on this page can start a run.')),
       button('Add connection', {iconName: 'plus', fid: 'add-connection', onClick: event => addConnection(event.currentTarget)})),
-    !data ? h('p', {class: 'loading', role: 'status'}, 'Reading connections.') : [
+    subscriptionPanel({subscription: state.subscriptions, actions, busy: state.busy,
+      executionAvailable: data?.routes?.autoRouteExecutionAvailable === true}),
+    state.connectionsError ? notice('warn', state.connectionsError) : null,
+    !data ? (state.connectionsError ? null : h('p', {class: 'loading', role: 'status'}, 'Reading connections.')) : [
       panel([h('h2', null, 'Route preview checks'), simulated()],
         h('p', {class: 'muted'}, 'A bounded check of each installed route. It decides which routes you can select. The server repeats its own checks when you approve.'),
         h('ul', {class: 'stack'}, data.routes.routes.filter(route => !route.planned).map(route => h('li', {class: 'row-between'},
@@ -81,8 +84,7 @@ export function renderConnections(main, {state,actions}) {
           h('div', {class: 'cards'}, view.cards.map(card))]),
       panel([h('h2', null, 'Other connection types'), planned()],
         h('ul', {class: 'stack'},
-          h('li', null, h('strong', null, 'Subscription. '), data.routes.autoRouteAvailable ? 'Check Codex quota directly. Subscription execution requires a qualified connection.'
-            : 'Subscription checks are unavailable in this preview.'),
+          h('li', null, h('strong', null, 'Other subscriptions. '), 'The host has not reported other subscription providers.'),
           h('li', null, h('strong', null, 'Metered API. '), 'Not implemented. It would never be selected for you, and an exhausted quota would hold the task.'))),
       notice('info', h('p', null, 'Isolation: nothing here proves OS-level network isolation. A loopback address shows where a request is first sent, not where it ends up.'))]));
 }

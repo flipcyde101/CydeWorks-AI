@@ -34,8 +34,10 @@ const {adapter, demo} = mode.adapter === 'http' ? {adapter: createHttpAdapter(),
 
 const lockChannel=!mode.synthetic && typeof BroadcastChannel==='function'?new BroadcastChannel('cydeworks-workspace-lock-v1'):null;
 let actionRevision=0;
+const emptySubscriptions = () => ({data: null, draft: null, loading: null, error: null, message: null,
+  policyWatermark: null, loginPending: false, loginUnknown: false, saveUnknown: false, mustRefresh: false});
 const state = {
-  session: {unlocked: false, firstUse: mode.synthetic && profile === 'first-use'}, unlockError: null, lockNotice: null,
+  session: {unlocked: false, firstUse: mode.synthetic && profile === 'first-use'}, sessionEpoch: 0, unlockError: null, lockNotice: null,
   path: [], tasks: [], task: null, routes: null, routeKey: null, taskAdvice: null, subscriptionQuota: null,
   // approve mirrors the checkbox. approval is the captured binding; both are cleared together.
   approve: false, approval: null, approvalNotice: null, announcedNotice: null,
@@ -44,7 +46,7 @@ const state = {
   taskReadError: null, pendingNavigation: false, sourceRead: null, pendingDraft: mode.synthetic ? null : readPendingDraft(),
   lease: null, leaseHeartbeatAt: 0, detached: false, filter: 'all', query: '', busy: false, notice: null,
   compose: {kind: 'brief', title: '', request: '', source: '', filename: '', expected: '', editing: null, error: null, rev: 0},
-  cache: {}, now: Date.now(), tick: 0, pendingFocus: null,
+  cache: {}, connectionsError: null, subscriptions: emptySubscriptions(), now: Date.now(), tick: 0, pendingFocus: null,
 };
 
 const ownsControl = () => {
@@ -150,6 +152,7 @@ function concealSession({explicit}) {
   state.lease = null; state.approve = false; state.approval = null; state.approvalNotice = null;
   state.task = null; state.tasks = []; state.routes = null; state.routeKey = null; state.cache = {};
   state.taskAdvice = null; state.subscriptionQuota = null;
+  state.subscriptions = emptySubscriptions(); state.connectionsError = null;
   state.notice = null; state.anotherAttempt = null; state.linkDraft = null; state.detached = false; state.needsReconcile = false;
   state.sourceRead = null; state.taskReadError = null; state.pendingNavigation = false;
   state.compose = {kind: state.compose?.kind ?? 'brief', title: '', request: '', source: '', filename: '', expected: '', editing: null, error: null, rev: (state.compose?.rev ?? 0) + 1};
@@ -301,6 +304,30 @@ async function act(fn) {
 function staleError() { return Object.assign(new Error('The workspace was locked while this was in progress. Nothing from it was kept.'), {stale: true}); }
 // Passes a value through only if the session generation is still the one the action started in.
 function fresh(epoch, value) { if (epoch !== state.sessionEpoch) throw staleError(); return value; }
+
+function samePolicy(a, b) {
+  return a.enabled === b.enabled && a.mode === b.mode && a.version === b.version &&
+    a.allowedRoutes.length === b.allowedRoutes.length && a.allowedRoutes.every(route => b.allowedRoutes.includes(route));
+}
+
+function installSubscriptions(data) {
+  const current = state.subscriptions.policyWatermark, next = data.policy;
+  if (current && (next.version < current.version || (next.version === current.version && !samePolicy(current, next))))
+    throw new Error('Subscription policy response is older or inconsistent.');
+  state.subscriptions.data = data;
+  state.subscriptions.policyWatermark = {...next, allowedRoutes: [...next.allowedRoutes]};
+  state.subscriptions.draft = {...next, allowedRoutes: [...next.allowedRoutes]};
+  state.subscriptions.mustRefresh = false;
+  if (data.providers.some(provider => provider.id === 'codex' && ['signed-in', 'unavailable'].includes(provider.status)))
+    state.subscriptions.loginPending = false;
+}
+
+function subscriptionFailure(error, operation) {
+  if (error?.status === 404 || error?.status === 405) return 'This workspace does not support the subscription ' + operation + ' yet.';
+  if (error?.status === 409) return 'The saved policy changed. Refresh subscription status before saving again.';
+  return operation === 'read' ? 'Subscription status could not be read. Refresh to try again.'
+    : 'The subscription ' + operation + ' could not be confirmed. Check the current status before taking further action.';
+}
 
 function readPendingDraft() {
   try {
@@ -577,6 +604,100 @@ const actions = {
     if(!previous?.nextCursor)return;
     const page=fresh(epoch,await adapter.archiveList(previous));
     state.cache.data={...data,archive:{tasks:[...previous.tasks,...page.tasks],nextCursor:page.nextCursor}};
+  }),
+  loadConnections: () => act(async epoch => {
+    const page = state.path, subscription = state.subscriptions;
+    subscription.loading = 'Reading subscription status.'; subscription.error = null;
+    state.connectionsError = null;
+    render();
+    const [connections, subscriptions] = fresh(epoch, await Promise.allSettled([
+      LOADERS.connections(), typeof adapter.subscriptions === 'function' ? adapter.subscriptions() :
+        Promise.reject(Object.assign(new Error('Unavailable'), {status: 404}))]));
+    for (const result of [connections, subscriptions])
+      if (result.status === 'rejected' && result.reason?.status === 401) throw result.reason;
+    if (state.path !== page) { subscription.loading = null; return; }
+    if (connections.status === 'fulfilled') state.cache.connections = connections.value;
+    else { state.cache.connections = null; state.connectionsError = 'Connection diagnostics could not be read. Reopen Connections to try again.'; }
+    if (subscriptions.status === 'fulfilled') {
+      try { installSubscriptions(subscriptions.value); }
+      catch { subscription.data = null; subscription.draft = null; subscription.mustRefresh = true;
+        subscription.error = 'The saved policy response was inconsistent. Refresh subscription status.'; }
+    } else {
+      subscription.data = null; subscription.draft = null; subscription.mustRefresh = true;
+      subscription.error = subscriptionFailure(subscriptions.reason, 'read');
+    }
+    subscription.loading = null;
+  }),
+  subscriptionLogin: () => act(async epoch => {
+    const subscription = state.subscriptions, page = state.path;
+    if (!subscription.data?.providers.some(provider => provider.id === 'codex' && provider.status === 'sign-in-required') ||
+        subscription.loginPending || subscription.loginUnknown || typeof adapter.subscriptionLogin !== 'function') return;
+    subscription.loading = 'Opening the provider sign-in flow.'; subscription.error = null; subscription.message = null; render();
+    try {
+      const result = fresh(epoch, await adapter.subscriptionLogin());
+      if (result.status === 'started' || result.status === 'signed-in') subscription.loginPending = true;
+      if (state.path === page) {
+        if (result.status === 'unavailable') subscription.data = {...subscription.data,
+          providers: subscription.data.providers.map(provider => provider.id === 'codex' ? {...provider, status: 'unavailable'} : provider)};
+        subscription.message = result.status === 'started' ? 'The host started the official sign-in flow. Complete it and refresh status.'
+          : result.status === 'signed-in' ? 'The host reports that Codex is signed in. Refresh status to verify the current connection.'
+          : 'The host reports that Codex sign-in is unavailable.';
+      }
+    } catch (error) {
+      fresh(epoch);
+      if (error?.status === 401) throw error;
+      if (!error?.status || error.status >= 500) subscription.loginUnknown = true;
+      if (state.path === page) subscription.error = subscriptionFailure(error, 'sign-in');
+    } finally { if (epoch === state.sessionEpoch) subscription.loading = null; }
+  }),
+  refreshSubscriptions: () => act(async epoch => {
+    const subscription = state.subscriptions, page = state.path;
+    if (typeof adapter.refreshSubscriptions !== 'function') { subscription.error = 'This workspace does not support subscription refresh yet.'; return; }
+    subscription.loading = 'Refreshing subscription status.'; subscription.error = null; subscription.message = null; render();
+    try {
+      const result = fresh(epoch, await adapter.refreshSubscriptions());
+      if (state.path !== page) return;
+      installSubscriptions(result);
+      subscription.message = 'Subscription status and saved policy refreshed.';
+    } catch (error) {
+      fresh(epoch);
+      if (error?.status === 401) throw error;
+      if (state.path === page) { subscription.mustRefresh = true; subscription.error = subscriptionFailure(error, 'refresh'); }
+    } finally { if (epoch === state.sessionEpoch) subscription.loading = null; }
+  }),
+  editSubscriptionPolicy(field, value, checked) {
+    const subscription = state.subscriptions, draft = subscription.draft;
+    if (!draft || state.busy || subscription.saveUnknown || subscription.mustRefresh) return;
+    if (field === 'enabled' && typeof value === 'boolean') draft.enabled = value;
+    else if (field === 'mode' && ['switch-provider', 'wait-for-reset'].includes(value)) draft.mode = value;
+    else if (field === 'route' && ['codex-subscription', 'local'].includes(value) && typeof checked === 'boolean')
+      draft.allowedRoutes = checked ? [...new Set([...draft.allowedRoutes, value])] : draft.allowedRoutes.filter(route => route !== value);
+    subscription.error = null; subscription.message = null; render();
+  },
+  saveSubscriptionPolicy: () => act(async epoch => {
+    const subscription = state.subscriptions, page = state.path, saved = subscription.data?.policy, draft = subscription.draft;
+    if (!saved || !draft || subscription.saveUnknown || subscription.mustRefresh || typeof adapter.saveSubscriptionPolicy !== 'function' || samePolicy(saved, draft)) return;
+    const submitted = {...draft, allowedRoutes: [...draft.allowedRoutes]};
+    let accepted = false;
+    subscription.loading = 'Saving and checking the routing policy.'; subscription.error = null; subscription.message = null; render();
+    try {
+      fresh(epoch, await adapter.saveSubscriptionPolicy(submitted));
+      accepted = true;
+      const result = fresh(epoch, await adapter.subscriptions());
+      if (state.path !== page) return;
+      installSubscriptions(result);
+      if (result.policy.version <= submitted.version || !samePolicy(result.policy, {...submitted, version: result.policy.version})) {
+        subscription.mustRefresh = true;
+        subscription.error = 'The save was acknowledged, but the current policy did not confirm these changes. Refresh and review it before saving again.';
+      } else subscription.message = 'Routing policy saved and read back.';
+    } catch (error) {
+      fresh(epoch);
+      if (error?.status === 401) throw error;
+      subscription.mustRefresh = true;
+      if (!accepted && (!error?.status || error.status >= 500)) subscription.saveUnknown = true;
+      if (state.path === page) subscription.error = accepted ? 'The save was acknowledged, but the policy could not be read back. Refresh before saving again.'
+        : subscriptionFailure(error, 'policy save');
+    } finally { if (epoch === state.sessionEpoch) subscription.loading = null; }
   }),
   selectRoute(key) { state.routeKey = key; clearApproval(); render(); },
   checkAutoRoute: (taskId) => act(async epoch => {
@@ -875,7 +996,8 @@ function onRoute() {
   }
   if (page !== 'task' && page !== 'new' && state.task && page !== 'work') { releaseView(); }
   if (page === 'work') { releaseView(); state.task = null; clearApproval(); rememberTask(storage, null); }
-  if (LOADERS[page]) void actions.load(page, LOADERS[page]);
+  if (page === 'connections') void actions.loadConnections();
+  else if (LOADERS[page]) void actions.load(page, LOADERS[page]);
   render();
   focusMain();
 }

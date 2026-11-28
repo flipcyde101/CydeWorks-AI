@@ -1,8 +1,7 @@
 // HTTP implementation of the WorkspaceAdapter over the existing harness routes (harness/server.mjs).
 //
 // Rules this adapter keeps:
-// - It calls only routes the host serves today. Methods marked 'none' or 'composed' in contract.js
-//   degrade or compose; no endpoint is invented.
+// - Subscription methods use the proposed host contract and may be unavailable on older hosts.
 // - Request bodies are built by the caller (approval.js, dialogs) and sent unchanged. Nothing is
 //   retried, refreshed or replayed here.
 // - A rejection carries the HTTP status. A network failure, or a success whose body cannot be read,
@@ -24,6 +23,39 @@ export const RECEIPT_READ_LIMIT = 20;
 
 const statusError = (status, message) => Object.assign(new Error(message), {status});
 const unknownOutcome = (message, cause) => Object.assign(new Error(message), {cause});
+
+const SUBSCRIPTION_STATUSES = ['signed-in', 'sign-in-required', 'unavailable'];
+const POLICY_MODES = ['switch-provider', 'wait-for-reset'];
+const POLICY_ROUTES = ['codex-subscription', 'local'];
+
+function policyProblem(policy) {
+  if (!policy || typeof policy !== 'object' || typeof policy.enabled !== 'boolean' ||
+      !POLICY_MODES.includes(policy.mode) || !Number.isSafeInteger(policy.version) || policy.version < 0 ||
+      !Array.isArray(policy.allowedRoutes) || policy.allowedRoutes.some(route => !POLICY_ROUTES.includes(route)) ||
+      new Set(policy.allowedRoutes).size !== policy.allowedRoutes.length) return 'invalid routing policy';
+  return null;
+}
+
+function subscriptionsProblem(value) {
+  if (!value || !Array.isArray(value.providers) || policyProblem(value.policy)) return 'invalid subscription inventory';
+  if (value.providers.some(provider => !provider || provider.id !== 'codex' || typeof provider.label !== 'string' ||
+      !SUBSCRIPTION_STATUSES.includes(provider.status) || !Array.isArray(provider.windows) ||
+      !(provider.reason === null || typeof provider.reason === 'string') || provider.windows.some(window =>
+        !window || !['five-hour', 'weekly'].includes(window.window) ||
+        typeof window.remainingPercent !== 'number' || !Number.isFinite(window.remainingPercent) ||
+        window.remainingPercent < 0 || window.remainingPercent > 100 || !Number.isSafeInteger(window.resetAtMs) ||
+        window.resetAtMs < -8_640_000_000_000_000 || window.resetAtMs > 8_640_000_000_000_000)) || value.providers.length > 1)
+    return 'invalid subscription provider';
+  return null;
+}
+
+// Keep only the contract fields, dropping any internal account bindings or other host metadata.
+function subscriptionView(value) {
+  return {providers: value.providers.map(provider => ({id: provider.id, label: provider.label, status: provider.status,
+    windows: provider.windows.map(window => ({window: window.window, remainingPercent: window.remainingPercent, resetAtMs: window.resetAtMs})),
+    reason: provider.reason})),
+    policy: {enabled: value.policy.enabled, mode: value.policy.mode, allowedRoutes: [...value.policy.allowedRoutes], version: value.policy.version}};
+}
 
 export const routeKeyOf = ({engine, backend, id}) => [engine, backend, id].join(':');
 const hostBackend = model => model.backend ?? (model.engine === 'fixture' ? 'fixture' : 'ollama');
@@ -293,10 +325,20 @@ export function createHttpAdapter({base = '', fetchImpl = globalThis.fetch?.bind
   async function inventory(taskId) {
     // The task read only informs preselection, so its ordinary failures are ignored, but a 401 is not.
     const [hosted, task] = await Promise.all([get('/api/models'), taskId ? get(taskPath(taskId)).catch(error => { if (error?.status === 401) throw error; return null; }) : null]);
-    const routes = (hosted.models ?? []).map(routeFromHost);
+    const routes = (hosted.models ?? []).map(model => {
+      const route = routeFromHost(model);
+      // The existing run body binds one concrete model. The subscription contract does not yet
+      // define an Auto Route model identity or a policy-bound submission, so never turn a host
+      // row into an executable choice merely because it reports the capability flag.
+      const automatic = model.routeKind === 'auto-route' || model.id === 'auto-route' ||
+        model.engine === 'auto-route' || model.backend === 'auto-route';
+      return automatic ? {...route, label: 'Auto Route', type: 'subscription',
+        readiness: {eligible: false, reason: 'The Work execution contract for Auto Route is not available.'}} : route;
+    });
     return {observedAt: hosted.observedAt ?? null, expiresAt: hosted.expiresAt ?? null, revision: hosted.revision ?? null,
       revisionKind: hosted.revisionKind ?? null, executionAuthorized: false, routes, diagnostics: hosted.diagnostics ?? null,
-      autoRouteAvailable: hosted.autoRouteAvailable === true, suggestion: preselect(routes, task)};
+      autoRouteAvailable: hosted.autoRouteAvailable === true,
+      autoRouteExecutionAvailable: hosted.autoRouteExecutionAvailable === true, suggestion: preselect(routes, task)};
   }
   const pagePath=(path,previous)=>path+'?limit='+RECEIPT_READ_LIMIT+
     (previous?.nextCursor?'&after='+encodeURIComponent(previous.nextCursor):'');
@@ -330,6 +372,21 @@ export function createHttpAdapter({base = '', fetchImpl = globalThis.fetch?.bind
 
     listRoutes: taskId => inventory(taskId),
     refreshRoutes: taskId => inventory(taskId),
+
+    subscriptions: () => checked(get('/api/subscriptions'), subscriptionsProblem).then(subscriptionView),
+    subscriptionLogin: () => checked(post('/api/subscriptions/codex/login', {}), value =>
+      ['started', 'signed-in', 'unavailable'].includes(value?.status) ? null : 'invalid sign-in status')
+      .then(value => ({status: value.status})),
+    refreshSubscriptions: () => checked(post('/api/subscriptions/refresh', {}), subscriptionsProblem).then(subscriptionView),
+    saveSubscriptionPolicy: async policy => {
+      const problem = policyProblem(policy);
+      if (problem) throw statusError(400, 'The routing policy is invalid. Nothing was sent.');
+      const response = await send('POST', '/api/subscriptions/policy', {version: policy.version, enabled: policy.enabled,
+        mode: policy.mode, allowedRoutes: [...policy.allowedRoutes]}, AbortSignal.timeout(12000));
+      if (!response.ok) throw statusError(response.status, 'The workspace did not accept the policy save.');
+      // The contract does not specify a response body. The controller reads the policy back.
+      return {acknowledged: true};
+    },
 
     // Resolves only with the requested task carrying the runSubmission for this request ID, whose
     // attempt is in that task. Anything else, including {} or another task, is an unknown outcome:
