@@ -84,6 +84,30 @@ export const fixture={
 };
 `;
 
+const GITHUB_HOST_WRAPPER=`
+import {appendFileSync,existsSync} from 'node:fs';
+import {fileURLToPath} from 'node:url';
+import {createGitHubWorkTransport as realCreateGitHubWorkTransport} from './workstation-github-host-real.mjs';
+export {parseWorkstationPullUrl} from './workstation-github-host-real.mjs';
+const holdFlag=fileURLToPath(new URL('./github-hold.flag',import.meta.url));
+const readLog=fileURLToPath(new URL('./github-reads.log',import.meta.url));
+export function createGitHubWorkTransport(synthetic) {
+  if(synthetic===undefined)
+    return async()=>{throw Error('Live GitHub network is disabled in this synthetic test.');};
+  const read=realCreateGitHubWorkTransport(synthetic);
+  return async (path,options={})=>{
+    const result=await read(path,options);
+    if(existsSync(holdFlag)) {
+      appendFileSync(readLog,path+'\\n');
+      const deadline=Date.now()+10000;
+      while(existsSync(holdFlag)&&Date.now()<deadline)
+        await new Promise(resolve=>setTimeout(resolve,10));
+    }
+    return result;
+  };
+}
+`;
+
 // Copies source only. Never reads the real workspace state.
 async function stageFolder(t) {
   const source=fileURLToPath(new URL('.',import.meta.url)).replace(/[\\/]+$/,'');
@@ -113,6 +137,8 @@ async function stageFolder(t) {
   if(text.includes(memoryImport))await writeFile(server,text.replace(memoryImport,'const freemem = () => 8_000_000_000;'));
   await rename(join(folder,'providers.mjs'),join(folder,'providers-real.mjs'));
   await writeFile(join(folder,'providers.mjs'),PROVIDERS_WRAPPER);
+  await rename(join(folder,'workstation-github-host.mjs'),join(folder,'workstation-github-host-real.mjs'));
+  await writeFile(join(folder,'workstation-github-host.mjs'),GITHUB_HOST_WRAPPER);
   await writeFile(join(folder,'opencode.mjs'),`
 export const opencode={availability:async()=>'missing',models:async()=>[],
   run:async()=>{throw Error('OpenCode is disabled in this synthetic test.');}};
@@ -122,7 +148,7 @@ export const opencode={availability:async()=>'missing',models:async()=>[],
   return stage;
 }
 
-function serverEnv({memory=true,github}={}) {
+function serverEnv({memory=true,github,checkScope}={}) {
   const env={...process.env};
   for(const name of Object.keys(env))if(/^T3/i.test(name)||/^BFE_/.test(name))delete env[name];
   env.BFE_PORT='0';
@@ -132,6 +158,8 @@ function serverEnv({memory=true,github}={}) {
     env.BFE_TEST_KEY=KEY;
   }
   if(github!==undefined)env.BFE_TEST_WORKSTATION_GITHUB=typeof github==='string'?github:JSON.stringify(github);
+  if(checkScope!==undefined)
+    env.BFE_WORKSTATION_CHECK_SCOPE=typeof checkScope==='string'?checkScope:JSON.stringify(checkScope);
   return env;
 }
 
@@ -180,12 +208,19 @@ async function workspace(t,options={}) {
     return response.json();
   };
   const holdFlag=join(folder,'hold.flag');
+  const githubHoldFlag=join(folder,'github-hold.flag');
   const ws={
     origin,request,taskPath,readTask,folder,
     hold:()=>writeFile(holdFlag,''),
     release:()=>rm(holdFlag,{force:true}),
+    holdGitHub:()=>writeFile(githubHoldFlag,''),
+    releaseGitHub:()=>rm(githubHoldFlag,{force:true}),
     async dispatches() {
       try {return (await readFile(join(folder,'dispatches.log'),'utf8')).split('\n').filter(Boolean);}
+      catch(error) {if(error.code==='ENOENT')return [];throw error;}
+    },
+    async githubReads() {
+      try {return (await readFile(join(folder,'github-reads.log'),'utf8')).split('\n').filter(Boolean);}
       catch(error) {if(error.code==='ENOENT')return [];throw error;}
     },
     async createTask(label) {
@@ -651,6 +686,101 @@ test('direct /run refuses a GitHub-linked task without dispatching or changing s
   assert.deepEqual(savedTaskState(await ws.readTask(task.id)),beforeDirect,
     'A refused direct /run must not change the linked task.');
   assert.deepEqual(await ws.jobs(),[]);
+  assert.deepEqual(await ws.dispatches(),[]);
+});
+
+test('direct /run refuses a request identity already stopped in the queue',
+  {timeout:60000},async t=>{
+  const ws=await workspace(t);
+  const route=await ws.fixtureRoute();
+  const blocker=await ws.createTask('blocker');
+  const stopped=await ws.createTask('stopped-direct');
+  await ws.hold();
+
+  const first=await ws.enqueue(blocker,route);
+  await waitFor(async()=>(await ws.dispatches()).length===1,{label:'the blocker job to reach the provider'});
+  const waiting=await ws.enqueue(stopped,route);
+  assert.equal(waiting.job.state,'queued');
+
+  const stop=await ws.request(ws.taskPath(stopped)+'/queue-stop',{jobId:waiting.job.id});
+  assert.equal(stop.status,200);
+  assert.equal((await stop.json()).job.state,'cancelled');
+
+  await ws.release();
+  await ws.untilTask(blocker.id,view=>view.status==='review','the blocker task to reach review');
+  await ws.untilJob(first.job.id,row=>row.state==='completed','the blocker job to complete');
+
+  const beforeDirect=savedTaskState(await ws.readTask(stopped.id));
+  const direct=await ws.request(ws.taskPath(stopped)+'/run',waiting.body);
+  assert.equal(direct.status,409,'Direct /run must refuse a stopped queue requestId.');
+  assert.deepEqual(savedTaskState(await ws.readTask(stopped.id)),beforeDirect,
+    'A refused direct /run must not change the stopped task.');
+  assert.equal((await ws.readTask(stopped.id)).attempts.length,0);
+  assert.deepEqual(await ws.dispatches(),[blocker.id]);
+});
+
+test('preflight queue-stop cancels a delayed GitHub readback without dispatching after release',
+  {timeout:60000},async t=>{
+  const ws=await workspace(t,{github:githubMap()});
+  const route=await ws.fixtureRoute();
+  const linkedTask=await ws.createTask('preflight-stop');
+  const afterTask=await ws.createTask('after-preflight-stop');
+  const path=ws.taskPath(linkedTask);
+
+  const linked=await ws.request(path+'/workstation-link',{version:linkedTask.version,url:LINK_URL});
+  assert.ok([200,201].includes(linked.status),'got '+linked.status);
+  const bound=await ws.readTask(linkedTask.id);
+  assertPinnedGithub(bound.workstation?.github);
+
+  await ws.holdGitHub();
+  const queued=await ws.enqueue(bound,route);
+  await waitFor(async()=>(await ws.githubReads()).length>=1,{label:'the delayed GitHub preflight readback to start'});
+  await ws.untilJob(queued.job.id,row=>row.state==='dispatching','the job to enter preflight dispatching');
+  assert.deepEqual(await ws.dispatches(),[]);
+  assert.equal((await ws.readTask(linkedTask.id)).attempts.length,0);
+
+  const stop=await ws.request(path+'/queue-stop',{jobId:queued.job.id});
+  const stopBody=await stop.json();
+  assert.equal(stop.status,200,JSON.stringify(stopBody));
+  assert.equal(stopBody.job.state,'cancelled');
+
+  await ws.releaseGitHub();
+  const afterQueued=await ws.enqueue(afterTask,route);
+  const afterReviewed=await ws.untilTask(afterTask.id,view=>settledStates.has(view.status),
+    'the subsequent task to settle after releasing preflight readback');
+  assert.equal(afterReviewed.status,'review');
+  await ws.untilJob(afterQueued.job.id,row=>row.state==='completed','the subsequent job to complete');
+
+  const finalStopped=await ws.readTask(linkedTask.id);
+  assert.equal(finalStopped.status,'draft');
+  assert.equal(finalStopped.attempts.length,0);
+  assert.equal(finalStopped.workstation.queue.state,'cancelled');
+  assert.deepEqual(await ws.dispatches(),[afterTask.id]);
+});
+
+test('linked task with required check scope is held without dispatch when trusted host evidence is absent',
+  {timeout:60000},async t=>{
+  const checkScope={repoId:123,number:1,head:LINK_HEAD,checkSetDigest:'c'.repeat(64),environmentDigest:'d'.repeat(64)};
+  const ws=await workspace(t,{github:githubMap(),checkScope});
+  const route=await ws.fixtureRoute();
+  const task=await ws.createTask('required-readiness-missing');
+  const path=ws.taskPath(task);
+
+  const linked=await ws.request(path+'/workstation-link',{version:task.version,url:LINK_URL});
+  assert.ok([200,201].includes(linked.status),'got '+linked.status);
+  const bound=await ws.readTask(task.id);
+  assertPinnedGithub(bound.workstation?.github);
+
+  const queued=await ws.enqueue(bound,route);
+  const held=await ws.untilJob(queued.job.id,row=>row.state==='held','the job to be held for missing readiness');
+  assert.equal(held.state,'held');
+  assert.equal(held.reason,'test_readiness_unverified');
+
+  const after=await ws.readTask(task.id);
+  assert.equal(after.status,'draft');
+  assert.equal(after.attempts.length,0);
+  assert.equal(after.workstation.queue.state,'held');
+  assert.equal(after.workstation.queue.reason,'test_readiness_unverified');
   assert.deepEqual(await ws.dispatches(),[]);
 });
 
