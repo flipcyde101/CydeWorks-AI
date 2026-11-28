@@ -12,7 +12,8 @@ import {
 
 const endpoint = 'ws://127.0.0.1:18789';
 const sessionKey = 'agent:main:cydeworks-qualification';
-const readScope = 'operator.sessions.read';
+const readScope = 'operator.read';
+const sessionOnlyScope = 'operator.sessions.read';
 const seedSessionId = 'c95c3092-8a86-4239-9163-9a133cb9e6fc';
 const seedLifecycleRevision = 'cydeworks-seed-1';
 const connectionId = 'openclaw-disposable-gateway';
@@ -107,6 +108,11 @@ async function run() {
     error => error?.details?.missingScope === 'operator.read' &&
       Array.isArray(error.details.requiredScopes) && error.details.requiredScopes.includes('operator.read')));
 
+  stage = 'profile-boundary';
+  await withClient([sessionOnlyScope], call => assert.rejects(call('sessions.describe', describeParams),
+    error => error?.code === 'FORBIDDEN' &&
+      error?.message === 'Session-scoped access requires a verified user profile.'));
+
   let pin;
   let requestCount = 0;
   const getObservation = async (requestId, recordPin) => withClient([readScope], async call => {
@@ -156,6 +162,7 @@ async function run() {
   assert.equal(requestCount, 2);
   console.log('OPENCLAW_QUALIFICATION ' + JSON.stringify({
     sameSession: true, matchedLifecycle: true, gatewayScopeDenied: true,
+    deviceReadScope: readScope, sessionOnlyRequiresVerifiedProfile: true,
     revokedReadWithheld: true, closedConnectionBeforeReconnect: true, scopedAdapterReads: requestCount,
   }));
 }
