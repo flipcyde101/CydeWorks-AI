@@ -21,6 +21,9 @@ const describeParams = Object.freeze({
 const active = Object.freeze({state: 'active', revocationGeneration: 1, expiresAtMs: null});
 const revoked = Object.freeze({state: 'revoked', revocationGeneration: 2, expiresAtMs: null});
 let stage = 'isolation';
+let phase = 'preflight';
+const safeCode = value => typeof value === 'string' && /^[A-Z][A-Z0-9_]{1,59}$/.test(value)
+  ? value : undefined;
 
 async function verifyIsolation() {
   assert.equal(process.platform, 'linux');
@@ -50,20 +53,32 @@ async function run() {
   assert.match(token, /^[a-f0-9]{64}$/);
 
   async function withClient(scopes, fn) {
+    phase = 'connect';
     const ready = Promise.withResolvers();
     const timer = setTimeout(() => ready.reject(new Error('Handshake timed out')), 7000);
     const client = new GatewayClient({
       url: endpoint, token, role: 'operator', scopes,
       preauthHandshakeTimeoutMs: 6500, requestTimeoutMs: 5500,
       onHelloOk: hello => ready.resolve(hello),
-      onConnectError: () => ready.reject(new Error('Handshake refused')),
+      onConnectError: error => ready.reject(error),
     });
     try {
       client.start();
       const hello = await ready.promise;
       clearTimeout(timer);
+      phase = 'scope-confirmation';
+      if (JSON.stringify(hello.auth?.scopes) !== JSON.stringify(scopes)) {
+        console.error('OPENCLAW_SCOPE_EVIDENCE ' + JSON.stringify({
+          stage, reported: Array.isArray(hello.auth?.scopes),
+          reportedCount: Array.isArray(hello.auth?.scopes) ? hello.auth.scopes.length : null,
+          expectedCount: scopes.length,
+        }));
+      }
       assert.deepEqual(hello.auth?.scopes, scopes);
-      return await fn((method, params) => client.request(method, params));
+      phase = 'rpc';
+      const result = await fn((method, params) => client.request(method, params));
+      phase = 'close';
+      return result;
     } finally {
       clearTimeout(timer);
       await client.stopAndWait();
@@ -72,6 +87,12 @@ async function run() {
 
   stage = 'seed';
   const seed = await withClient([writeScope], call => call('sessions.create', {key: sessionKey}));
+  phase = 'response';
+  console.log('OPENCLAW_SEED_EVIDENCE ' + JSON.stringify({
+    successful: seed?.ok === true, exactKey: seed?.key === sessionKey,
+    hasSessionId: typeof seed?.sessionId === 'string', modelRunStarted: seed?.runStarted === true,
+    hasRunId: typeof seed?.runId === 'string',
+  }));
   assert.equal(seed.ok, true);
   assert.equal(seed.key, sessionKey);
   assert.equal(typeof seed.sessionId, 'string');
@@ -136,7 +157,9 @@ async function run() {
   }));
 }
 
-run().catch(() => {
-  console.error('OPENCLAW_QUALIFICATION_FAILED stage=' + stage);
+run().catch(error => {
+  console.error('OPENCLAW_QUALIFICATION_FAILED ' + JSON.stringify({
+    stage, phase, code: safeCode(error?.code), details: safeCode(error?.details?.code),
+  }));
   process.exitCode = 1;
 });
