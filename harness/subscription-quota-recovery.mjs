@@ -33,7 +33,9 @@
  *   plan         The unmodified result of the existing planner (planSubscriptionAutoRoute or
  *                recommendSubscriptionRoute). This is the ONLY seam to route eligibility and
  *                order: rankedRouteIds is the candidate order and routeEvaluations[].eligible
- *                is the eligibility. This module does not re-plan, re-rank or evaluate quota.
+ *                is the eligibility. Evaluate the planner with the same injected nowMs so it
+ *                can invalidate expired evidence and crossed reset boundaries. This module
+ *                does not re-plan, re-rank or evaluate quota.
  *   routes[]     Trusted catalog, one entry per route: { routeId, accountId, poolId, bindingKey|null,
  *                billingType, boundary, grantedScopes[], evidenceObservedAtMs|null }.
  *                evidenceObservedAtMs is the OLDEST observedAtMs among the quota rows that made
@@ -145,7 +147,7 @@ export const QUOTA_RECOVERY_MESSAGES = Object.freeze({
   [R.AUTH_SCOPE_MISSING]: 'A required auth scope is not granted.',
   [R.AUTH_SCOPE_MISMATCH]: 'Granted auth scopes differ from the saved job scopes.',
   [R.PLAN_INVALID]: 'The planner result is malformed or claims execution authority.',
-  [R.PLAN_STALE]: 'The planner result is too old to rely on.',
+  [R.PLAN_STALE]: 'Refresh the planner using the current recovery clock.',
   [R.CANDIDATE_UNKNOWN]: 'A planner route is not in the trusted route catalog.',
   [R.CANDIDATE_IDENTITY_MISMATCH]: 'Planner and catalog identities disagree for the route.',
   [R.ORIGINAL_ROUTE_EXCLUDED]: 'The original route cannot be its own switch target.',
@@ -493,7 +495,6 @@ function evaluate(input) {
 
   // Bounded queue: never unbounded, and past the bound only an owner decision remains.
   const queue = (reason, wantAtMs, extra = {}) => {
-    if (nowMs >= holdDeadlineMs) return hold(R.HOLD_BOUND_EXHAUSTED);
     if (wantAtMs !== null && wantAtMs > holdDeadlineMs) return hold(R.WAIT_EXCEEDS_BOUND);
     const recheckAtMs = wantAtMs ?? Math.min(nowMs + policy.recheckIntervalMs, holdDeadlineMs);
     return outcome({ decision: 'queued', reason, mode, nowMs, holdDeadlineMs, recheckAtMs, ...extra });
@@ -502,6 +503,7 @@ function evaluate(input) {
   // 1. Policy: revoked or changed since the prior attempt.
   if (policy.status !== 'active') return hold(R.POLICY_REVOKED);
   if (policy.revisionDigest !== policy.savedRevisionDigest) return hold(R.POLICY_REVISION_CHANGED);
+  if (nowMs >= holdDeadlineMs) return hold(R.HOLD_BOUND_EXHAUSTED);
 
   // 2. Original route and exact verified pool identity.
   if (failure.poolVerified !== true) return hold(R.POOL_IDENTITY_UNVERIFIED);
@@ -595,7 +597,7 @@ function evaluate(input) {
 
     const plan = parsePlan(v.rawPlan);
     if (!plan) return hold(R.PLAN_INVALID);
-    if (!isFresh(plan.evaluatedAtMs, nowMs, policy.maxEvidenceAgeMs)) return queue(R.PLAN_STALE, null);
+    if (plan.evaluatedAtMs !== nowMs) return queue(R.PLAN_STALE, null);
 
     const problem = routeProblem(original, plan.evaluations.get(original.routeId), nowMs, policy.maxEvidenceAgeMs);
     const observedAtMs = original.evidenceObservedAtMs;
@@ -617,7 +619,7 @@ function evaluate(input) {
   // switch-provider
   const plan = parsePlan(v.rawPlan);
   if (!plan) return hold(R.PLAN_INVALID);
-  if (!isFresh(plan.evaluatedAtMs, nowMs, policy.maxEvidenceAgeMs)) return queue(R.PLAN_STALE, null);
+  if (plan.evaluatedAtMs !== nowMs) return queue(R.PLAN_STALE, null);
 
   const rejected = [];
   for (const routeId of plan.ranked) {

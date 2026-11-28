@@ -81,7 +81,7 @@ function plan(ranked, overrides = {}) {
     decision: ranked.length > 0 ? 'recommend' : 'ask',
     recommendedRouteId: ranked[0] ?? null,
     recheckAtMs: null,
-    evaluatedAtMs: NOW - 5_000,
+    evaluatedAtMs: NOW,
     executionAuthorized: false,
     rankedRouteIds: [...ranked],
     routeEvaluations: catalog().map((entry) => evaluation(entry, ranked.includes(entry.routeId))),
@@ -144,6 +144,13 @@ function waitInput() {
   findRoute(input, 'route-claude').evidenceObservedAtMs = NOW - 2 * MIN;
   return input;
 }
+
+test('an elapsed recovery deadline holds even an eligible route in either mode', () => {
+  for (const input of [makeInput(), waitInput()]) {
+    input.policy.maxHoldMs = input.nowMs - input.failure.observedAtMs;
+    assertHeld(decideQuotaRecovery(input), R.HOLD_BOUND_EXHAUSTED);
+  }
+});
 
 function findRoute(input, routeId) {
   return input.routes.find((entry) => entry.routeId === routeId);
@@ -448,6 +455,10 @@ test('switch capacity whose evidence expired is skipped even when the planner ra
   stalePlan.plan.evaluatedAtMs = NOW - 6 * MIN;
   assertQueued(decideQuotaRecovery(stalePlan), R.PLAN_STALE, NOW + MIN);
 
+  const crossedReset = makeInput();
+  crossedReset.plan.evaluatedAtMs = NOW - 5_000;
+  assertQueued(decideQuotaRecovery(crossedReset), R.PLAN_STALE, NOW + MIN);
+
   const futurePlan = makeInput();
   futurePlan.plan.evaluatedAtMs = NOW + 1;
   assertQueued(decideQuotaRecovery(futurePlan), R.PLAN_STALE, NOW + MIN);
@@ -731,6 +742,7 @@ test('repeated pure decisions are identical and stable across clocks, with singl
 
   const later = makeInput();
   later.nowMs = NOW + 30_000;
+  later.plan.evaluatedAtMs = later.nowMs;
   const laterResult = decideQuotaRecovery(later);
   assert.equal(laterResult.decision, 'resume');
   assert.equal(laterResult.evaluatedAtMs, NOW + 30_000);
