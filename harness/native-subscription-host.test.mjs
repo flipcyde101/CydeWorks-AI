@@ -44,6 +44,7 @@ function fakeProcessFactory(options={}) {
         result = options.login && reads === 1 ? {account:null,requiresOpenaiAuth:true} :
           {account:{type:options.type ?? 'chatgpt',email:address,planType:'fixture'},requiresOpenaiAuth:true};
       } else if (request.method === 'account/rateLimits/read') result = quota;
+      else if (request.method === 'model/list') result = {data:[{model,isDefault:true,hidden:false}],nextCursor:null};
       else if (request.method === 'thread/start') result = {model,modelProvider:'openai',cwd:paths.cwd,
         sandbox:{type:'readOnly',networkAccess:false},approvalPolicy:'on-request',
         thread:{id:'thread_1',modelProvider:'openai',ephemeral:true}};

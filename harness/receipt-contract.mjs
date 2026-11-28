@@ -79,7 +79,7 @@ const USAGE=shape({
 const ATTEMPT_EVIDENCE=shape({
   attemptId:text(LIMITS.identifier),
   recordedStatus:oneOf('running','review','accepted','rejected','failed','cancelled','interrupted'),
-  backend:oneOf('fixture','ollama','llamacpp','other','unrecorded'),
+  backend:oneOf('fixture','ollama','llamacpp','subscription','other','unrecorded'),
   executionPhase:oneOf('claimed','dispatching','settled','unrecognized','unrecorded'),
   recovery:oneOf('none','retry-safe','unresolved','unrecognized'),
   recoveryEvidence:oneOf('none','dispatch-not-started','in-process-fixture-stopped','no-terminal-evidence','unrecognized'),

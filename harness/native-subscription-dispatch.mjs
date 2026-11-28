@@ -288,6 +288,33 @@ export function createNativeSubscriptionDispatch({startProcess, bindAccount, ope
         if (!(error instanceof Hold) || !['provider-error','rate-limit'].includes(error.reason)) throw error;
         quotaReason = error.reason === 'rate-limit' ? 'rate-limit' : 'quota-unavailable';
       }
+      let modelInventory=null;
+      try {
+        const models=[],seen=new Set(),cursors=new Set();
+        let cursor=null;
+        for(let page=0;page<10;page++) {
+          const response=await rpc.call('model/list',{modelProvider:'openai',cursor,limit:100,includeHidden:false});
+          if(!Array.isArray(response.data)||response.data.length>100 ||
+              !(response.nextCursor===null||typeof response.nextCursor==='string'&&response.nextCursor.length>0&&response.nextCursor.length<=1024))
+            throw new Hold('model-inventory-invalid');
+          for(const item of response.data) {
+            if(!item || !validModel(item.model) || typeof item.isDefault!=='boolean' ||
+                typeof item.hidden!=='boolean' || seen.has(item.model))throw new Hold('model-inventory-invalid');
+            seen.add(item.model);
+            if(!item.hidden)models.push({model:item.model,isDefault:item.isDefault});
+          }
+          cursor=response.nextCursor;
+          if(cursor===null)break;
+          if(cursors.has(cursor))throw new Hold('model-inventory-invalid');
+          cursors.add(cursor);
+        }
+        if(cursor!==null)throw new Hold('model-inventory-invalid');
+        const defaults=models.filter(item=>item.isDefault);
+        modelInventory={models:models.map(item=>item.model),defaultModel:defaults.length===1?defaults[0].model:null};
+      } catch(error) {
+        if(signal.aborted)throw error;
+        modelInventory=null;
+      }
       if (await account(rpc,abort,handle) !== binding) throw new Hold('account-changed');
       for (const event of rpc.drain()) {
         if (event.method === 'account/updated') throw new Hold('account-changed');
@@ -300,12 +327,13 @@ export function createNativeSubscriptionDispatch({startProcess, bindAccount, ope
       result.accountBinding = binding;
       result.quota = quota;
       result.quotaAssessment = assessment;
+      result.modelInventory = modelInventory;
       if (quotaReason === 'rate-limit') result.rateLimit = {observed:true,resetAtMs:null};
       return result;
     });
   }
 
-  async function startLogin({signal}={}) {
+  async function startLogin({signal,authorizeHandoff}={}) {
     if (typeof openLogin !== 'function') return projection('held','login-handoff-unavailable');
     return session('login',signal,async ({rpc,signal:abort,handle}) => {
       const current = await rpc.call('account/read',{refreshToken:false});
@@ -319,7 +347,7 @@ export function createNativeSubscriptionDispatch({startProcess, bindAccount, ope
       if (login.type !== 'chatgpt' || !ID.test(login.loginId ?? '') || !loginUrl(login.authUrl))
         throw new Hold('login-handoff-unavailable');
       // URL goes only to this host callback, never to the result or an error.
-      await waitFor(Promise.resolve().then(() => openLogin({authUrl:login.authUrl,signal:abort})),abort);
+      await waitFor(Promise.resolve().then(() => openLogin({authUrl:login.authUrl,signal:abort,authorizeHandoff})),abort);
       for (;;) {
         const event = await rpc.nextNotice();
         if (event.method === 'account/login/completed' && event.params?.loginId === login.loginId) {

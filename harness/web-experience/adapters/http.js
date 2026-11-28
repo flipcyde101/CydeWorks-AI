@@ -55,7 +55,8 @@ function subscriptionView(value) {
   return {providers: value.providers.map(provider => ({id: provider.id, label: provider.label, status: provider.status,
     windows: provider.windows.map(window => ({window: window.window, remainingPercent: window.remainingPercent, resetAtMs: window.resetAtMs})),
     reason: provider.reason})),
-    policy: {enabled: value.policy.enabled, mode: value.policy.mode, allowedRoutes: [...value.policy.allowedRoutes], version: value.policy.version}};
+    policy: {enabled: value.policy.enabled, mode: value.policy.mode, allowedRoutes: [...value.policy.allowedRoutes], version: value.policy.version},
+    ...(['completed','busy','unavailable'].includes(value.refreshStatus)?{refreshStatus:value.refreshStatus}:{})};
 }
 
 export const routeKeyOf = ({engine, backend, id}) => [engine, backend, id].join(':');
@@ -152,7 +153,8 @@ export const publicPullUrl = value => typeof value === 'string' && PULL_URL.test
 export function queueJob(value, taskId) {
   if (!isRecord(value) || typeof value.id !== 'string' || !UUID.test(value.id) || value.taskId !== taskId ||
       !Number.isSafeInteger(value.updatedAtMs) || value.updatedAtMs < 0) return null;
-  return {id: value.id, taskId, state: closed(QUEUE_STATES, value.state), reason: boundedText(value.reason), updatedAtMs: value.updatedAtMs};
+  return {id: value.id, taskId, state: closed(QUEUE_STATES, value.state), reason: boundedText(value.reason), updatedAtMs: value.updatedAtMs,
+    ...(['Local Ollama service','OpenAI Codex subscription'].includes(value.destination)?{destination:value.destination}:{})};
 }
 // null means no link. A link the page cannot read keeps {url: null} so the task still counts as linked.
 function githubLink(value) {
@@ -378,6 +380,8 @@ export function createHttpAdapter({base = '', fetchImpl = globalThis.fetch?.bind
     subscriptionLogin: () => checked(post('/api/subscriptions/codex/login', {}), value =>
       ['started', 'signed-in', 'unavailable'].includes(value?.status) ? null : 'invalid sign-in status')
       .then(value => ({status: value.status})),
+    subscriptionLoginStatus: () => checked(get('/api/subscriptions/codex/login'),value =>
+      ['idle','pending','signed-in','unavailable','cancelled'].includes(value?.status)?null:'invalid sign-in status'),
     refreshSubscriptions: () => checked(post('/api/subscriptions/refresh', {}), subscriptionsProblem).then(subscriptionView),
     saveSubscriptionPolicy: async policy => {
       const problem = policyProblem(policy);

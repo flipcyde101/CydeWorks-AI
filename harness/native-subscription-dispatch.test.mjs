@@ -56,6 +56,7 @@ function fixture(options={}) {
             data:{codexErrorInfo:'usageLimitExceeded'}}});
           else reply(options.quota ?? quota);
           break;
+        case 'model/list': reply(options.models ?? {data:[{model,isDefault:true,hidden:false}],nextCursor:null}); break;
         case 'account/login/start':
           reply({type:'chatgpt',loginId:'login_1',authUrl:options.authUrl ??
             'https://auth.openai.com/authorize?private=canary'});
@@ -178,6 +179,20 @@ test('one reported weekly window is usable while absent quota is held', async ()
   assert.equal(result.status,'held');
   assert.equal(result.accountBinding,bindingA);
   assert.equal(result.reason,'quota-unavailable');
+});
+
+test('model inventory uses only the provider declared default and does not invent one',async()=>{
+  const normal=await fixture().adapter.probe({signal:signal()});
+  assert.deepEqual(normal.modelInventory,{models:[model],defaultModel:model});
+  const absent=await fixture({models:{data:[{model,isDefault:false,hidden:false}],nextCursor:null}})
+    .adapter.probe({signal:signal()});
+  assert.deepEqual(absent.modelInventory,{models:[model],defaultModel:null});
+  const ambiguous=await fixture({models:{data:[{model,isDefault:true,hidden:false},
+    {model:'another-model',isDefault:true,hidden:false}],nextCursor:null}}).adapter.probe({signal:signal()});
+  assert.equal(ambiguous.modelInventory.defaultModel,null);
+  const bad=await fixture({models:{data:[{model:'x/y',isDefault:true,hidden:false}],nextCursor:null}})
+    .adapter.probe({signal:signal()});
+  assert.equal(bad.modelInventory,null);
 });
 
 test('API key mode and account changes are rejected', async () => {

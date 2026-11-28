@@ -321,8 +321,6 @@ function installSubscriptions(data) {
   state.subscriptions.policyWatermark = {...next, allowedRoutes: [...next.allowedRoutes]};
   state.subscriptions.draft = {...next, allowedRoutes: [...next.allowedRoutes]};
   state.subscriptions.mustRefresh = false;
-  if (data.providers.some(provider => provider.id === 'codex' && ['signed-in', 'unavailable'].includes(provider.status)))
-    state.subscriptions.loginPending = false;
 }
 
 function subscriptionFailure(error, operation) {
@@ -659,10 +657,25 @@ const actions = {
     if (typeof adapter.refreshSubscriptions !== 'function') { subscription.error = 'This workspace does not support subscription refresh yet.'; return; }
     subscription.loading = 'Refreshing subscription status.'; subscription.error = null; subscription.message = null; render();
     try {
+      if((subscription.loginPending||subscription.loginUnknown) && typeof adapter.subscriptionLoginStatus==='function') {
+        const status=fresh(epoch,await adapter.subscriptionLoginStatus());
+        if(status.status==='pending') {
+          subscription.loginPending=true;
+          subscription.message='The sign-in operation is still in progress. Check again after it finishes.';
+          return;
+        }
+        if(status.status==='idle' && subscription.loginUnknown) {
+          subscription.message='The host has no sign-in record yet. The original request could still arrive; check again before retrying.';
+          return;
+        }
+        subscription.loginPending=false;subscription.loginUnknown=false;
+      }
       const result = fresh(epoch, await adapter.refreshSubscriptions());
       if (state.path !== page) return;
       installSubscriptions(result);
-      subscription.message = 'Subscription status and saved policy refreshed.';
+      subscription.message = result.refreshStatus==='busy' ? 'Another provider operation is in progress. No new quota reading was obtained.' :
+        result.refreshStatus==='unavailable' ? 'The provider check was unavailable. No current quota reading was obtained.' :
+          'Subscription status and saved policy refreshed.';
     } catch (error) {
       fresh(epoch);
       if (error?.status === 401) throw error;
@@ -772,13 +785,13 @@ const actions = {
   autoQueue: () => act(async epoch => {
     const task=state.task, policy=state.subscriptions.data?.policy, model=state.autoModel.trim();
     if(!task || !policy?.enabled || !policy.allowedRoutes.includes('codex-subscription') ||
-        !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}$/.test(model) || state.pendingRun?.uncertain ||
+        (model && !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}$/.test(model)) || state.pendingRun?.uncertain ||
         queueHolds(task.workstation?.queue)) {
-      setNotice('warn','Enter a Codex model ID and check the saved policy and queue.'); return;
+      setNotice('warn','Check the model override, saved policy and queue.'); return;
     }
     const requestId=crypto.randomUUID();
     const pending={taskId:task.id,requestId,attemptNumber:task.attempts.length+1,via:'auto',
-      body:{requestId,version:task.version,sourceHash:task.sourceHash,policyVersion:policy.version,model}};
+      body:{requestId,version:task.version,sourceHash:task.sourceHash,policyVersion:policy.version,...(model?{model}:{})}};
     const sent=fresh(epoch,await sendRun(pending));
     state.pendingFocus='[data-fid="queue-status"]';
     announce(sent.confirmed?'Automatic Work request recorded.':'Request recorded. Check the current queue state.');

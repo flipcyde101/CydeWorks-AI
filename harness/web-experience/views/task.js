@@ -219,8 +219,8 @@ function approvePanel(ctx, locked, {pending, secondary}) {
         h('p', {class: 'faint mono'}, task.sourceHash))),
     inventory.autoRouteExecutionAvailable && typeof ctx.adapter.autoQueue === 'function' ?
       h('div', {class:'stack'}, h('h3', null, 'Automatic Work'),
-        h('p', {class:'muted'}, 'Use the saved policy for this scope. Codex receives the request and source; local automatic routing is unavailable. The model and capacity are checked before sending. A read-only sandbox does not prove that every integration is confined.'),
-        h('label', null, 'Codex model ID', h('input', {type:'text',value:state.autoModel, maxlength:100,
+        h('p', {class:'muted'}, 'Use the saved policy for this scope. The request and source go to the Codex subscription or an allowed verified local service. The model and capacity are checked before sending. A read-only sandbox does not prove that every integration is confined.'),
+        h('label', null, 'Codex model override (optional)', h('input', {type:'text',value:state.autoModel, maxlength:100,
           dataset:{fid:'auto-model'}, oninput:event=>actions.setAutoModel(event.target.value)})),
         state.subscriptions.data?.policy?.enabled && state.subscriptions.data.policy.allowedRoutes.includes('codex-subscription')
           ? button('Submit using saved policy', {kind:'primary',fid:'auto-queue',disabled:locked||pending||held,onClick:actions.autoQueue})
@@ -325,6 +325,7 @@ function workstationPanel(ctx, locked) {
   return panel([h('h2', {tabindex: '-1', dataset: {fid: 'queue-status'}}, 'Workstation')],
     h('div', {class: 'stack'}, h('h3', null, 'Queue'),
       queue ? kv([['State', chip(QUEUE_LABEL[queue.state] ?? QUEUE_LABEL.unrecognized, QUEUE_TONE[queue.state] ?? 'warn')],
+        queue.destination ? ['Destination',queue.destination] : null,
         ['Status', queueStatus],
         ['Updated', formatDateTime(queue.updatedAtMs)]]) : h('p', {class: 'muted'}, 'Nothing is queued for this task.'),
       canStopQueue ? h('div', {class: 'row'}, button('Stop queued attempt', {kind: 'danger', fid: 'queue-stop', disabled: locked, onClick: stopQueued})) : null,

@@ -1,7 +1,7 @@
 import http from 'node:http';
 import {spawn} from 'node:child_process';
 import {createHash, randomUUID, randomBytes, timingSafeEqual} from 'node:crypto';
-import {lstat, readFile, readdir, mkdir, mkdtemp, writeFile} from 'node:fs/promises';
+import {lstat, realpath, readFile, readdir, mkdir, mkdtemp, writeFile} from 'node:fs/promises';
 import {freemem} from 'node:os';
 import {DatabaseSync} from 'node:sqlite';
 import {fileURLToPath} from 'node:url';
@@ -36,7 +36,8 @@ import {createNativeSubscriptionHost} from './native-subscription-host.mjs';
 import {openSubscriptionPolicy} from './subscription-policy.mjs';
 import {createSubscriptionService} from './subscription-service.mjs';
 import {openWorkstationQueue} from './workstation-live-queue.mjs';
-import {assessNativeCapacity,automaticFingerprint,openNativeAutomatic} from './route-native-automatic.mjs';
+import {assessNativeCapacity,automaticFingerprint,holdsLegacyRecovery,openNativeAutomatic} from './route-native-automatic.mjs';
+import {subscriptionRuntimeBase} from './route-subscription-runtime.mjs';
 import {createWorkstationGitHub, WorkstationGitHubError} from './workstation-github.mjs';
 import {createGitHubWorkTransport, parseWorkstationPullUrl} from './workstation-github-host.mjs';
 import {reconcileGitHubWork} from './github-work-evidence.mjs';
@@ -123,6 +124,7 @@ let session=randomBytes(32).toString('hex'),lastSessionActivity=Date.now();
 function revokeSession() {
   session=randomBytes(32).toString('hex');
   lastSessionActivity=Date.now();
+  subscriptionService.abortLogin();
   active?.control.revoke();
 }
 function expireIdleSession() {
@@ -167,28 +169,36 @@ const nativeAutomatic=openNativeAutomatic(db,{queue,policy:subscriptionPolicy});
 const nativeSubscriptionHostSupported=process.platform==='win32' && database!==':memory:' && !scopedTerminal && !twoFile && !demo;
 let nativeSubscriptionHost=null,nativeSubscriptionCwd=null;
 if(nativeSubscriptionHostSupported) {
-  const testRuntime=process.env.BFE_TEST_SUBSCRIPTION_RUNTIME_DIR;
-  if(testRuntime!==undefined && (database!==':memory:' || !isAbsolute(testRuntime)))
-    throw Error('Synthetic subscription runtime needs an absolute in-memory test directory.');
-  if(database===':memory:' && !testRuntime)throw Error('Synthetic subscription runtime directory is required.');
-  const subscriptionRuntime=resolve(testRuntime??workspaceState,'native-subscription');
-  const subscriptionTemp=resolve(subscriptionRuntime,'tmp');
-  await mkdir(subscriptionTemp,{recursive:true});
-  const workRoot=resolve(subscriptionRuntime,'work');
-  await mkdir(workRoot,{recursive:true});
+  try {
+  const base=await subscriptionRuntimeBase({codeRoot:root,configuredRoot:process.env.BFE_SUBSCRIPTION_RUNTIME_DIR,
+    testRoot:process.env.BFE_TEST_SUBSCRIPTION_RUNTIME_DIR,inMemory:database===':memory:'});
+  const samePath=(a,b)=>process.platform==='win32'?a.toLowerCase()===b.toLowerCase():a===b;
+  const subdir=async(parent,name)=>{
+    const path=resolve(parent,name);
+    try {await mkdir(path);} catch(error) {if(error.code!=='EEXIST')throw error;}
+    const stat=await lstat(path);
+    if(!stat.isDirectory()||stat.isSymbolicLink()||!samePath(await realpath(path),path))
+      throw Error('The native runtime directory is redirected.');
+    return path;
+  };
+  const subscriptionRuntime=await subdir(base,'native-subscription');
+  const subscriptionTemp=await subdir(subscriptionRuntime,'tmp');
+  const workRoot=await subdir(subscriptionRuntime,'work');
   // A fresh workspace contains only the supplied snapshot. Provider controls
   // remain defense in depth, not proof that every integration is confined.
   const subscriptionCwd=await mkdtemp(resolve(workRoot,'session-'));
   nativeSubscriptionCwd=subscriptionCwd;
   const systemRoot=process.env.SystemRoot??process.env.SYSTEMROOT;
-  const openLogin=({authUrl,signal})=>new Promise((accept,reject)=>{
-    if(signal.aborted || !systemRoot || !isAbsolute(systemRoot)) return reject(Error('Provider sign-in is unavailable.'));
+  const openLogin=({authUrl,signal,authorizeHandoff})=>new Promise((accept,reject)=>{
+    if(signal.aborted || typeof authorizeHandoff!=='function' || !authorizeHandoff() ||
+        !systemRoot || !isAbsolute(systemRoot)) return reject(Error('Provider sign-in is unavailable.'));
     const child=spawn(resolve(systemRoot,'explorer.exe'),[authUrl],{windowsHide:true,stdio:'ignore'});
     child.once('error',()=>reject(Error('Provider sign-in is unavailable.')));
     child.once('spawn',()=>{child.unref();accept();});
   });
   nativeSubscriptionHost=createNativeSubscriptionHost({cwd:subscriptionCwd,tempDir:subscriptionTemp,openLogin,
     accountBindingKey:nativeAutomatic.accountBindingKey,accountBindingContext:workRoot});
+  } catch { nativeSubscriptionHost=null; nativeSubscriptionCwd=null; }
 }
 const subscriptionService=createSubscriptionService({policy:subscriptionPolicy,driver:nativeSubscriptionHost});
 if(database!==':memory:'&&process.env.BFE_TEST_WORKSTATION_GITHUB!==undefined)
@@ -206,7 +216,9 @@ const taskQueued=id=>pendingQueueStates.has(queue.forTask(id)?.state)||nativeAut
 function publicQueueJob(job) {
   if(!job)return null;
   const {id,taskId,state,reason,updatedAtMs}=job;
-  return {id,taskId,state,reason,updatedAtMs};
+  const input=queue.dispatchInput(id);
+  return {id,taskId,state,reason,updatedAtMs,...(input?.automatic?{
+    destination:input.target==='local'?'Local Ollama service':'OpenAI Codex subscription'}:{})};
 }
 
 function readWorkstationCheckScopes(raw) {
@@ -534,6 +546,22 @@ function scheduleQueue() {
   void dispatchQueued(preflight);
 }
 
+async function inspectAutomaticLocal(selected=null) {
+  const started=Date.now();
+  try {
+    const inventory=await ollama.inspect();
+    if(Date.now()-started>=30_000)return null;
+    const routes=inventory.models.map(model=>inspectedRoute({...model,engine:'ollama',backend:'ollama'},freemem()))
+      .filter(route=>route.readiness.eligible && route.remote===false && route.cloudDisabled===true &&
+        matchesModelIdentity(route.digest,route.digest))
+      .sort((a,b)=>a.id.localeCompare(b.id,'en'));
+    const route=selected?routes.find(item=>item.id===selected.model && item.digest===selected.modelDigest &&
+      routeRevision(item)===selected.routeRevision):routes[0];
+    return route?{model:route.id,engine:'ollama',backend:'ollama',modelDigest:route.digest,
+      routeRevision:routeRevision(route),observedAtMs:Date.now()}:null;
+  } catch { return null; }
+}
+
 async function dispatchQueued({job,controller}) {
   const signal=controller.signal;
   const settle=(state,reason)=>queue.settle(job.id,job.claimId,{state,reason});
@@ -561,13 +589,34 @@ async function dispatchQueued({job,controller}) {
     if(closingWorkspace)return settle('held','workspace_closing');
     const data=queue.dispatchInput(job.id);
     const automatic=data?.automatic===true;
+    if(holdsLegacyRecovery(queue,db,job.id,automatic))
+      return settle('held','recovery_binding_unverified');
     const submission=automatic?{requestId:job.id,fingerprint:automaticFingerprint(task.id,data)}:
       prepareRunSubmission(task.id,data);
     if(!submission) return settle('held','approval_missing');
     if(automatic && (job.routeId!==submission.fingerprint || !nativeAutomatic.validate(task,data)))
       return settle('held','policy_or_scope_changed');
     if(replayRunSubmission(task,submission))return settle('completed','attempt_already_recorded');
-    if(automatic) {
+    const localAutomatic=automatic&&data.target==='local';
+    if(localAutomatic) {
+      const account=await subscriptionService.refreshEvidence();
+      signal.throwIfAborted();
+      row=find.get(job.taskId);task=row?JSON.parse(row.data):null;
+      if(!current()||!nativeAutomatic.canSwitch(task,data))return settle('held','policy_or_scope_changed');
+      if(account && account.accountBinding!==data.accountBinding)return settle('held','account_changed');
+      if(!account) {
+        nativeAutomatic.defer(job,data,task.version,Math.max(Date.now()+30_000,data.nativeRecheckAtMs??0));
+        scheduleAutomatic();return;
+      }
+      const verified=await inspectAutomaticLocal(data.local);
+      signal.throwIfAborted();
+      row=find.get(job.taskId);task=row?JSON.parse(row.data):null;
+      if(!current()||!nativeAutomatic.canSwitch(task,data))return settle('held','policy_or_scope_changed');
+      if(!verified) {
+        nativeAutomatic.defer(job,data,task.version,Math.max(Date.now()+30_000,data.nativeRecheckAtMs??0));
+        scheduleAutomatic();return;
+      }
+    } else if(automatic) {
       if(!nativeSubscriptionHost?.run)return settle('held','subscription_unavailable');
       if(!nativeSubscriptionCwd || (await readdir(nativeSubscriptionCwd)).length!==0)
         return settle('held','subscription_workspace_not_empty');
@@ -581,19 +630,29 @@ async function dispatchQueued({job,controller}) {
       if(evidence && evidence.accountBinding!==data.accountBinding)return settle('held','account_changed');
       const assessment=assessNativeCapacity(evidence,Date.now());
       if(assessment.state==='limited') {
+        const local=nativeAutomatic.canSwitch(task,data)?await inspectAutomaticLocal():null;
+        signal.throwIfAborted();
+        row=find.get(job.taskId);task=row?JSON.parse(row.data):null;
+        if(!current()||!nativeAutomatic.validate(task,data))return settle('held','policy_or_scope_changed');
+        if(local && nativeAutomatic.switchSuccessor(job,task,data,local,task.version,assessment.recheckAtMs))return;
         nativeAutomatic.defer(job,data,task.version,assessment.recheckAtMs);
         scheduleAutomatic();
         return;
       }
       if(assessment.state!=='ready')return settle('held','subscription_unavailable');
+      if(!evidence.modelInventory?.models?.includes(data.model))return settle('held','model_inventory_unavailable');
     }
     let attempt;
-    if(automatic) {
+    if(localAutomatic) {
+      attempt=prepareAttempt(task,{approve:true,sourceHash:data.sourceHash,...data.local});
+      attempt.destination='Local Ollama service';
+    } else if(automatic) {
       if (['running','cancelling','review'].includes(task.status) || retryHold(task) || task.attempts.length>=20)
         return settle('held','attempt_not_ready');
       attempt={id:randomUUID(),model:data.model,provider:'codex-subscription',backend:'subscription',
         started:now(),status:'running',usage:null,scopeHash:data.scopeDigest,
         execution:{phase:'claimed',claimId:null,claimedAt:now()}};
+      attempt.destination='OpenAI Codex subscription';
       attempt.execution.claimId=attempt.id;
     } else attempt=prepareAttempt(task,data);
     const scope=requiredCheck(task);
@@ -613,7 +672,7 @@ async function dispatchQueued({job,controller}) {
         return settle('held','github_readback_unverified');
     }
     signal.throwIfAborted();
-    if(automatic) {
+    if(automatic && !localAutomatic) {
       if((await readdir(nativeSubscriptionCwd)).length!==0)return settle('held','subscription_workspace_not_empty');
       signal.throwIfAborted();
       row=find.get(job.taskId);task=row?JSON.parse(row.data):null;
@@ -632,9 +691,16 @@ async function dispatchQueued({job,controller}) {
   }
 }
 
-function queueAutomatic(task,data) {
+async function queueAutomatic(task,data,requireSession) {
   if(twoFile||scopedTerminal||!nativeSubscriptionHost?.run)fail(409,'Automatic subscription execution is unavailable here.');
-  const input=nativeAutomatic.makeInput(task,data);
+  if(!uuid.test(data?.requestId??''))fail(400,'Use a valid automatic Work request ID.');
+  const prior=typeof data?.requestId==='string'?queue.get(data.requestId):null;
+  const evidence=prior?null:await subscriptionService.refreshEvidence();
+  requireSession();
+  const row=find.get(task.id);
+  if(!row)fail(404,'Task not found.');
+  task=JSON.parse(row.data);
+  const input=nativeAutomatic.makeInput(task,data,evidence);
   const previous=queue.get(input.requestId);
   if(!previous) {
     if(taskQueued(task.id))fail(409,'This task already has work in the queue.');
@@ -710,7 +776,7 @@ async function linkWorkstationPull(task,data,requireSession) {
 
 async function execute(task, run) {
   const attempt = latest(task);
-  let nativeWaitAt=null;
+  let nativeWaitAt=null,nativeSwitch=null;
   try {
     if(attempt.provider==='codex-subscription') {
       run.controller.signal.throwIfAborted();
@@ -736,6 +802,13 @@ async function execute(task, run) {
           message:'The provider reported a limit. The saved policy will check capacity again before resuming.'};
         attempt.problem='The subscription is limited. Waiting for a fresh capacity check.';
         task.status='failed';
+        if(nativeAutomatic.canSwitch(task,{...input,version:task.version})) {
+          nativeSwitch=await inspectAutomaticLocal();
+          if(run.controller.signal.aborted) {
+            nativeSwitch=null;nativeWaitAt=null;task.status='cancelled';
+            attempt.problem='The request was stopped after the provider reported a limit.';
+          }
+        }
       } else if(result?.status==='settled' && result.settled===true && safe) {
         attempt.usage=null;
         Object.assign(attempt,inspect(task,result));
@@ -817,6 +890,12 @@ async function execute(task, run) {
       : error.name === 'TimeoutError' ? 'The local request exceeded 120 seconds. Check the recovery status before trying again.'
       : error instanceof TypeError || error instanceof SyntaxError ? 'The local provider connection or response was invalid.'
       : error.message;
+    if(run.automaticInput?.target==='local' && attempt.execution.phase==='claimed' && !run.controller.signal.aborted) {
+      nativeWaitAt=Math.max(Date.now()+30_000,run.automaticInput.nativeRecheckAtMs??0);
+      attempt.recovery={state:'retry-safe',at:now(),evidence:'dispatch-not-started',
+        message:'The local route changed before dispatch. A fresh subscription check is required.'};
+      attempt.problem='The local route changed before dispatch. Waiting for a fresh subscription check.';
+    }
   } finally {
     run.control.close();
     appendTerminalLine(run.terminal,now(),'Attempt '+task.status+'.');
@@ -824,12 +903,17 @@ async function execute(task, run) {
     attempt.status=task.status;
     attempt.ended=now();
     attempt.elapsedMs=Date.parse(attempt.ended)-Date.parse(attempt.started);
-    let waitRecorded=false;
+    let waitRecorded=false,switched=false;
     if(nativeWaitAt!==null && run.queueClaim) {
-      waitRecorded=nativeAutomatic.defer(run.queueClaim,run.automaticInput,task.version+1,nativeWaitAt,
-        ()=>save(task,'attempt.'+task.status));
+      if(nativeSwitch && !run.controller.signal.aborted)
+        switched=!!nativeAutomatic.switchSuccessor(run.queueClaim,task,run.automaticInput,nativeSwitch,task.version+1,nativeWaitAt,
+          ()=>{attempt.problem='The subscription reported a limit. A verified local route was selected.';
+            save(task,'attempt.'+task.status);});
+      if(!switched && !run.controller.signal.aborted)
+        waitRecorded=nativeAutomatic.defer(run.queueClaim,run.automaticInput,task.version+1,nativeWaitAt,
+          ()=>save(task,'attempt.'+task.status));
     }
-    if(!waitRecorded)save(task,'attempt.'+task.status);
+    if(!waitRecorded&&!switched)save(task,'attempt.'+task.status);
     try {
       if(run.queueClaim) {
         const {id,claimId}=run.queueClaim;
@@ -838,6 +922,7 @@ async function execute(task, run) {
         else if(waitRecorded) {
           scheduleAutomatic();
         }
+        else if(switched) { /* The successor was queued atomically. */ }
         else queue.settle(id,claimId,{state:task.status==='review'?'completed':task.status==='cancelled'?'cancelled':'failed'});
       }
     } finally {
@@ -996,10 +1081,11 @@ const server=http.createServer(async (req,res) => {
     if(path==='/api/subscriptions/codex/login' && req.method==='POST') {
       const data=await authenticatedBody();
       if(Object.keys(data).length)fail(400,'Sign-in does not accept credentials here.');
-      const result=await subscriptionService.login();
-      requireSession();
+      const initiatingSession=session;
+      const result=subscriptionService.startLogin({authorizeHandoff:()=>session===initiatingSession&&!closingWorkspace});
       return send(200,result);
     }
+    if(path==='/api/subscriptions/codex/login' && req.method==='GET') return send(200,subscriptionService.loginStatus());
     if(path==='/api/subscriptions/policy' && req.method==='POST') {
       const data=await authenticatedBody();
       return send(200,nativeAutomatic.savePolicy(data,subscriptionService.currentEvidence()));
@@ -1210,7 +1296,8 @@ const server=http.createServer(async (req,res) => {
       return send(result.status,{job:result.job});
     }
     if(action==='auto-queue') {
-      const result=queueAutomatic(task,data);
+      const result=await queueAutomatic(task,data,requireSession);
+      requireSession();
       queueMicrotask(scheduleQueue);
       return send(result.created?202:200,{job:publicQueueJob(result.record)});
     }

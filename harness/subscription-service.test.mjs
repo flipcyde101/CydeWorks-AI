@@ -90,3 +90,37 @@ test('saved routing choices are returned without automatically starting provider
     await service.close();
   } finally { db.close(); }
 });
+
+test('expired reset times and a busy refresh do not present old quota as current',async()=>{
+  const db=new DatabaseSync(':memory:');let time=now,release;
+  try {
+    let held=false;
+    const service=createSubscriptionService({policy:openSubscriptionPolicy(db),clock:()=>time,
+      driver:{probe(){return held?new Promise(resolve=>{release=resolve;}):Promise.resolve(available);}}});
+    await service.refresh();
+    time=now+3_600_000;
+    assert.deepEqual(service.inventory().providers[0].windows,[]);
+    time=now;held=true;
+    const pending=service.refresh();
+    const busy=await service.refresh();
+    assert.equal(busy.refreshStatus,'busy');assert.deepEqual(busy.providers[0].windows,[]);
+    release(available);await pending;await service.close();
+  } finally {db.close();}
+});
+
+test('aborting an admitted sign-in prevents a late handoff and allows an authoritative check',async()=>{
+  const db=new DatabaseSync(':memory:');let release,signal,opened=false;
+  try {
+    const service=createSubscriptionService({policy:openSubscriptionPolicy(db),driver:{startLogin(options){
+      signal=options.signal;
+      return new Promise(resolve=>{release=()=>{if(!signal.aborted&&options.authorizeHandoff())opened=true;
+        resolve({status:'ready',accountBinding:binding,teardown:'process-exit-verified'});};});
+    }}});
+    assert.deepEqual(service.startLogin({authorizeHandoff:()=>true}),{status:'started'});
+    assert.equal(service.loginStatus().status,'pending');
+    service.abortLogin();assert.equal(signal.aborted,true);release();
+    for(let i=0;i<5&&service.loginStatus().status==='pending';i++)await Promise.resolve();
+    assert.equal(service.loginStatus().status,'cancelled');assert.equal(opened,false);
+    await service.close();
+  } finally {db.close();}
+});

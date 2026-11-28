@@ -9,6 +9,7 @@
 // See FIELD-MAPPING.md beside the candidate for the full mapping.
 import {createHash} from 'node:crypto';
 import {exportTask} from './export.mjs';
+import {codexSubscriptionScopeDigest} from './native-subscription-dispatch.mjs';
 import {COST_EVIDENCE,LIMITS,RECEIPT_SCHEMA_VERSION,TIMEBASES,UNAVAILABLE_REASONS,validateReceipt} from './receipt-contract.mjs';
 
 const DIGEST=/^[a-f0-9]{64}$/;
@@ -62,7 +63,7 @@ function inputIdentity(task) {
   if(![source,request,expected,filename].every(value=>value===null||value.isWellFormed()))
     return {problem:'input-unicode-invalid'};
   if(sha256(source)!==sourceHash)return {problem:'source-hash-mismatch'};
-  return {kind,request,expected,filename,sourceHash};
+  return {kind,request,expected,filename,source,sourceHash};
 }
 
 // Recomputes the scope hash server.mjs stores when an attempt is approved.
@@ -70,6 +71,10 @@ function approvedInputProblem(identity,attempt) {
   const recorded=own(attempt,'scopeHash');
   if(typeof recorded!=='string'||!DIGEST.test(recorded))return 'approved-input-unrecorded';
   const model=own(attempt,'model'),provider=own(attempt,'provider'),backend=own(attempt,'backend');
+  if(provider==='codex-subscription') {
+    if(backend!=='subscription' || typeof model!=='string')return 'approved-input-mismatch';
+    return codexSubscriptionScopeDigest(identity,model,'automatic')===recorded?null:'approved-input-mismatch';
+  }
   const approved=own(attempt,backend==='llamacpp'?'approvedModelFingerprint':'approvedModelDigest');
   if(![model,provider,backend,approved].every(scalar))return 'approved-input-mismatch';
   const binding=[identity.sourceHash,identity.request,identity.expected,identity.kind,model,provider];
@@ -163,7 +168,7 @@ function outcomeBasis(recorded,provider,phase,recovery) {
 const KNOWN_OUTCOMES=['in-process-fixture','provider-settled','never-dispatched','recovery-retry-safe'];
 
 function providerLabel(provider,backend) {
-  if(!['fixture','ollama','opencode'].includes(provider))return 'other';
+  if(!['fixture','ollama','opencode','codex-subscription'].includes(provider))return 'other';
   return provider==='opencode'&&['ollama','llamacpp'].includes(backend)?'opencode+'+backend:provider;
 }
 function checkCounts(checks) {
@@ -275,7 +280,7 @@ export function adaptTaskToReceipt(task,{timebase='run-relative',charges}={}) {
       run:{attemptId:receiptAttemptId(taskId,own(attempt,'id')),
         provider:providerLabel(provider,backend),model:model??'withheld',status:STATUS[recorded],
         outcomeKnown:KNOWN_OUTCOMES.includes(outcome),startedAtMs:null,endedAtMs:null,cost:charged?.cost??null},
-      evidence:{recordedStatus:recorded,backend:pick(backend,['fixture','ollama','llamacpp'],'unrecorded','other'),
+      evidence:{recordedStatus:recorded,backend:pick(backend,['fixture','ollama','llamacpp','subscription'],'unrecorded','other'),
         executionPhase:pick(phase,['claimed','dispatching','settled'],'unrecorded','unrecognized'),
         recovery:pick(recovery,['retry-safe','unresolved'],'none','unrecognized'),
         recoveryEvidence:pick(own(recoveryRecord,'evidence'),

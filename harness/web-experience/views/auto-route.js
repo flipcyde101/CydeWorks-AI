@@ -76,8 +76,8 @@ export function subscriptionPanel({subscription = {}, actions, busy, executionAv
       button('Sign in to Codex', {fid: 'subscription-login', onClick: actions.subscriptionLogin,
         disabled: disabled || mustRefresh || !provider || provider.status === 'unavailable' || provider.status === 'signed-in' || loginPending || loginUnknown}),
       button('Refresh subscription status', {fid: 'subscription-refresh', onClick: actions.refreshSubscriptions, disabled})),
-    loginPending ? h('p', {class: 'faint'}, 'Finish the provider sign-in, then refresh subscription status.') : null,
-    loginUnknown ? h('p', {class: 'faint'}, 'The sign-in request outcome is unknown. Check the provider flow and refresh status before taking further action.') : null,
+    loginPending ? h('p', {class: 'faint'}, 'The sign-in request was accepted. Refresh to check whether it has finished.') : null,
+    loginUnknown ? h('p', {class: 'faint'}, 'The start response was lost. Refresh checks the host operation before another sign-in can be started.') : null,
     h('h3', null, 'Saved automatic routing policy'),
     saved ? [
       h('p', {'aria-live': 'polite'}, 'Saved: ' + (saved.enabled ? 'Enabled' : 'Disabled') + '. ' +
@@ -85,7 +85,7 @@ export function subscriptionPanel({subscription = {}, actions, busy, executionAv
         '. Allowed: ' + currentRoutes + '. Version ' + saved.version + '.'),
       h('p', {class: 'muted'}, 'The source snapshot and request may go to a selected allowed destination. Codex sends them to the provider; a local route sends them to a local service. Network isolation is not verified.'),
       h('p', {class: 'faint'}, executionAvailable
-        ? 'Work can use this saved policy. The Codex model is checked at dispatch. Local automatic routing is not yet available.'
+        ? 'Work can use this policy. A switch to local requires a fresh eligible Ollama route with cloud features disabled.'
         : 'Automatic execution is unavailable in this workspace.'),
       h('fieldset', {disabled: disabled || saveUnknown || mustRefresh, class: 'stack'},
         h('legend', null, 'Edit automatic routing policy'),
@@ -107,5 +107,5 @@ export function subscriptionPanel({subscription = {}, actions, busy, executionAv
       button('Save routing policy', {kind: 'primary', fid: 'policy-save', onClick: actions.saveSubscriptionPolicy,
         disabled: disabled || saveUnknown || mustRefresh || !draftChanged})
     ] : h('p', {class: 'muted'}, 'The saved policy is unavailable. Refresh subscription status to read it.'),
-    h('p', {class: 'faint'}, 'Only Codex subscription execution is implemented. Local inference uses electricity and hardware and is not a cost-free fallback.'));
+    h('p', {class: 'faint'}, 'A local route uses electricity and hardware. If no allowed route is verified, the work waits for a fresh subscription check.'));
 }

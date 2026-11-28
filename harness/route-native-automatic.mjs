@@ -40,7 +40,13 @@ export function assessNativeCapacity(result, now) {
 
 export function automaticFingerprint(taskId, input) {
   return digest(['native-automatic-v1',taskId,input.requestId,input.version,input.sourceHash,
-    input.policyVersion,input.model,input.scopeDigest,input.accountBinding]);
+    input.policyVersion,input.model,input.scopeDigest,input.accountBinding,input.requestedModel??null,
+    input.target??'subscription',input.local??null,input.nativeRecheckAtMs??null]);
+}
+
+export function holdsLegacyRecovery(queue,db,jobId,automatic) {
+  return queue.hasRecoveryBinding?.(jobId)===true ||
+    !!db.prepare('SELECT 1 AS found FROM workstation_queue_recovery_bindings WHERE job_id=?').get(jobId);
 }
 
 export function openNativeAutomatic(db, {queue, policy, clock=Date.now} = {}) {
@@ -73,8 +79,14 @@ export function openNativeAutomatic(db, {queue, policy, clock=Date.now} = {}) {
   function validate(task,input) {
     const bound=currentBinding();
     return !!bound && bound.policy.version===input.policyVersion && bound.accountBinding===input.accountBinding &&
+      (input.target!=='local' || bound.policy.mode==='switch-provider' && bound.policy.allowedRoutes.includes('local')) &&
+      (input.target===undefined || input.target==='subscription' || input.target==='local') &&
       task && String(task.version)===String(input.version) && task.sourceHash===input.sourceHash &&
       codexSubscriptionScopeDigest(task,input.model)===input.scopeDigest;
+  }
+  function canSwitch(task,input) {
+    const bound=currentBinding();
+    return validate(task,input) && bound.policy.mode==='switch-provider' && bound.policy.allowedRoutes.includes('local');
   }
   return {
     accountBindingKey:Buffer.from(key,'hex'),
@@ -88,27 +100,38 @@ export function openNativeAutomatic(db, {queue, policy, clock=Date.now} = {}) {
         return saved;
       });
     },
-    makeInput(task,data) {
-      if (!data || Object.keys(data).sort().join(',')!=='model,policyVersion,requestId,sourceHash,version' ||
-          !Number.isSafeInteger(data.policyVersion) || !MODEL.test(data.model ?? '') ||
+    makeInput(task,data,evidence=null) {
+      if (!data || !['policyVersion,requestId,sourceHash,version','model,policyVersion,requestId,sourceHash,version']
+          .includes(Object.keys(data).sort().join(',')) ||
+          !Number.isSafeInteger(data.policyVersion) || (data.model!==undefined && !MODEL.test(data.model)) ||
           !UUID.test(data.requestId ?? '') || !Number.isSafeInteger(data.version) || data.version<0 || !HEX.test(data.sourceHash ?? ''))
         reject(400,'Use a valid automatic Work submission.');
       const previous=queue.get(data.requestId);
       if (previous) {
         const prior=queue.dispatchInput(data.requestId);
         if (!prior?.automatic || previous.taskId!==task.id ||
-            ['requestId','version','sourceHash','policyVersion','model'].some(key=>prior[key]!==data[key]))
+            ['requestId','version','sourceHash','policyVersion'].some(key=>prior[key]!==data[key]) ||
+            (prior.requestedModel??(Object.hasOwn(prior,'requestedModel')?null:prior.model))!==(data.model??null))
           reject(409,'This queue request belongs to different work.');
         return prior;
       }
       const bound=currentBinding();
       if (!bound || bound.policy.version!==data.policyVersion) reject(409,'The saved automatic policy is unavailable or changed.');
-      const scopeDigest=codexSubscriptionScopeDigest(task,data.model);
+      if(evidence?.accountBinding!==bound.accountBinding || evidence.teardown!=='process-exit-verified')
+        reject(409,'The current subscription account could not be verified.');
+      const inventory=evidence.modelInventory;
+      if(!inventory || !Array.isArray(inventory.models) || inventory.models.some(model=>!MODEL.test(model)))
+        reject(409,'The provider model inventory is unavailable. Refresh and try again.');
+      const model=data.model??inventory.defaultModel;
+      if(!MODEL.test(model??'') || !inventory.models.includes(model))
+        reject(409,data.model?'The requested model is not in the provider inventory.':
+          'The provider did not report one usable default model. Enter a supported model override.');
+      const scopeDigest=codexSubscriptionScopeDigest(task,model);
       if (data.version!==task.version || data.sourceHash!==task.sourceHash || !scopeDigest)
         reject(409,'The task scope changed or is unsupported.');
-      return {...data,automatic:true,scopeDigest,accountBinding:bound.accountBinding};
+      return {...data,model,requestedModel:data.model??null,automatic:true,scopeDigest,accountBinding:bound.accountBinding};
     },
-    validate,
+    validate,canSwitch,
     waitingForTask(taskId) { return !!waitingTask.get(taskId); },
     nextWait() { return due.get() ?? null; },
     defer(job,input,taskVersion,recheckAtMs,saveTask=null) {
@@ -139,13 +162,35 @@ export function openNativeAutomatic(db, {queue, policy, clock=Date.now} = {}) {
           .run(state,clock(),id);
       });
     },
+    switchSuccessor(job,task,input,local,taskVersion,recheckAtMs,saveTask=null) {
+      return tx(()=>{
+        if(!canSwitch(task,{...input,version:task.version}) || !local || local.engine!=='ollama' ||
+            local.backend!=='ollama' || typeof local.model!=='string' || !local.model || local.model.length>100 ||
+            !HEX.test(local.modelDigest??'') || !HEX.test(local.routeRevision??'') ||
+            !Number.isSafeInteger(local.observedAtMs) || local.observedAtMs>clock() || clock()-local.observedAtMs>=30_000 ||
+            !Number.isSafeInteger(recheckAtMs) ||
+            db.prepare('SELECT COUNT(*) AS n FROM workstation_queue_jobs').get().n>=500) return null;
+        const changed=db.prepare(`UPDATE workstation_queue_jobs SET state='held',reason='quota_switched',active_slot=NULL,updated_at_ms=?
+          WHERE id=? AND state='dispatching' AND claim_id=?`).run(clock(),job.id,job.claimId);
+        if(changed.changes!==1)return null;
+        if(saveTask)saveTask();
+        const next={...input,requestId:randomUUID(),version:taskVersion,target:'local',local,nativeRecheckAtMs:recheckAtMs};
+        db.prepare(`INSERT INTO workstation_queue_jobs
+          (id,task_id,task_version,route_id,link_id,state,updated_at_ms,dispatch_input) VALUES (?,?,?,?,?,'queued',?,?)`)
+          .run(next.requestId,task.id,String(taskVersion),automaticFingerprint(task.id,next),job.linkId,clock(),JSON.stringify(next));
+        db.prepare("INSERT INTO native_automatic_waits VALUES (?,?,?,?, 'successor',?)")
+          .run(job.id,task.id,String(taskVersion),recheckAtMs,next.requestId);
+        return next.requestId;
+      });
+    },
     successor(wait,task,input) {
       return tx(()=>{
         const current=getWait.get(wait.job_id), previous=queue.get(wait.job_id);
         if (!current || current.state!=='waiting' || previous?.state!=='held' || previous.reason!=='quota_wait' ||
             !validate(task,{...input,version:Number(current.task_version)})) return null;
         if (db.prepare('SELECT COUNT(*) AS n FROM workstation_queue_jobs').get().n>=500) return null;
-        const next={...input,requestId:randomUUID(),version:Number(current.task_version)};
+        const {local,nativeRecheckAtMs,...original}=input;
+        const next={...original,requestId:randomUUID(),version:Number(current.task_version),target:'subscription'};
         db.prepare(`INSERT INTO workstation_queue_jobs
           (id,task_id,task_version,route_id,link_id,state,updated_at_ms,dispatch_input) VALUES (?,?,?,?,?,'queued',?,?)`)
           .run(next.requestId,task.id,String(next.version),automaticFingerprint(task.id,next),previous.linkId,clock(),JSON.stringify(next));

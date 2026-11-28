@@ -63,7 +63,7 @@ test('subscription windows reject invalid percentages, reset times and names', a
     {...valid, remainingPercent: -1}, {...valid, remainingPercent: 100.01},
     {...valid, remainingPercent: '50'}, {...valid, remainingPercent: null},
     {...valid, resetAtMs: -8_640_000_000_000_001}, {...valid, resetAtMs: 1.5}, {...valid, resetAtMs: 8_640_000_000_000_001},
-    {...valid, resetAtMs: null}, {...valid, window: 'monthly'}, null,
+    {...valid, resetAtMs: -1}, {...valid, resetAtMs: '1800000000000'}, {...valid, window: 'monthly'}, null,
   ];
   for (const window of invalid) {
     const host = snapshot();
@@ -72,6 +72,11 @@ test('subscription windows reject invalid percentages, reset times and names', a
     await assert.rejects(adapter.subscriptions());
     await assert.rejects(adapter.refreshSubscriptions());
   }
+  const unknown=snapshot();
+  unknown.providers[0].windows=[{...valid,resetAtMs:null}];
+  const adapter=createHttpAdapter({fetchImpl:async()=>json(unknown)});
+  assert.equal((await adapter.subscriptions()).providers[0].windows[0].resetAtMs,null);
+  assert.equal((await adapter.refreshSubscriptions()).providers[0].windows[0].resetAtMs,null);
 });
 
 test('manual routes remain available and an automatic route is never invented from a capability flag', async () => {
@@ -118,7 +123,7 @@ test('subscription panel exposes both modes, only allowed routes, and accessible
   const panel = subscriptionPanel({subscription, actions, busy: false, executionAvailable: false});
   const nodes = descendants(panel), byFid = fid => nodes.find(node => node.dataset.fid === fid);
   assert.match(panel.textContent, /Saved: Disabled/);
-  assert.match(panel.textContent, /Auto Route is advisory/);
+  assert.match(panel.textContent, /Automatic execution is unavailable in this workspace/);
   assert.match(panel.textContent, /Five-hour window27\.125% remaining/);
   assert.match(panel.textContent, /Weekly window80% remaining/);
   assert.ok(panel.textContent.includes(new Date(1_800_000_000_000).toLocaleString([], {year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit'})));
@@ -137,6 +142,6 @@ test('subscription panel exposes both modes, only allowed routes, and accessible
     actions, busy: false, executionAvailable: true});
   assert.equal(descendants(held).find(node => node.dataset.fid === 'policy-save').disabled, true);
   assert.match(held.textContent, /Outcome unknown/);
-  assert.match(held.textContent, /does not yet offer automatic execution/);
+  assert.match(held.textContent, /fresh eligible Ollama route/);
   assert.doesNotMatch(held.textContent, /per-task.*approval|required.*approval/i);
 });

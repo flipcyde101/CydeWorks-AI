@@ -20,10 +20,11 @@ function project(result, now) {
   }
   const quota = result.quota;
   const fresh = Number.isSafeInteger(quota?.observedAtMs) && now >= quota.observedAtMs &&
-    now - quota.observedAtMs < FRESH_MS && Array.isArray(quota.windows);
+    now - quota.observedAtMs < FRESH_MS && Array.isArray(quota.windows) &&
+    quota.windows.every(row=>row?.resetAtMs===null || Number.isSafeInteger(row?.resetAtMs) && row.resetAtMs>now);
   const windows = fresh ? quota.windows.filter(row => row && ['five-hour', 'weekly'].includes(row.window) &&
     Number.isFinite(row.remainingPercent) && row.remainingPercent >= 0 && row.remainingPercent <= 100 &&
-    (row.resetAtMs === null || Number.isSafeInteger(row.resetAtMs) && row.resetAtMs >= 0 && row.resetAtMs <= MAX_TIME))
+    (row.resetAtMs === null || Number.isSafeInteger(row.resetAtMs) && row.resetAtMs > now && row.resetAtMs <= MAX_TIME))
     .map(row => ({window: row.window, remainingPercent: row.remainingPercent, resetAtMs: row.resetAtMs})) : [];
   return {id: 'codex', label: 'Codex subscription', status: 'signed-in', windows,
     reason: result.status === 'ready' && windows.length > 0 ? null : 'Signed in. Current capacity is unavailable or exhausted.'};
@@ -33,17 +34,21 @@ export function createSubscriptionService({policy, driver, clock = Date.now} = {
   if (!policy || typeof policy.get !== 'function' || typeof policy.save !== 'function' ||
       typeof clock !== 'function') throw new TypeError('Invalid subscription service dependencies.');
   let provider = unavailable(), observedAt = null, evidence = null, generation = 0, busy = false, closed = false, operation = null;
+  let loginController=null,loginTask=null,loginState='idle';
   const lifetime = new AbortController();
 
   function inventory() {
     const now = clock();
     const stale = observedAt !== null && (!Number.isSafeInteger(now) || now < observedAt || now - observedAt >= FRESH_MS);
-    return {providers: [stale ? unavailable('The connection check expired. Refresh subscription status.') : provider],
+    return {providers: [stale ? unavailable('The connection check expired. Refresh subscription status.') :
+      evidence ? project(evidence,now) : provider],
       policy: policy.get()};
   }
 
   async function refresh() {
-    if (closed || busy || !driver || typeof driver.probe !== 'function') return inventory();
+    if (closed || busy || !driver || typeof driver.probe !== 'function')
+      return {...inventory(),providers:[unavailable(busy?'A provider operation is still in progress.':'The provider check is unavailable.')],
+        refreshStatus:busy?'busy':'unavailable'};
     busy = true;
     try {
       operation = Promise.resolve(driver.probe({signal: lifetime.signal}));
@@ -59,17 +64,17 @@ export function createSubscriptionService({policy, driver, clock = Date.now} = {
     } catch {
       if (!closed) { provider = unavailable('The provider could not be checked.'); evidence = null; observedAt = clock(); }
     } finally { operation = null; busy = false; }
-    return inventory();
+    return {...inventory(),refreshStatus:provider.status==='unavailable'?'unavailable':'completed'};
   }
 
-  async function login() {
+  async function login({signal,authorizeHandoff}={}) {
     if (closed || busy || !driver || typeof driver.startLogin !== 'function') return {status: 'unavailable'};
     if (inventory().providers[0].status === 'signed-in') return {status: 'signed-in'};
     busy = true;
     try {
-      operation = Promise.resolve(driver.startLogin({signal: lifetime.signal}));
+      operation = Promise.resolve(driver.startLogin({signal:signal?AbortSignal.any([lifetime.signal,signal]):lifetime.signal,authorizeHandoff}));
       const result = await operation;
-      if (closed) return {status: 'unavailable'};
+      if (closed || signal?.aborted) return {status: 'unavailable'};
       const verified = result?.status === 'ready' && HEX.test(result.accountBinding ?? '') &&
         result.teardown === 'process-exit-verified';
       provider = verified ? {id: 'codex', label: 'Codex subscription', status: 'signed-in', windows: [],
@@ -78,12 +83,27 @@ export function createSubscriptionService({policy, driver, clock = Date.now} = {
       evidence = null;
       return {status: verified ? 'signed-in' : 'unavailable'};
     } catch {
-      if (!closed) { provider = unavailable('The sign-in could not be confirmed.'); observedAt = clock(); }
+      if (!closed && !signal?.aborted) { provider = unavailable('The sign-in could not be confirmed.'); evidence=null; observedAt = clock(); }
       return {status: 'unavailable'};
     } finally { operation = null; busy = false; }
   }
 
   return Object.freeze({inventory, refresh, login, savePolicy: input => policy.save(input),
+    startLogin({authorizeHandoff}={}) {
+      if(closed||busy||loginTask||typeof driver?.startLogin!=='function')return {status:'unavailable'};
+      if(inventory().providers[0].status==='signed-in')return {status:'signed-in'};
+      loginController=new AbortController();
+      const controller=loginController;
+      loginState='pending';
+      loginTask=login({signal:controller.signal,authorizeHandoff}).then(result=>{
+        loginState=controller.signal.aborted?'cancelled':result.status;
+      },()=>{loginState=controller.signal.aborted?'cancelled':'unavailable';}).finally(()=>{
+        loginTask=null;loginController=null;
+      });
+      return {status:'started'};
+    },
+    loginStatus() { return {status:loginTask?'pending':loginState}; },
+    abortLogin() { if(loginController) {loginState='cancelled';loginController.abort();} },
     currentEvidence() {
       const now = clock();
       return evidence && Number.isSafeInteger(observedAt) && Number.isSafeInteger(now) &&
@@ -97,6 +117,7 @@ export function createSubscriptionService({policy, driver, clock = Date.now} = {
     async close() {
       closed = true;
       lifetime.abort();
+      loginController?.abort();
       try { await operation; } catch { /* The provider result is not exposed here. */ }
     }});
 }

@@ -12,6 +12,9 @@ import {existsSync, writeFileSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 const hold=fileURLToPath(new URL('./subscription-hold.flag',import.meta.url));
 const started=fileURLToPath(new URL('./subscription-started.flag',import.meta.url));
+const loginHold=fileURLToPath(new URL('./subscription-login-hold.flag',import.meta.url));
+const loginStarted=fileURLToPath(new URL('./subscription-login-started.flag',import.meta.url));
+const loginOpened=fileURLToPath(new URL('./subscription-login-opened.flag',import.meta.url));
 const binding='b'.repeat(64);
 export function createNativeSubscriptionHost() {
   let signedIn=false;
@@ -27,7 +30,16 @@ export function createNativeSubscriptionHost() {
         quota:{observedAtMs:now,windows:[{window:'five-hour',remainingPercent:60,resetAtMs:now+3600000},
           {window:'weekly',remainingPercent:40,resetAtMs:now+86400000}]},secret:'PRIVATE_CANARY'};
     },
-    async startLogin() { signedIn=true; return {status:'ready',accountBinding:binding,teardown:'process-exit-verified'}; },
+    async startLogin({signal,authorizeHandoff}) {
+      if(existsSync(loginHold)) {
+        writeFileSync(loginStarted,'');
+        while(existsSync(loginHold)) { signal.throwIfAborted(); await new Promise(resolve=>setTimeout(resolve,10)); }
+      }
+      signal.throwIfAborted();
+      if(typeof authorizeHandoff!=='function'||!authorizeHandoff())throw Error('Session ended');
+      writeFileSync(loginOpened,'');
+      signedIn=true; return {status:'ready',accountBinding:binding,teardown:'process-exit-verified'};
+    },
   };
 }
 `;
@@ -92,7 +104,14 @@ test('subscription sign-in, usage readback and saved policy use authenticated ho
   response=await request('/api/subscriptions/refresh',{});
   assert.equal((await response.json()).providers[0].status,'sign-in-required');
   response=await request('/api/subscriptions/codex/login',{});
-  assert.deepEqual(await response.json(),{status:'signed-in'});
+  assert.deepEqual(await response.json(),{status:'started'});
+  let loginState;
+  for(let i=0;i<100;i++) {
+    loginState=await (await request('/api/subscriptions/codex/login')).json();
+    if(loginState.status!=='pending')break;
+    await new Promise(resolve=>setTimeout(resolve,10));
+  }
+  assert.equal(loginState.status,'signed-in');
   response=await request('/api/subscriptions/refresh',{});
   body=await response.json();
   assert.equal(body.providers[0].status,'signed-in');
@@ -108,6 +127,27 @@ test('subscription sign-in, usage readback and saved policy use authenticated ho
   assert.equal(body.policy.version,1);
   assert.equal(body.policy.enabled,true);
   assert.equal((await request('/api/subscriptions/refresh',{source:'private'})).status,400);
+});
+
+test('a pending sign-in has an authoritative status and Lock prevents a late handoff',async t=>{
+  const {request,folder}=await workspace(t);
+  const hold=join(folder,'subscription-login-hold.flag'),started=join(folder,'subscription-login-started.flag');
+  await writeFile(hold,'');
+  assert.equal((await request('/api/subscriptions/refresh',{})).status,200);
+  assert.deepEqual(await (await request('/api/subscriptions/codex/login',{})).json(),{status:'started'});
+  const deadline=Date.now()+6000;
+  for(;;) {
+    try {await readFile(started);break;} catch(error) {if(error.code!=='ENOENT')throw error;}
+    if(Date.now()>deadline)throw Error('Synthetic login did not start');
+    await new Promise(resolve=>setTimeout(resolve,10));
+  }
+  assert.equal((await (await request('/api/subscriptions/codex/login')).json()).status,'pending');
+  const busy=await (await request('/api/subscriptions/refresh',{})).json();
+  assert.equal(busy.refreshStatus,'busy');assert.equal(busy.providers[0].windows.length,0);
+  assert.equal((await request('/api/session/lock',{})).status,200);
+  await rm(hold);
+  await new Promise(resolve=>setTimeout(resolve,30));
+  await assert.rejects(readFile(join(folder,'subscription-login-opened.flag')),{code:'ENOENT'});
 });
 
 test('locking a workspace while a subscription read is pending prevents a stale disclosure',async t=>{
