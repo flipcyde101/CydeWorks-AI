@@ -479,6 +479,24 @@ test('reconcile adopts, dedupes and refuses regressions without any remote actio
   }
 });
 
+test('reconcile keeps distinct lifecycle constraints separate without exposing them', () => {
+  const prior = project();
+  for (const revision of ['rev-2', null, undefined]) {
+    const next = project({
+      pin: mkPin({expectedLifecycleRevision: revision}),
+      observation: obsFor({lifecycleRevision: revision ?? null, sequence: 6}),
+    });
+    assert.equal(next.state, 'observed');
+    assert.equal(Object.hasOwn(next, 'expectedLifecycleRevision'), false);
+    const result = reconcileOpenClawObservation(prior, next);
+    assert.equal(result.reason, 'pin-mismatch');
+    assert.equal(result.adopt, false);
+    assert.equal(result.emit, false);
+  }
+  const matching = project({pin: mkPin(), observation: obsFor({sequence: 6})});
+  assert.equal(reconcileOpenClawObservation(prior, matching).decision, 'advanced');
+});
+
 test('reconcile accepts only projections issued by the module and only observed priors', () => {
   const forged = {...project()};
   assert.throws(() => reconcileOpenClawObservation(null, forged), {name: 'OpenClawObservationError', code: 'INVALID_PROJECTION'});

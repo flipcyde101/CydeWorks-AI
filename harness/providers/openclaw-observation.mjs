@@ -94,7 +94,7 @@ const fail = code => {
 };
 
 const ISSUED_PINS = new WeakSet();
-const ISSUED_PROJECTIONS = new WeakSet();
+const ISSUED_PROJECTIONS = new WeakMap();
 
 const isId = value => typeof value === 'string' && ID_PATTERN.test(value) && !value.includes('..');
 const isCount = value => Number.isSafeInteger(value) && value >= 0;
@@ -230,7 +230,7 @@ function build(pin, nowMs, code, extra = {}) {
     collected: COLLECTED,
     limits: OPENCLAW_OBSERVATION_LIMITS,
   });
-  ISSUED_PROJECTIONS.add(projection);
+  ISSUED_PROJECTIONS.set(projection, pin.expectedLifecycleRevision);
   return projection;
 }
 
@@ -281,7 +281,8 @@ const samePin = (a, b) =>
   a.targetKind === b.targetKind &&
   a.externalId === b.externalId &&
   a.revocationGeneration === b.revocationGeneration &&
-  a.dataDestination === b.dataDestination;
+  a.dataDestination === b.dataDestination &&
+  ISSUED_PROJECTIONS.get(a) === ISSUED_PROJECTIONS.get(b);
 
 // Decide what the host may adopt and emit. `prior` is the last adopted projection
 // (or null). Nothing here triggers a remote action: `emit` only tells the host to
