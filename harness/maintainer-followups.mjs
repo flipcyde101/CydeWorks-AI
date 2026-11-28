@@ -217,7 +217,9 @@ export function projectMaintainerFollowups(input) {
   for (const row of rows) {
     if (row.state === 'hold') issues.push({code: row.reason, obligationId: row.id});
   }
-  issues.sort((a, b) => (JSON.stringify(a) < JSON.stringify(b) ? -1 : 1));
+  issues.sort((a, b) => a.code.localeCompare(b.code) ||
+    (a.index ?? -1) - (b.index ?? -1) ||
+    JSON.stringify(a).localeCompare(JSON.stringify(b)));
 
   const summary = {total: rows.length, open: 0, closed: 0, hold: 0, conflict: 0};
   for (const row of rows) summary[row.state] += 1;
