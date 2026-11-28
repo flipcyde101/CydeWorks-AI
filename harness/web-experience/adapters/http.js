@@ -81,6 +81,84 @@ export function hostApprovals(task) {
   });
 }
 
+// ---- Workstation projection -------------------------------------------------------------------
+// Host queue job, GitHub link and evidence sections, reduced to closed vocabularies. An unlisted state
+// becomes 'unrecognized' and the raw word is dropped. Reasons and the host's fixed section labels are
+// bounded plain text for textContent only. URLs are validated and shown as text, never as links.
+const QUEUE_STATES = ['queued', 'dispatching', 'held', 'completed', 'failed', 'cancelled'];
+// The host reconciles a linked pull request to exactly one of these.
+const LINK_STATES = ['current', 'hold', 'retire'];
+// Each section has its own state words (workstation-evidence-view.mjs). A word from another section is unrecognized.
+const EVIDENCE_STATES = {
+  recovery: ['in-progress', 'starting', 'waiting', 'settled', 'retry-reviewable', 'reconcile', 'unavailable', 'invalid'],
+  receipt: ['passed', 'failed', 'not-run', 'historical', 'unverified', 'unavailable', 'invalid'],
+  autoRoute: ['recommend', 'wait', 'ask', 'unavailable', 'invalid'],
+  github: ['current', 'hold', 'retire', 'unavailable', 'invalid'],
+  readiness: ['ready', 'partial', 'not_ready', 'unavailable', 'invalid'],
+  followups: ['clear', 'open', 'attention', 'unavailable', 'invalid'],
+  closeout: ['clean', 'candidates', 'attention', 'unavailable', 'invalid']};
+// Proven counts the host reports flat, shown beside the state. Anything but a small whole number is dropped.
+const EVIDENCE_COUNTS = {
+  readiness: [['readinessChecks', 'Checks'], ['readinessReady', 'Ready'], ['readinessUnavailable', 'Unavailable'], ['readinessUnknown', 'Unknown'], ['readinessStale', 'Stale']],
+  followups: [['followupsTotal', 'Total'], ['followupsOpen', 'Open'], ['followupsClosed', 'Closed'], ['followupsHold', 'Hold'], ['followupsConflict', 'Conflict'], ['followupsIssues', 'Issues']],
+  closeout: [['closeoutTotal', 'Total'], ['closeoutKeep', 'Keep'], ['closeoutCleanupCandidates', 'Cleanup candidates'], ['closeoutBlocked', 'Blocked'], ['closeoutReview', 'Review']]};
+const MAX_COUNT = 10000;
+// The host's evidence is flat: <section>State and <section>Label for exactly these section prefixes.
+const EVIDENCE_SECTIONS = ['recovery', 'receipt', 'autoRoute', 'github', 'readiness', 'followups', 'closeout'];
+const PULL_URL = /^https:\/\/github\.com\/[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})\/(?!\.{1,2}\/)[A-Za-z0-9._-]{1,100}\/pull\/[1-9][0-9]{0,9}$/;
+const COMMIT = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
+
+const boundedText = (value, max = 200) => typeof value === 'string' ? value.replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, ' ').trim().slice(0, max) || null : null;
+const closed = (list, value) => list.includes(value) ? value : 'unrecognized';
+// The only URL shape the link form accepts: a public https GitHub pull request, no query or fragment.
+export const publicPullUrl = value => typeof value === 'string' && PULL_URL.test(value.trim()) ? value.trim() : null;
+
+// {id, taskId, state, reason, updatedAtMs}, or null when it is not a job for this task.
+export function queueJob(value, taskId) {
+  if (!isRecord(value) || typeof value.id !== 'string' || !UUID.test(value.id) || value.taskId !== taskId ||
+      !Number.isSafeInteger(value.updatedAtMs) || value.updatedAtMs < 0) return null;
+  return {id: value.id, taskId, state: closed(QUEUE_STATES, value.state), reason: boundedText(value.reason), updatedAtMs: value.updatedAtMs};
+}
+// null means no link. A link the page cannot read keeps {url: null} so the task still counts as linked.
+function githubLink(value) {
+  if (value === null || value === undefined) return null;
+  if (!isRecord(value)) return {url: null, head: null, state: 'unrecognized', reason: null};
+  return {url: publicPullUrl(value.url), head: typeof value.head === 'string' && COMMIT.test(value.head) ? value.head : null,
+    state: closed(LINK_STATES, value.state), reason: boundedText(value.reason)};
+}
+// Always seven sections in a fixed order. Only the listed keys are read, so no other host key (nor the
+// per-read evaluation time) reaches the page. Absent reads as unavailable; malformed or unlisted values
+// read as unrecognized and drop untrusted labels and counts. Zero counts are preserved.
+function hostEvidence(value) {
+  if (value !== null && value !== undefined && !isRecord(value))
+    return EVIDENCE_SECTIONS.map(key => ({key, label: null, counts: [], state: 'unrecognized'}));
+  const source = value ?? {};
+  return EVIDENCE_SECTIONS.map(key => {
+    const raw = source[key + 'State'];
+    const state = raw === undefined ? 'unavailable' : typeof raw === 'string' ? closed(EVIDENCE_STATES[key], raw) : 'unrecognized';
+    const counts = state === 'unrecognized' ? [] : (EVIDENCE_COUNTS[key] ?? []).flatMap(([field, name]) => {
+      const n = source[field];
+      return Number.isSafeInteger(n) && n >= 0 && n <= MAX_COUNT ? [{name, value: n}] : [];
+    });
+    return {key, label: state === 'unrecognized' ? null : boundedText(source[key + 'Label'], 80), counts, state};
+  });
+}
+export function workstationView(value, taskId) {
+  const source = isRecord(value) ? value : {};
+  return {queue: queueJob(source.queue, taskId), github: githubLink(source.github), evidence: hostEvidence(source.evidence)};
+}
+// POST /queue and /queue-stop return {job}. The job must belong to this task, carry the identity that was
+// sent (the request ID for a queue, the job ID for a stop) and a state this page knows. Anything else is
+// an unknown outcome, not an acknowledgement.
+function jobAckProblem(id, expectedId, value) {
+  if (typeof expectedId !== 'string' || !UUID.test(expectedId)) return 'the request has no valid identity';
+  const job = queueJob(value?.job, id);
+  if (!job) return 'the queue record is missing or names a different task';
+  if (job.id !== expectedId) return 'the queue record does not match the request';
+  return job.state === 'unrecognized' ? 'the queue record has a state this page does not know' : null;
+}
+export const queueResultProblem = (id, body, value) => jobAckProblem(id, body?.requestId, value);
+export const queueStopProblem = (id, jobId, value) => jobAckProblem(id, jobId, value);
 // Display annotations for a host task view. Host fields are kept as returned.
 export function annotateTask(task) {
   if (!task || typeof task !== 'object' || !Array.isArray(task.attempts)) return task;
@@ -89,7 +167,8 @@ export function annotateTask(task) {
     return {...attempt, routeKey: routeKeyOf({engine: attempt.provider, backend, id: attempt.model}), routeLabel: String(attempt.model ?? 'Unknown model'),
       cost: attempt.cost ?? null, claims: attempt.claims ?? []};
   });
-  return {...task, attempts, approvals: hostApprovals(task), approvalsRecordedBy: 'host'};
+  return {...task, attempts, approvals: hostApprovals(task), approvalsRecordedBy: 'host',
+    ...(task.workstation === undefined ? {} : {workstation: workstationView(task.workstation, task.id)})};
 }
 
 // ---- Response validation ----------------------------------------------------------------------
@@ -201,7 +280,7 @@ export function createHttpAdapter({base = '', fetchImpl = globalThis.fetch?.bind
     const [list, attention] = await Promise.all([get('/api/tasks'), get('/api/attention')]);
     const needs = new Map((attention.tasks ?? []).map(item => [item.id, item]));
     return (list.tasks ?? []).map(task => ({id: task.id, title: task.title, kind: task.kind, status: task.status, workflow: task.workflow,
-      updated: null, attempts: null, attention: needs.get(task.id) ?? null}));
+      updated: null, attempts: null, attention: needs.get(task.id) ?? null, queue: queueJob(task.queue, task.id)}));
   }
   async function inventory(taskId) {
     // The task read only informs preselection, so its ordinary failures are ignored, but a 401 is not.
@@ -249,6 +328,22 @@ export function createHttpAdapter({base = '', fetchImpl = globalThis.fetch?.bind
     // the caller keeps the original request ID and body for lookup or an exact resend.
     async run(id, body) {
       return annotateTask(await checked(post(taskPath(id) + '/run', body), value => runResultProblem(id, body, value)));
+    },
+    // Queue the same approved attempt. The body is the exact submissionBody(binding) sent to /run, so
+    // the request ID is the same kind of identity. Anything but a {job} for this task is an unknown
+    // outcome, and the caller keeps the original body for an exact resend.
+    queueRun: async (id, body) => queueJob((await checked(post(taskPath(id) + '/queue', body), value => queueResultProblem(id, body, value))).job, id),
+    // Stops a queued job only. An active attempt is stopped with the existing Stop controls.
+    queueStop: async (id, jobId) => {
+      if (typeof jobId !== 'string' || !UUID.test(jobId)) throw statusError(400, 'Use a valid queue job.');
+      return queueJob((await checked(post(taskPath(id) + '/queue-stop', {jobId}), value => queueStopProblem(id, jobId, value))).job, id);
+    },
+    // Public GitHub pull request URL only. The host pins the head; the response is the normal task view.
+    // repin: true is sent only when asked for explicitly, for the same address, to pin the current head.
+    // Without it the same address only refreshes the original pin.
+    linkWorkstation: async (id, {version, url, repin}) => {
+      if (!publicPullUrl(url)) throw statusError(400, 'Use a public GitHub pull request address, such as https://github.com/owner/repo/pull/1.');
+      return taskRead(id, post(taskPath(id) + '/workstation-link', {version, url: url.trim(), ...(repin === true ? {repin: true} : {})}));
     },
     lookupRunSubmission: (id, requestId) => {
       if (typeof requestId !== 'string' || !UUID.test(requestId)) throw statusError(400, 'Use a valid, scope-bound run submission.');

@@ -13,11 +13,47 @@ import {acceptedAttemptComparison} from '../logic/parity.js';
 const QUESTIONS = [['happening', 'What is happening'], ['decision', 'What needs your decision'], ['next', 'What happens next'],
   ['data', 'Where your data goes'], ['cost', 'What this costs']];
 const TYPE_LABEL = {local: 'Local', subscription: 'Subscription', metered: 'Metered API'};
+// Closed vocabularies for host workstation state (adapters/http.js reduces host words to these keys).
+// Anything else reads as unrecognized and is never shown as ready.
+export const QUEUE_LABEL = {queued: 'Queued', dispatching: 'Starting', held: 'Held', completed: 'Completed', failed: 'Failed', cancelled: 'Cancelled', unrecognized: 'Unrecognized state'};
+export const QUEUE_TONE = {queued: 'decision', dispatching: 'active', held: 'warn', completed: 'ok', failed: 'danger', cancelled: 'neutral', unrecognized: 'warn'};
+// Queue states surfaced by the Queued list filter (waiting, starting or held).
+export const QUEUE_WAITING = ['queued', 'dispatching', 'held'];
+// Terminal held reasons that prove no provider started, so a fresh reviewed request is safe.
+// interrupted_unknown and any unrecognized or missing held reason stay fail-closed and block new runs.
+const SAFE_HELD_HELP = {
+  github_head_changed: 'Held before any provider started: the pull request head changed. Check the link again (or pin the current head), review scope, and queue a new request.',
+  github_readback_unverified: 'Held before any provider started: the pull request could not be verified. Check the link again and queue a new request when ready.',
+  test_readiness_unverified: 'Held before any provider started: test readiness was not verified. Refresh routes or check readiness, review scope, and approve a new request.',
+  task_changed: 'Held before any provider started: the task scope or link changed. Review the current scope and approve a new request.',
+  interrupted_safe: 'Held safely before any provider started. Review the current scope and approve a new request when ready.',
+  provider_not_started: 'Held before any provider started. Review the current scope and approve a new request when ready.',
+  dispatch_preflight_failed: 'Held before any provider started: preflight checks did not pass. Refresh routes, review scope, and approve a new request.',
+  approval_missing: 'Held before any provider started: approval could not be verified. Review the current scope and approve a new request.',
+  workspace_closing: 'Held before any provider started because the workspace was closing. Review the current scope and approve a new request.'};
+export const safeHeld = job => job?.state === 'held' && Object.hasOwn(SAFE_HELD_HELP, job.reason);
+// A job without a safe terminal end holds new submissions, including interrupted_unknown or unrecognized states.
+export const queueHolds = job => !!job && !['completed', 'failed', 'cancelled'].includes(job.state) && !safeHeld(job);
+// The host reconciles a linked pull request to current, hold or retire; nothing else is shown as fine.
+const LINK_LABEL = {current: 'Current · head matches', hold: 'On hold', retire: 'Retired · no longer open', unrecognized: 'Unrecognized state'};
+const LINK_TONE = {current: 'ok', hold: 'warn', retire: 'neutral', unrecognized: 'warn'};
+// Tone for each host evidence word (the words are per section; adapters/http.js drops any other word).
+// An unrecognized, invalid or unlisted word is never ok. The host's fixed label is the wording.
+const EVIDENCE_TONE = {passed: 'ok', current: 'ok', ready: 'ok', clear: 'ok', clean: 'ok', settled: 'ok',
+  'in-progress': 'active', starting: 'active', waiting: 'decision', wait: 'decision', ask: 'decision', recommend: 'decision', open: 'decision',
+  candidates: 'decision', 'retry-reviewable': 'decision', partial: 'warn', not_ready: 'warn', hold: 'warn', reconcile: 'warn', 'not-run': 'warn',
+  unverified: 'warn', attention: 'warn', failed: 'danger', invalid: 'danger', historical: 'neutral', retire: 'neutral', unavailable: 'neutral', unrecognized: 'warn'};
+const evidenceWords = state => state === 'unrecognized' ? 'Unrecognized state' : String(state).replace(/[-_]/g, ' ').replace(/^./, c => c.toUpperCase());
+const evidenceText = item => {
+  const trimmed = (item.label ?? '').replace(/^[^:]{1,20}:\s*/, '');
+  return trimmed ? trimmed.replace(/^./, c => c.toUpperCase()) : evidenceWords(item.state);
+};
+const EVIDENCE_NAME = {recovery: 'Recovery', receipt: 'Receipt', autoRoute: 'Auto route', github: 'GitHub', readiness: 'Readiness', followups: 'Follow-ups', closeout: 'Closeout'};
 
 export function renderTask(container, ctx) {
   const {state} = ctx, task = state.task;
   if (container.dataset.swapKey !== 'task:' + task.id) {
-    container.replaceChildren(...['head', 'steps', 'overview', 'pending', 'primary', 'usage', 'foot'].map(id => h('div', {id: 'task-' + id, class: 'stack'})));
+    container.replaceChildren(...['head', 'steps', 'overview', 'workstation', 'pending', 'primary', 'usage', 'foot'].map(id => h('div', {id: 'task-' + id, class: 'stack'})));
     container.dataset.swapKey = 'task:' + task.id;
     delete container.dataset.progressAnnouncement;
   }
@@ -66,6 +102,10 @@ export function renderTask(container, ctx) {
       details.length ? disclosure('More about this status', 'overview-more', kv(details)) : null);
   });
 
+  // Absent on the demo and on a host that does not report it: nothing is drawn then.
+  const draft = state.linkDraft?.taskId === task.id ? state.linkDraft : null;
+  swap(region('workstation'), stableKey([task.workstation, locked, draft?.error]), () => task.workstation ? workstationPanel(ctx, locked) : []);
+
   const pending = state.pendingRun?.taskId === task.id && state.pendingRun.uncertain ? state.pendingRun : null;
   swap(region('pending'), stableKey([pending, locked]), () => pending ? pendingPanel(ctx, pending, locked) : []);
 
@@ -77,7 +117,7 @@ export function renderTask(container, ctx) {
     const acceptance = attempt?.artifact ? demoAcceptance(task) : null;
     swap(primary, stableKey([task.version, task.status, state.routes, state.routeKey, state.approve, state.approvalNotice, locked, acceptance,
       state.taskAdvice, state.subscriptionQuota, quotaExpired(state.subscriptionQuota, state.now),
-      showApproval, !!pending, state.now - (state.now % 30000)]), () => [
+      showApproval, !!pending, task.workstation?.queue, task.workstation?.github != null, state.now - (state.now % 30000)]), () => [
       ['failed', 'cancelled', 'interrupted'].includes(task.status) ? problemPanel(task, attempt) : null,
       savedScopedProgress(attempt,progressView),
       savedTerminalPanel(attempt),
@@ -139,8 +179,19 @@ function approvePanel(ctx, locked, {pending, secondary}) {
   const available = inventory.routes.filter(route => route.readiness.eligible);
   const unavailable = inventory.routes.filter(route => !route.readiness.eligible);
   const lines = task.source.split('\n').filter(line => line.trim()).length;
-  const blockedBy = pending ? 'Resolve the earlier submission first.' : !ready ? 'Choose a route that passes the preview check.'
-    : !state.approve ? 'Tick the approval to enable this.' : 'One attempt runs. The server checks everything again before it starts.';
+  // Queueing exists only where the host reports workstation state and the adapter can queue. A linked
+  // task offers only Queue (the server also refuses a direct run); an unlinked task keeps the direct
+  // run as the primary action and Queue as the secondary one. A job without a recorded end holds both.
+  const ws = task.workstation, canQueue = !!ws && typeof ctx.adapter.queueRun === 'function';
+  const linked = ws?.github != null, held = queueHolds(ws?.queue), reviewableHold = safeHeld(ws?.queue);
+  const blockedBy = pending ? 'Resolve the earlier submission first.'
+    : held ? (ws?.queue?.state === 'held'
+      ? 'The earlier queue request has an unverified interruption outcome. Reconcile it under Workstation before starting another attempt.'
+      : 'An earlier queue request has not ended. See Workstation above.')
+    : !ready ? 'Choose a route that passes the preview check.'
+    : !state.approve ? (reviewableHold ? 'Earlier request was held before start. Review scope and tick the approval to send a new request.' : 'Tick the approval to enable this.')
+    : canQueue && linked ? 'Queues a new approved attempt. The server checks everything again before it starts.'
+    : 'One attempt runs. The server checks everything again before it starts.';
   return h('section', {class: 'panel approve', id: 'approve-panel', 'aria-labelledby': 'approve-heading'},
     h('div', {class: 'panel-head'}, h('h2', {id: 'approve-heading', tabindex: '-1'}, number === 1 ? 'Review and approve' : 'Approve attempt ' + number),
       h('div', {class: 'row'},
@@ -182,27 +233,93 @@ function approvePanel(ctx, locked, {pending, secondary}) {
         ['Preview check', selected.readiness.reason + ' Passing it is not permission to run.']]))) : null,
     h('div', {class: 'decision'},
       h('label', {class: 'check'},
-        h('input', {type: 'checkbox', checked: state.approve, disabled: !ready || locked || pending, dataset: {fid: 'approve'},
+        h('input', {type: 'checkbox', checked: state.approve, disabled: !ready || locked || pending || held, dataset: {fid: 'approve'},
           onchange: event => actions.setApprove(event.target.checked)}),
         h('span', null, 'I approve sending this source snapshot and request to ' + (selected?.label ?? 'the selected route') + ' for attempt ' + number + '.')),
       h('div', {class: 'row'},
-        button('Approve and run attempt ' + number, {kind: 'primary', fid: 'run', disabled: !ready || !state.approve || locked || pending, onClick: actions.run}),
+        canQueue && linked ? null : button('Approve and run attempt ' + number, {kind: 'primary', fid: 'run', disabled: !ready || !state.approve || locked || pending || held, onClick: actions.run}),
+        canQueue ? button('Queue approved attempt ' + number, {kind: linked ? 'primary' : 'default', fid: 'queue-run', disabled: !ready || !state.approve || locked || pending || held, onClick: actions.queueRun}) : null,
         h('span', {class: 'faint', id: 'run-hint'}, blockedBy)),
       h('p', {class: 'faint'}, 'A change to this task or to any material route fact (model identity or build, destination, cloud setting, permissions, readiness) clears the approval. A held route never falls back to a paid one.')));
 }
 
+// ---- Workstation: queue, GitHub link and host evidence ---------------------------------------
+// Host facts reduced by adapters/http.js to closed vocabularies. Every host string is set with
+// textContent. The pull request address is shown as text and is never an href, so this page follows
+// no address the host or the person typed.
+
+function workstationPanel(ctx, locked) {
+  const {state, actions} = ctx, task = state.task, {queue, github, evidence} = task.workstation;
+  const draft = state.linkDraft?.taskId === task.id ? state.linkDraft : null;
+  const stopQueued = event => {
+    const target = {taskId: task.id, jobId: queue.id};
+    confirmDialog({title: 'Stop the queued attempt?', opener: event.currentTarget, confirmLabel: 'Stop queued attempt', destructive: true,
+      holds: () => state.task?.id === target.taskId && state.task.workstation?.queue?.id === target.jobId && state.task.workstation.queue.state === 'queued',
+      onInvalid: () => actions.setNotice('warn', 'The queue changed while the confirmation was open. Nothing was sent. Review the current state.'),
+      onConfirm: () => actions.queueStop(target.jobId),
+      lines: ['This stops a request that has not started. A running attempt uses its own Stop.',
+        'If the queue changes first, this closes and sends nothing.']});
+  };
+  // The host reports a state, a reason and an update time, but no count to measure against, so the
+  // waiting or held reason stands in for a progress bar.
+  const queueStatus = !queue ? null
+    : queue.state === 'queued' ? 'Waiting to start. Progress is not measurable yet.' + (queue.reason ? ' Reason: ' + queue.reason : '')
+    : queue.state === 'dispatching' ? 'Being handed to a builder. Progress is not measurable yet.' + (queue.reason ? ' Reason: ' + queue.reason : '')
+    : safeHeld(queue) ? SAFE_HELD_HELP[queue.reason] + ' (' + queue.reason + ')'
+    : queue.state === 'held' ? (queue.reason === 'interrupted_unknown'
+      ? 'Interrupted while starting; whether a provider ran is unverified (interrupted_unknown). New runs stay held until reconciled.'
+      : 'Held with an unverified reason' + (queue.reason ? ' (' + queue.reason + ')' : '') + '; new runs stay held.')
+    : queue.state === 'unrecognized' ? 'This page does not recognize the state, so it treats the request as still holding.'
+    : 'Ended.' + (queue.reason ? ' Reason: ' + queue.reason : '');
+  const input = h('input', {type: 'text', id: 'link-url', inputmode: 'url', maxlength: 200, autocomplete: 'off', spellcheck: 'false', value: draft?.url ?? '',
+    disabled: locked, dataset: {fid: 'link-url'}, 'aria-describedby': 'link-hint' + (draft?.error ? ' link-error' : ''), 'aria-invalid': draft?.error ? 'true' : undefined,
+    oninput: event => actions.setLinkUrl(event.target.value)});
+  // The repin box applies only to the same address already linked. It starts unticked on every build.
+  const repin = github?.url ? h('input', {type: 'checkbox', id: 'link-repin', disabled: locked, dataset: {fid: 'link-repin'}}) : null;
+  return panel([h('h2', {tabindex: '-1', dataset: {fid: 'queue-status'}}, 'Workstation')],
+    h('div', {class: 'stack'}, h('h3', null, 'Queue'),
+      queue ? kv([['State', chip(QUEUE_LABEL[queue.state] ?? QUEUE_LABEL.unrecognized, QUEUE_TONE[queue.state] ?? 'warn')],
+        ['Status', queueStatus],
+        ['Updated', formatDateTime(queue.updatedAtMs)]]) : h('p', {class: 'muted'}, 'Nothing is queued for this task.'),
+      queue?.state === 'queued' ? h('div', {class: 'row'}, button('Stop queued attempt', {kind: 'danger', fid: 'queue-stop', disabled: locked, onClick: stopQueued})) : null,
+      queue?.state === 'dispatching' ? h('p', {class: 'faint'}, 'Only a queued request can be stopped here. Once an attempt runs, use its Stop controls.') : null),
+    h('div', {class: 'stack'}, h('h3', null, 'GitHub pull request'),
+      github ? kv([['Address', github.url ? h('span', {class: 'mono'}, github.url) : 'The workspace reported a link this page cannot read.'],
+        ['Pinned head', github.head ? h('span', {class: 'mono'}, shortHash(github.head)) : 'Not reported'],
+        ['State', chip(LINK_LABEL[github.state] ?? LINK_LABEL.unrecognized, LINK_TONE[github.state] ?? 'warn')],
+        github.reason ? ['Reason', github.reason] : null]) : h('p', {class: 'muted'}, 'No pull request is linked to this task.'),
+      h('form', {class: 'stack', novalidate: true, onsubmit: event => { event.preventDefault(); actions.linkWorkstation(input.value, {repin: !!repin?.checked}); }},
+        h('label', {for: 'link-url'}, github ? 'Replace the linked pull request' : 'Link a pull request', input,
+          h('span', {class: 'field-hint', id: 'link-hint'}, 'Public https://github.com/owner/repo/pull/number only. The host pins the head. This page never opens it.')),
+        draft?.error ? notice('warn', h('p', {id: 'link-error'}, draft.error)) : null,
+        repin ? h('label', {class: 'check'}, repin, h('span', null, 'Pin the current head. Unticked, the original pin is kept.')) : null,
+        h('div', {class: 'row'},
+          button(github ? 'Replace link' : 'Link pull request', {type: 'submit', fid: 'link-save', disabled: locked}),
+          repin ? button('Check the same link again', {fid: 'link-refresh', disabled: locked, onClick: () => actions.linkWorkstation(github.url, {repin: repin.checked})}) : null))),
+    disclosure('Host evidence', 'ws-evidence',
+      // The host's fixed label is shown as text; the tone comes only from the closed state mapping.
+      kv(evidence.map(item => [EVIDENCE_NAME[item.key], h('span', {dataset: {fid: 'evidence-' + item.key}},
+        chip(evidenceText(item), EVIDENCE_TONE[item.state] ?? 'warn'),
+        item.counts.length ? h('span', {class: 'faint mono', dataset: {fid: 'evidence-' + item.key + '-counts'}}, ' ' + item.counts.map(count => count.name + ' ' + count.value).join(' · ')) : null)])),
+      h('p', {class: 'faint'}, 'Reported by the host. Diagnostic only; it approves nothing.')));
+}
+
 function pendingPanel(ctx, pending, locked) {
-  const {actions} = ctx;
+  const {actions} = ctx, queued = pending.via === 'queue';
   return h('section', {class: 'panel', 'aria-labelledby': 'pending-heading'},
-    h('h2', {id: 'pending-heading'}, 'Run submission outcome unknown'),
-    notice('danger', h('p', null, 'The response to your approval for attempt ' + pending.attemptNumber + ' was lost. The workspace may or may not have recorded it.')),
+    h('h2', {id: 'pending-heading'}, queued ? 'Queue request outcome unknown' : 'Run submission outcome unknown'),
+    notice('danger', h('p', null, queued
+      ? 'The response to your queue request for attempt ' + pending.attemptNumber + ' was lost or could not be matched to this task. The workspace may or may not have queued it.'
+      : 'The response to your approval for attempt ' + pending.attemptNumber + ' was lost. The workspace may or may not have recorded it.')),
     pending.retryRejected ? notice('warn', h('p', {'data-fid': 'resend-refused'}, 'Your last resend was refused' +
       (pending.retryRejected.status ? ' (HTTP ' + pending.retryRejected.status + ')' : '') +
       '. That refusal applies only to the resend. Whether the original submission was recorded is still unknown, so this request is kept.')) : null,
-    h('p', null, 'Check the result first. Sending again uses the same request, so a recorded submission is returned instead of starting a second attempt. A new approval is unavailable until this is resolved.'),
+    h('p', null, queued
+      ? 'Sending again uses the same request identity and body, so the workspace can recognize a request it already holds. A new approval is unavailable until this is resolved.'
+      : 'Check the result first. Sending again uses the same request, so a recorded submission is returned instead of starting a second attempt. A new approval is unavailable until this is resolved.'),
     h('div', {class: 'row'},
-      button('Check submission result', {kind: 'primary', fid: 'check-submission', disabled: locked, onClick: actions.checkRunSubmission}),
-      button('Send the same submission again', {fid: 'resend-submission', disabled: locked, onClick: actions.resendRunSubmission})),
+      queued ? null : button('Check submission result', {kind: 'primary', fid: 'check-submission', disabled: locked, onClick: actions.checkRunSubmission}),
+      button(queued ? 'Send the same queue request again' : 'Send the same submission again', {kind: queued ? 'primary' : 'default', fid: 'resend-submission', disabled: locked, onClick: actions.resendRunSubmission})),
     h('p', {class: 'faint mono'}, 'Request ' + shortHash(pending.requestId) + ' · task version ' + pending.body.version + ' · kept in this tab, no task text'));
 }
 

@@ -2,13 +2,15 @@ import {h, icon, swap, stableKey} from '../core/dom.js';
 import {button, chip, notice, emptyState} from '../ui/primitives.js';
 import {STATUS_LABEL, STATUS_TONE} from '../logic/situation.js';
 import {formatAge} from '../core/format.js';
-import {renderTask} from './task.js';
+import {renderTask, QUEUE_LABEL, QUEUE_TONE, QUEUE_WAITING} from './task.js';
 import {renderQualifiedTask} from './qualified.js';
 
 const FILTERS = [
   ['all', 'All', () => true],
   ['needs', 'Needs you', task => !!task.attention],
   ['running', 'Running', task => task.status === 'running'],
+  // Rows carry a queue job only from a host that reports one; the demo rows never do, so its filter count is 0.
+  ['queued', 'Queued', task => QUEUE_WAITING.includes(task.queue?.state)],
   ['drafts', 'Drafts', task => task.status === 'draft'],
   ['done', 'Decided', task => ['accepted', 'rejected'].includes(task.status)],
 ];
@@ -31,9 +33,11 @@ export function renderWork(main, ctx) {
   main.querySelector('#split').classList.toggle('has-detail', hasDetail);
 
   swap(main.querySelector('#list-head'), stableKey([hasDetail]), () => h(hasDetail ? 'h2' : 'h1', null, 'Tasks'));
-  const counts = Object.fromEntries(FILTERS.map(([key, , test]) => [key, state.tasks.filter(test).length]));
+  // The Queued filter exists only where the adapter can queue, so the demo keeps its original filters.
+  const filters = FILTERS.filter(([key]) => key !== 'queued' || typeof ctx.adapter.queueRun === 'function');
+  const counts = Object.fromEntries(filters.map(([key, , test]) => [key, state.tasks.filter(test).length]));
   swap(main.querySelector('#list-filters'), stableKey([state.filter, counts]), () => h('div', {class: 'filters', role: 'group', 'aria-label': 'Filter tasks'},
-    FILTERS.map(([key, label]) => button(label + ' ' + counts[key], {pressed: state.filter === key, fid: 'filter-' + key, onClick: () => actions.setFilter(key)}))));
+    filters.map(([key, label]) => button(label + ' ' + counts[key], {pressed: state.filter === key, fid: 'filter-' + key, onClick: () => actions.setFilter(key)}))));
 
   const test = FILTERS.find(([key]) => key === state.filter)[2];
   const query = state.query.trim().toLowerCase();
@@ -48,6 +52,7 @@ export function renderWork(main, ctx) {
       h('a', {class: 'task-row', href: '#/task/' + task.id, 'aria-current': task.id === state.task?.id ? 'true' : undefined, dataset: {fid: 'task-' + task.id}},
         h('span', {class: 'title'}, task.title),
         h('span', {class: 'meta'}, chip(STATUS_LABEL[task.status] ?? task.status, STATUS_TONE[task.status]),
+          task.queue ? chip('Queue: ' + (QUEUE_LABEL[task.queue.state] ?? QUEUE_LABEL.unrecognized), QUEUE_TONE[task.queue.state] ?? 'warn') : null,
           // The host list reports neither attempt count nor update time; nothing is shown for them.
           task.attempts == null ? null : h('span', null, task.attempts + (task.attempts === 1 ? ' attempt' : ' attempts')),
           task.updated ? h('span', null, formatAge(Math.max(0, state.now - Date.parse(task.updated)))) : null),

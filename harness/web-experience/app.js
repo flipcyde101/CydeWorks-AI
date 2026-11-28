@@ -2,7 +2,7 @@
 // The read loop only reads. Commands, approvals and submissions are never replayed automatically.
 
 import {createDemoAdapter} from './demo/adapter.js';
-import {createHttpAdapter} from './adapters/http.js';
+import {createHttpAdapter, publicPullUrl} from './adapters/http.js';
 import {classifyError} from './adapters/contract.js';
 import {swap, stableKey} from './core/dom.js';
 import {mode, readAdapterMode} from './core/mode.js';
@@ -13,6 +13,7 @@ import {readSourceFile, rememberedTask, rememberTask} from './logic/parity.js';
 import {captureApproval, approvalProblems, submissionBody, terminalTargetHolds, evidenceProblem} from './logic/approval.js';
 import {renderSidebar, renderBanner, openDemoControls, renderUnlock} from './views/shell.js';
 import {renderWork} from './views/work.js';
+import {QUEUE_LABEL, queueHolds} from './views/task.js';
 import {qualifiedProgress} from './views/qualified.js';
 import {renderConnections} from './views/connections.js';
 import {renderUsage} from './views/usage.js';
@@ -38,7 +39,7 @@ const state = {
   path: [], tasks: [], task: null, routes: null, routeKey: null, taskAdvice: null, subscriptionQuota: null,
   // approve mirrors the checkbox. approval is the captured binding; both are cleared together.
   approve: false, approval: null, approvalNotice: null, announcedNotice: null,
-  pendingRun: null, anotherAttempt: null,
+  pendingRun: null, anotherAttempt: null, linkDraft: null,
   connection: 'connected', failures: 0, retryAt: 0, needsReconcile: false,
   taskReadError: null, pendingNavigation: false, sourceRead: null, pendingDraft: mode.synthetic ? null : readPendingDraft(),
   lease: null, leaseHeartbeatAt: 0, detached: false, filter: 'all', query: '', busy: false, notice: null,
@@ -149,7 +150,7 @@ function concealSession({explicit}) {
   state.lease = null; state.approve = false; state.approval = null; state.approvalNotice = null;
   state.task = null; state.tasks = []; state.routes = null; state.routeKey = null; state.cache = {};
   state.taskAdvice = null; state.subscriptionQuota = null;
-  state.notice = null; state.anotherAttempt = null; state.detached = false; state.needsReconcile = false;
+  state.notice = null; state.anotherAttempt = null; state.linkDraft = null; state.detached = false; state.needsReconcile = false;
   state.sourceRead = null; state.taskReadError = null; state.pendingNavigation = false;
   state.compose = {kind: state.compose?.kind ?? 'brief', title: '', request: '', source: '', filename: '', expected: '', editing: null, error: null, rev: (state.compose?.rev ?? 0) + 1};
   state.busy = false; state.busyToken = null;
@@ -214,6 +215,10 @@ async function loop() {
               previous.version + ' is now ' + latest.version + '). Review the current scope and approve again.';
           }
           if (previous.status !== latest.status) { announce(statusAnnouncement(latest)); await refreshList(); }
+          const queueNow = latest.workstation?.queue?.state;
+          if (queueNow !== undefined && queueNow !== previous.workstation?.queue?.state) announce('Queue: ' + (QUEUE_LABEL[queueNow] ?? QUEUE_LABEL.unrecognized) + '.');
+          if ((state.approve || state.approval) && queueHolds(latest.workstation?.queue))
+            clearApproval('Your approval was cleared because a queue request is holding this task. Review Workstation above.');
         }
         if (stillViewing() && state.lease && running) {
           const lease = state.lease;
@@ -332,15 +337,19 @@ function releaseView() {
 // A malformed or uncorrelated success is rejected by the adapter without a status, so it is handled
 // exactly like a lost response. A result that arrives after a Lock resolves the pending identity (it
 // is correlated) but is not shown.
+// pending.via === 'queue' sends the same keyed body to the queue route instead. The identity, the
+// exact-resend rule and the uncertainty handling are identical. A queue success returns a job, not a
+// task, so the task is read again and the pending identity is already cleared by then.
 async function sendRun(pending) {
   const epoch = state.sessionEpoch;
-  const retry = pending.uncertain === true;
+  const retry = pending.uncertain === true, queued = pending.via === 'queue';
   const record = {taskId: pending.taskId, requestId: pending.requestId, attemptNumber: pending.attemptNumber, body: pending.body};
+  if (queued) record.via = 'queue';
   if (pending.retryRejected) record.retryRejected = pending.retryRejected;
   rememberPendingRun(record);
   state.pendingRun = {...record, uncertain: retry};
   let result;
-  try { result = await adapter.run(pending.taskId, pending.body); }
+  try { result = await (queued ? adapter.queueRun(pending.taskId, pending.body) : adapter.run(pending.taskId, pending.body)); }
   catch (error) {
     if (retry) {
       // A resend with no definite answer is not a refusal; only a status is recorded as one.
@@ -357,8 +366,35 @@ async function sendRun(pending) {
     throw error;
   }
   forgetPendingRun(pending.taskId);
+  if (queued) {
+    // The returned job already matches this task and request ID (checked by the adapter). Re-read the
+    // task to observe current queue/run state, since dispatch may already have started or finished.
+    const task = await adapter.getTask(pending.taskId);
+    if (state.sessionEpoch === epoch && state.task?.id === task.id) state.task = task;
+    const observed = task.workstation?.queue ?? null;
+    return {job: result, observed, confirmed: observed?.id === result.id};
+  }
   if (state.sessionEpoch === epoch) state.task = result;
   return result;
+}
+
+// Consumes the captured approval for a run or a queue request. A diverged approval is cleared and
+// nothing is returned. Otherwise the keyed body is built only from the binding, never current values.
+function takeApproval(via) {
+  const binding = state.approval;
+  if (queueHolds(state.task?.workstation?.queue)) {
+    clearApproval('Nothing was sent. An earlier queue request is holding this task. Review Workstation above.');
+    return null;
+  }
+  const problems = approvalProblems(binding, state.task, selectedRoute(), {inventory: state.routes, now: Date.now()});
+  if (problems.length) {
+    clearApproval('Nothing was sent. Your approval no longer matches what is on screen: ' + problems.join('; ') + '. Review and approve again.');
+    return null;
+  }
+  const pending = {taskId: binding.taskId, requestId: binding.requestId, attemptNumber: binding.attemptNumber, body: submissionBody(binding)};
+  if (via === 'queue') pending.via = 'queue';
+  clearApproval();
+  return pending;
 }
 
 const actions = {
@@ -572,7 +608,7 @@ const actions = {
   setApprove(value) {
     if (!value) { clearApproval(); render(); return; }
     const route = selectedRoute();
-    if (!state.task || !route?.readiness.eligible || state.pendingRun?.uncertain) { clearApproval(); render(); return; }
+    if (!state.task || !route?.readiness.eligible || state.pendingRun?.uncertain || queueHolds(state.task.workstation?.queue)) { clearApproval(); render(); return; }
     const stale = evidenceProblem(state.routes, Date.now());
     if (stale) { clearApproval('Approval is unavailable because ' + stale + '. Refresh routes first.'); render(); return; }
     state.approval = captureApproval(state.task, route, {requestId: crypto.randomUUID()});
@@ -589,23 +625,63 @@ const actions = {
   hideAnotherAttempt() { state.anotherAttempt = null; clearApproval(); state.pendingFocus = '[data-fid="another-attempt"]'; render(); },
   // Submits the captured approval, never current values. A diverged approval is cleared, not sent.
   run: () => act(async epoch => {
-    const binding = state.approval;
-    const problems = approvalProblems(binding, state.task, selectedRoute(), {inventory: state.routes, now: Date.now()});
-    if (problems.length) {
-      clearApproval('Nothing was sent. Your approval no longer matches what is on screen: ' + problems.join('; ') + '. Review and approve again.');
-      return;
-    }
-    const pending = {taskId: binding.taskId, requestId: binding.requestId, attemptNumber: binding.attemptNumber, body: submissionBody(binding)};
-    clearApproval();
+    const pending = takeApproval();
+    if (!pending) return;
     fresh(epoch, await sendRun(pending));
     state.detached = false; state.anotherAttempt = null; state.pendingFocus = '#main h1';
     announce('Attempt started. You are observing read-only.');
     await refreshList();
   }),
+  // Queues the same approved attempt: the same captured binding and the same keyed body as run.
+  queueRun: () => act(async epoch => {
+    const pending = takeApproval('queue');
+    if (!pending) return;
+    const sent = fresh(epoch, await sendRun(pending));
+    state.anotherAttempt = null; state.pendingFocus = '[data-fid="queue-status"]';
+    announce(sent.confirmed
+      ? 'Queue request recorded (' + (QUEUE_LABEL[sent.observed.state] ?? QUEUE_LABEL.unrecognized) + ').'
+      : 'Queue request recorded, but the task view shows a different queue record. Check the queue state.');
+    await refreshList();
+  }),
+  // Stops a queued job only. An unknown outcome is never resent; the task is read again instead.
+  queueStop: jobId => act(async epoch => {
+    const task = state.task;
+    if (!task) return;
+    const stopped = fresh(epoch, await adapter.queueStop(task.id, jobId));
+    state.task = fresh(epoch, await adapter.getTask(task.id));
+    await refreshList();
+    const observed = state.task.workstation?.queue;
+    const label = QUEUE_LABEL[(observed?.id === stopped.id ? observed : stopped).state] ?? QUEUE_LABEL.unrecognized;
+    setNotice('info', 'Queue stop recorded (' + label + ').');
+  }),
+  // Typing never renders, so the field keeps its caret. An earlier error stays until the next save.
+  setLinkUrl(url) { state.linkDraft = {taskId: state.task?.id ?? null, url, error: state.linkDraft?.error ?? null}; },
+  // Links or refreshes the public GitHub pull request. The host pins the head; the page sends only the
+  // task version and the address, and shows the task view the host returns.
+  // repin is honoured only for the address already linked; otherwise the host just refreshes the pin.
+  linkWorkstation: (url, {repin = false} = {}) => act(async epoch => {
+    const task = state.task, address = publicPullUrl(url);
+    if (!task) return;
+    if (!address) {
+      state.linkDraft = {taskId: task.id, url: typeof url === 'string' ? url : '', error: 'Use a public GitHub pull request address, such as https://github.com/owner/repo/pull/1. Nothing was sent.'};
+      state.pendingFocus = '[data-fid="link-url"]';
+      return;
+    }
+    state.linkDraft = {taskId: task.id, url: address, error: null};
+    const pinCurrent = repin === true && address === task.workstation?.github?.url;
+    const saved = fresh(epoch, await adapter.linkWorkstation(task.id, {version: task.version, url: address, repin: pinCurrent}));
+    state.linkDraft = null;
+    if (state.task?.id === saved.id && saved.version >= state.task.version) {
+      if (saved.version !== state.task.version && (state.approve || state.approval))
+        clearApproval('Your approval was cleared because the task changed after you approved it (version ' + state.task.version + ' is now ' + saved.version + '). Review the current scope and approve again.');
+      state.task = saved;
+    }
+    setNotice('info', pinCurrent ? 'Pull request link saved with the current head pinned.' : 'Pull request link saved. The host pinned the head.');
+  }),
   // After an uncertain response: look up the same task and request ID. A 404 is not proof.
   checkRunSubmission: () => act(async epoch => {
     const pending = state.pendingRun;
-    if (!pending) return;
+    if (!pending || pending.via === 'queue') return;
     try {
       // A lookup result is correlated by the adapter (request and task ID); then the identity clears.
       const found = await adapter.lookupRunSubmission(pending.taskId, pending.requestId);
@@ -625,8 +701,12 @@ const actions = {
     const pending = state.pendingRun;
     if (!pending) return;
     const result = fresh(epoch, await sendRun(pending));
-    state.pendingFocus = '#main h1';
-    setNotice('info', result.runSubmission?.replayed
+    state.pendingFocus = pending.via === 'queue' ? '[data-fid="queue-status"]' : '#main h1';
+    setNotice('info', pending.via === 'queue'
+      ? (result.confirmed
+        ? 'Queue request recorded (' + (QUEUE_LABEL[result.observed.state] ?? QUEUE_LABEL.unrecognized) + ').'
+        : 'Queue request recorded, but the task view shows a different queue record. Check the queue state.')
+      : result.runSubmission?.replayed
       ? 'The workspace already had this submission as attempt ' + pending.attemptNumber + '. No new attempt was started.'
       : 'Submission recorded as attempt ' + pending.attemptNumber + '.');
     await refreshList();
