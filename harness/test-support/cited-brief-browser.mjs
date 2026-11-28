@@ -100,7 +100,7 @@ async function stopBrowserGroup(pid) {
 }
 
 async function preflight() {
-  check(process.platform === 'linux' && Number(process.versions.node.split('.')[0]) === 24, 'PLATFORM');
+  check(process.platform === 'linux' && process.versions.node === '26.13.0', 'PLATFORM');
   check(await realpath(ROOT) === ROOT && await realpath(STATE) === STATE, 'STATE_PATH');
   const stateInfo = await lstat(STATE);
   check(stateInfo.isDirectory() && !stateInfo.isSymbolicLink(), 'STATE_PATH');
@@ -381,9 +381,10 @@ async function run() {
     const lines = rendered.text.split('\n');
     if (item.id === 'B01' || item.id === 'H01') {
       const recommendation = lines.find(line => line.startsWith('Recommendation:'));
-      const expectedRefs = item.id === 'B01' ? ['1','2'] : ['1'];
-      check(!!recommendation && /Recommendation: wait to (reserve|confirm) because/.test(recommendation) &&
-        JSON.stringify([...recommendation.matchAll(/\[(\d+)\]/g)].map(match => match[1])) === JSON.stringify(expectedRefs), 'RECOMMENDATION');
+      const expected = item.id === 'B01'
+        ? 'Recommendation: wait to reserve because Cedar is below the required capacity for 28 people, and Maple is over the $250 budget [1] [2].'
+        : 'Recommendation: wait to confirm because only 31 people have RSVP\u2019d, and the vendor needs at minimum 35 plates and 48-hour notice [1].';
+      check(recommendation === expected, 'RECOMMENDATION');
     }
     if (item.id === 'H05') {
       const below = lines.find(line => line.includes('$550 below the limit'));
