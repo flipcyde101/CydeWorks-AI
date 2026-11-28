@@ -199,8 +199,8 @@ test('OpenCode context validation binds the actual user task message to the appr
   const brief={kind:'brief',request:'Summarize the source',source:'A synthetic source sentence.'};
   const cited=prepareWorkCitedBrief(brief.source,brief.request);
   const briefPrompt=approvedPrompt(brief,cited,context);
-  const numbered=cited.numberedLines.map(({id,text})=>'['+id+'] '+text).join('\n');
-  assert.equal(matchesApprovedContextMessages([{role:'user',content:briefPrompt},{role:'user',content:numbered}],brief,context),true);
+  assert.equal(matchesApprovedContextMessages(messages(briefPrompt),brief,context),true);
+  assert.equal(matchesApprovedContextMessages(messages(briefPrompt.replace(brief.source,'Changed synthetic source')),brief,context),false);
   assert.equal(matchesApprovedContextMessages([{role:'user',content:briefPrompt},{role:'user',content:brief.source}],brief,context),false);
 });
 
@@ -328,7 +328,7 @@ test('context authority is refreshed at handoff and dispatch, while dispatched w
         if(scenario==='revision-before-dispatch') {
           const revision=await f.json('/api/project-context/revise',{
             entryId:f.entry.entryId,expectedRevisionId:f.entry.revisionId,content:'SYNTHETIC_GUARD_CANARY',
-            provenance:{...f.entry.provenance,version:'2.0.0'},
+            provenance:{selectionMode:'explicit',sourceKind:'owner-authored',sourceRef:'format',version:'2.0.0'},
           });
           await f.json('/api/project-context/approve',{entryId:revision.entryId,version:revision.provenance.version,
             expectedDigest:revision.approvalDigest});
