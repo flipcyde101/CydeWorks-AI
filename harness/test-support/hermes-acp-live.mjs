@@ -11,13 +11,13 @@ import {createHermesBrief} from '../providers/hermes.mjs';
 // command, version or wire shape. The adapters still check the wire identity.
 //
 // host.spawn({role, pin, signal}) resolves to:
-//   {readable, writable, cwd, attestation, waitForModelInFlight, teardown}
+//   {readable, writable, cwd, attestation, observeModelActivity, teardown}
 //   readable/writable  Node byte streams for the engine stdout/stdin.
 //   cwd                absolute disposable source directory (no tools, no mcp).
 //   attestation        exactly ATTESTATION_KEYS, every claim host-verified for
 //                      this process before it was handed over.
-//   waitForModelInFlight({processId, model, promptSha256, signal}) waits for
-//                      the cancel turn's exact dispatch at the model endpoint.
+//   observeModelActivity({processId, model, promptSha256, inFlight, signal})
+//                      verifies this exact turn's active or idle state at the endpoint.
 //   teardown()         resolves exactly TEARDOWN_KEYS after the host has ended the
 //                      whole process tree, ended the pipes and measured and removed
 //                      the scratch. It must be safe to call once only.
@@ -44,7 +44,7 @@ const REASONS=['spawn-failed','spawn-timeout','spawn-contract-invalid','attestat
   'teardown-shape','teardown-failed','teardown-timeout','engine-exit-unverified','process-tree-unverified',
   'scratch-over-limit','scratch-not-removed','model-dispatch-unproven','brief-unsettled','brief-output-invalid',
   'prompt-input-mismatch','call-count-mismatch','spawn-cleanup-unresolved','model-in-flight-unproven','cancel-not-exercised',
-  'cancel-acknowledgement-unverified','cancelled-output-released'];
+  'cancel-acknowledgement-unverified','model-idle-unverified','channel-drain-unverified','cancelled-output-released'];
 const ENUMS=new Set([HERMES_ACP_QUALIFICATION_SCHEMA,'qualified','blocked','failed','brief','cancel','unresolved',
   'not-attempted','not-exercised','none','cancelled','other',...REASONS]);
 
@@ -110,17 +110,19 @@ export function verifyHermesAcpTeardown(value,pin) {
   const tree=read(evidence?.processTree,['verified','remaining']);
   const scratch=read(evidence?.scratch,['bytes','removed']);
   const requests=read(evidence?.modelRequests,['endpointIdentity','count','processId','model','promptSha256']);
-  if(!evidence||!tree||!scratch||!requests||typeof evidence.forcedKill!=='boolean'||
-      !int(scratch.bytes,0,Number.MAX_SAFE_INTEGER)||!int(requests.count,0,1)||
-      !identity(requests.processId)||requests.model!==pin.model||
-      (requests.promptSha256!==null&&(typeof requests.promptSha256!=='string'||!hex64.test(requests.promptSha256)))||
+  if(!evidence||!tree||!scratch||typeof evidence.forcedKill!=='boolean'||
+      !int(scratch.bytes,0,Number.MAX_SAFE_INTEGER)||
       typeof tree.remaining!=='number')return bad('teardown-shape');
   if(evidence.engineExited!==true)return bad('engine-exit-unverified');
   if(tree.verified!==true||tree.remaining!==0)return bad('process-tree-unverified');
   if(scratch.bytes>pin.maxScratchBytes)return bad('scratch-over-limit');
   if(scratch.removed!==true)return bad('scratch-not-removed');
-  if(requests.endpointIdentity!==pin.modelEndpoint)return bad('model-endpoint-mismatch');
-  return {reason:null,dispatchCount:requests.count,dispatchIdentity:requests,
+  const dispatchValid=requests&&int(requests.count,0,1)&&identity(requests.processId)&&requests.model===pin.model&&
+    ((requests.count===0&&requests.promptSha256===null)||
+      (typeof requests.promptSha256==='string'&&hex64.test(requests.promptSha256)));
+  const dispatchReason=dispatchValid&&requests.endpointIdentity!==pin.modelEndpoint?'model-endpoint-mismatch':null;
+  return {reason:null,dispatchCount:dispatchValid&&!dispatchReason?requests.count:null,
+    dispatchIdentity:dispatchValid&&!dispatchReason?requests:null,dispatchReason,
     forcedKill:evidence.forcedKill,scratchBytes:scratch.bytes};
 }
 
@@ -187,7 +189,8 @@ async function spawnBounded(host,spawn,role,pin) {
 const blankRecord=role=>({role,processSha256:null,attestationSha256:null,teardownSha256:null,attested:false,
   teardownVerified:false,forcedKill:null,scratchBytes:null,dispatchCount:null,
   calls:{initialize:0,newSession:0,prompt:0,cancel:0},promptSha256:null,settled:false,
-  adapterProcessExited:false,modelInFlight:false,cancelSent:false,wireStopReason:'none',
+  adapterProcessExited:false,channelDrained:false,modelInFlight:false,cancelSent:false,
+  cancelAcknowledged:false,modelIdleAfterCancel:false,wireStopReason:'none',
   artifactSha256:null,summarySha256:null,lineCount:null,usage:null});
 
 async function runProcess({host,spawn,role,pin,previousIds}) {
@@ -202,7 +205,7 @@ async function runProcess({host,spawn,role,pin,previousIds}) {
   const spawned=started.spawned;
   const readable=spawned?.readable,writable=spawned?.writable,cwd=spawned?.cwd;
   const teardownFn=spawned?.teardown,attestation=spawned?.attestation;
-  const waitForModelInFlight=spawned?.waitForModelInFlight;
+  const observeModelActivity=spawned?.observeModelActivity;
 
   let teardownPromise;
   const teardownOnce=()=>teardownPromise??=Promise.resolve()
@@ -227,11 +230,12 @@ async function runProcess({host,spawn,role,pin,previousIds}) {
       rec.teardownVerified=true;rec.forcedKill=check.forcedKill;
       rec.scratchBytes=check.scratchBytes;
     }
+    if(check.dispatchReason)fail(check.dispatchReason);
     return check;
   };
 
   if(typeof teardownFn!=='function'||typeof cwd!=='string'||!isAbsolute(cwd)||!readable||!writable||
-      (role==='cancel'&&typeof waitForModelInFlight!=='function')) {
+      (role==='cancel'&&typeof observeModelActivity!=='function')) {
     fail('spawn-contract-invalid',true);
     await settleTeardown();
     return out;
@@ -253,6 +257,15 @@ async function runProcess({host,spawn,role,pin,previousIds}) {
   const observation=new AbortController();
   let promptText=null;
   let promptReply;
+  function checkModelActivity(inFlight,signal) {
+    const dispatch={processId:attestation.processId,model:pin.model,promptSha256:sha(promptText)};
+    return Promise.resolve().then(()=>observeModelActivity.call(spawned,{...dispatch,inFlight,signal}))
+      .then(evidence=>{
+        const seen=read(evidence,['processId','model','promptSha256','endpointIdentity','inFlight']);
+        return !signal.aborted&&seen?.inFlight===inFlight&&seen.endpointIdentity===pin.modelEndpoint&&
+          seen.processId===dispatch.processId&&seen.model===dispatch.model&&seen.promptSha256===dispatch.promptSha256;
+      }).catch(()=>false);
+  }
   const runner=createHermesBrief({agentVersion:pin.agentVersion,timeoutMs:pin.timeoutMs,cleanupMs:pin.cleanupMs,
     open(handlers) {
       const transport=createHermesAcpTransport({readable,writable,handlers,maxFrameBytes:pin.maxFrameBytes,
@@ -262,7 +275,11 @@ async function runProcess({host,spawn,role,pin,previousIds}) {
           return {engineExited:done.ok&&read(done.value,TEARDOWN_KEYS)?.engineExited===true};
         }});
       const wire=transport.connection;
-      return {cwd,close:()=>transport.close(),connection:{
+      return {cwd,async close() {
+        const cleanup=await transport.close();
+        rec.channelDrained=cleanup.channelDrained===true;
+        return cleanup;
+      },connection:{
         initialize:params=>{calls.initialize++;return wire.initialize(params);},
         newSession:params=>{calls.newSession++;return wire.newSession(params);},
         prompt:params=>{
@@ -271,13 +288,9 @@ async function runProcess({host,spawn,role,pin,previousIds}) {
           promptReply=wire.prompt(params);
           promptReply.then(value=>{rec.wireStopReason=value?.stopReason==='cancelled'?'cancelled':'other';},()=>{});
           if(role==='cancel') {
-            const dispatch={processId:attestation.processId,model:pin.model,promptSha256:sha(promptText)};
-            Promise.resolve().then(()=>waitForModelInFlight.call(spawned,{...dispatch,signal:observation.signal}))
-              .then(evidence=>{
-                const seen=read(evidence,['processId','model','promptSha256','endpointIdentity','inFlight']);
-                if(observation.signal.aborted||rec.wireStopReason!=='none'||seen?.inFlight!==true||
-                    seen.endpointIdentity!==pin.modelEndpoint||seen.processId!==dispatch.processId||
-                    seen.model!==dispatch.model||seen.promptSha256!==dispatch.promptSha256)return;
+            checkModelActivity(true,observation.signal)
+              .then(seen=>{
+                if(observation.signal.aborted||rec.wireStopReason!=='none'||!seen)return;
                 rec.modelInFlight=true;
                 stop.abort();
               }).catch(()=>{});
@@ -287,15 +300,24 @@ async function runProcess({host,spawn,role,pin,previousIds}) {
         async cancel(params) {
           if(role==='cancel'&&!stop.signal.aborted)return;
           calls.cancel++;
-          await wire.cancel(params);
-          rec.cancelSent=true;
-          if(role!=='cancel')return;
+          if(role!=='cancel')return wire.cancel(params);
+          const cancelPhase=new AbortController();
           let timer;
           try {
-            await Promise.race([promptReply.catch(()=>{}),
-              new Promise(resolve=>{timer=setTimeout(resolve,pin.cleanupMs-100);})]);
+            const observed=wire.cancel(params).then(async()=>{
+              if(cancelPhase.signal.aborted||teardownPromise)return;
+              rec.cancelSent=true;
+              const value=await promptReply;
+              if(cancelPhase.signal.aborted||teardownPromise||value?.stopReason!=='cancelled')return;
+              rec.cancelAcknowledged=true;
+              if(await checkModelActivity(false,cancelPhase.signal)&&!cancelPhase.signal.aborted&&!teardownPromise)
+                rec.modelIdleAfterCancel=true;
+            }).catch(()=>{});
+            await Promise.race([observed,
+              new Promise(resolve=>{timer=setTimeout(()=>{cancelPhase.abort();resolve();},pin.cleanupMs-100);})]);
           } finally {
             clearTimeout(timer);
+            cancelPhase.abort();
           }
         },
       }};
@@ -318,6 +340,7 @@ async function runProcess({host,spawn,role,pin,previousIds}) {
      teardown.dispatchIdentity?.promptSha256===rec.promptSha256)rec.dispatchCount=teardown.dispatchCount;
   else rec.dispatchCount=null;
   if(!rec.adapterProcessExited)fail('engine-exit-unverified');
+  if(!rec.channelDrained)fail('channel-drain-unverified');
   if(calls.initialize!==1||calls.newSession>1||calls.prompt>1||calls.cancel>1||(role==='brief'&&calls.cancel>0))
     fail('call-count-mismatch');
   if(promptText!==null) {
@@ -343,8 +366,11 @@ async function runProcess({host,spawn,role,pin,previousIds}) {
     if(!rec.modelInFlight)fail('model-in-flight-unproven');
     if(rec.dispatchCount!==1)fail('model-dispatch-unproven');
     if(calls.cancel===0||rec.settled){fail('cancel-not-exercised');out.cancelOutcome='not-exercised';}
-    else if(!rec.cancelSent||rec.wireStopReason!=='cancelled') {
+    else if(!rec.cancelSent||!rec.cancelAcknowledged) {
       fail('cancel-acknowledgement-unverified');
+      out.cancelOutcome='unresolved';
+    } else if(!rec.modelIdleAfterCancel) {
+      fail('model-idle-unverified');
       out.cancelOutcome='unresolved';
     } else out.cancelOutcome='cancelled';
   }

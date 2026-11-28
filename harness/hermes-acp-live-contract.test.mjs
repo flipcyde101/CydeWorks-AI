@@ -38,14 +38,18 @@ function engineFixture({agentVersion='1.2.3',model='local/model-a',promptMode='c
       promptText=message.params.prompt[0].text;
       if(promptMode==='complete')send(update(text),reply(message.id,{stopReason:'end_turn',
         usage:{inputTokens:30,outputTokens:12,cachedReadTokens:4}}));
-    } else if(message.method==='session/cancel'&&promptMode==='cancel') {
+    } else if(message.method==='session/cancel'&&['cancel','broken-drain'].includes(promptMode)) {
       modelInFlight=false;
       send(reply(promptId,{stopReason:'cancelled'}));
     }
     done();
   }});
   return {input,output,frames:()=>frames,modelRequests:()=>modelRequests,promptText:()=>promptText,
-    modelInFlight:()=>modelInFlight};
+    modelInFlight:()=>modelInFlight,finish() {
+      if(promptMode==='late-cancel')send(reply(promptId,{stopReason:'cancelled'}));
+      if(promptMode==='broken-drain')input.destroy();
+      else input.end();
+    }};
 }
 
 const goodAttestation=role=>({processId:'process-'+role,networkNone:true,sourceReadonly:true,
@@ -57,7 +61,7 @@ const goodTeardown=(engine,processId='process-brief')=>({engineExited:true,proce
     promptSha256:engine.promptText()?sha(engine.promptText()):null}});
 
 function hostFixture({engine=role=>({promptMode:role==='cancel'?'cancel':'complete'}),attestation={},
-  inFlight={},teardown={},spawn:custom}={}) {
+  inFlight={},idle={},teardown={},spawn:custom}={}) {
   const spawned=[],requests=[];
   const pick=(value,role)=>typeof value==='function'?value(role):value;
   return {spawned,requests,async spawn(request) {
@@ -69,17 +73,18 @@ function hostFixture({engine=role=>({promptMode:role==='cancel'?'cancel':'comple
     spawned.push(entry);
     const proof={...goodAttestation(role),...pick(attestation,role)};
     return {readable:fake.input,writable:fake.output,cwd:'/synthetic',attestation:proof,
-      async waitForModelInFlight() {
+      async observeModelActivity({inFlight:expected}) {
         await new Promise(resolve=>setImmediate(resolve));
         return {processId:proof.processId,model:pin.model,endpointIdentity:pin.modelEndpoint,
-          promptSha256:fake.promptText()?sha(fake.promptText()):null,inFlight:fake.modelInFlight(),...inFlight};
+          promptSha256:fake.promptText()?sha(fake.promptText()):null,inFlight:fake.modelInFlight(),
+          ...(expected?inFlight:idle)};
       },
       async teardown() {
         entry.teardowns++;
         const override=pick(teardown,role);
         if(override===THROW)throw Error('PRIVATE_HOST_DETAIL');
         if(override===HANG)return new Promise(()=>{});
-        fake.input.end();
+        fake.finish();
         const defaults=goodTeardown(fake,proof.processId||'process-'+role);
         return {...defaults,...override,modelRequests:{...defaults.modelRequests,...override.modelRequests}};
       }};
@@ -115,6 +120,9 @@ test('a pinned brief and one explicit cancel yield a qualified digest-only recei
   assert.equal(second.settled,false);
   assert.equal(second.modelInFlight,true);
   assert.equal(second.cancelSent,true);
+  assert.equal(second.cancelAcknowledged,true);
+  assert.equal(second.modelIdleAfterCancel,true);
+  assert.equal(second.channelDrained,true);
   assert.equal(second.wireStopReason,'cancelled');
   assert.deepEqual(second.calls,{initialize:1,newSession:1,prompt:1,cancel:1});
   assert.deepEqual(receipt.cancel,{attempts:1,outcome:'cancelled'});
@@ -187,7 +195,7 @@ test('attestation and teardown evidence are read as exact own data properties',(
   assert.equal(verifyHermesAcpAttestation(goodAttestation('brief'),pin),null);
   assert.equal(verifyHermesAcpAttestation(null,pin),'attestation-shape');
   assert.equal(verifyHermesAcpAttestation([],pin),'attestation-shape');
-  const good=goodTeardown({modelRequests:()=>1,promptText:()=>null});
+  const good=goodTeardown({modelRequests:()=>1,promptText:()=>goodText});
   assert.equal(verifyHermesAcpTeardown(good,pin).reason,null);
   assert.equal(verifyHermesAcpTeardown(good,pin).dispatchCount,1);
   assert.equal(verifyHermesAcpTeardown(undefined,pin).reason,'teardown-shape');
@@ -201,7 +209,6 @@ test('unproven process-tree, scratch or exit evidence fails the run and withhold
     [{processTree:{verified:false,remaining:0}},'process-tree-unverified'],
     [{scratch:{bytes:pin.maxScratchBytes+1,removed:true}},'scratch-over-limit'],
     [{scratch:{bytes:1,removed:false}},'scratch-not-removed'],
-    [{modelRequests:{endpointIdentity:'endpoint-other',count:1}},'model-endpoint-mismatch'],
     [{extra:1},'teardown-shape'],
     [{forcedKill:'no'},'teardown-shape'],
   ];
@@ -241,6 +248,12 @@ test('model dispatch must be observed at the approved endpoint, not inferred fro
   assert.equal(receipt.processes[0].settled,true);
   assert.equal(receipt.processes[0].artifactSha256,null);
   assert.equal(receipt.processes[0].dispatchCount,0);
+  const wrongEndpoint=await qualifyHermesAcp({host:hostFixture({
+    teardown:{modelRequests:{endpointIdentity:'endpoint-other',count:1}}}),pin});
+  assert.equal(wrongEndpoint.verdict,'failed');
+  assert.ok(wrongEndpoint.reasons.includes('model-endpoint-mismatch'));
+  assert.equal(wrongEndpoint.processes[0].teardownVerified,true);
+  assert.equal(wrongEndpoint.processes[0].dispatchCount,null);
   for(const modelRequests of [{processId:'unrelated-process'},{model:'local/other'},
     {promptSha256:'f'.repeat(64)},{count:2}]) {
     const wrong=await qualifyHermesAcp({host:hostFixture({teardown:{modelRequests}}),pin});
@@ -341,13 +354,29 @@ test('a confirmed cancellation does not qualify when process teardown is unverif
 });
 
 test('a written cancel without acknowledgement does not qualify',{timeout:5000},async()=>{
-  const host=hostFixture({engine:role=>({promptMode:role==='cancel'?'hang':'complete'})});
-  const receipt=await qualifyHermesAcp({host,pin});
-  assert.equal(receipt.verdict,'failed');
-  assert.deepEqual(receipt.reasons,['cancel-acknowledgement-unverified']);
-  assert.equal(receipt.processes[1].cancelSent,true);
-  assert.equal(receipt.processes[1].teardownVerified,true);
-  assert.deepEqual(receipt.cancel,{attempts:1,outcome:'unresolved'});
+  for(const promptMode of ['hang','late-cancel']) {
+    const host=hostFixture({engine:role=>({promptMode:role==='cancel'?promptMode:'complete'})});
+    const receipt=await qualifyHermesAcp({host,pin});
+    assert.equal(receipt.verdict,'failed');
+    assert.deepEqual(receipt.reasons,['cancel-acknowledgement-unverified']);
+    assert.equal(receipt.processes[1].cancelSent,true);
+    assert.equal(receipt.processes[1].teardownVerified,true);
+    assert.deepEqual(receipt.cancel,{attempts:1,outcome:'unresolved'});
+  }
+});
+
+test('a cancelled response still needs model idle evidence and clean stdout',{timeout:5000},async()=>{
+  const unobserved=await qualifyHermesAcp({host:hostFixture({idle:{inFlight:true}}),pin});
+  assert.equal(unobserved.verdict,'failed');
+  assert.deepEqual(unobserved.reasons,['model-idle-unverified']);
+  assert.equal(unobserved.processes[1].cancelAcknowledged,true);
+  assert.equal(unobserved.processes[1].modelIdleAfterCancel,false);
+  const unclean=await qualifyHermesAcp({host:hostFixture({
+    engine:role=>({promptMode:role==='cancel'?'broken-drain':'complete'})}),pin});
+  assert.equal(unclean.verdict,'failed');
+  assert.ok(unclean.reasons.includes('channel-drain-unverified'));
+  assert.equal(unclean.processes[1].cancelAcknowledged,true);
+  assert.equal(unclean.processes[1].teardownVerified,true);
 });
 
 test('a stale in-flight claim does not trigger an explicit cancel',{timeout:5000},async()=>{
