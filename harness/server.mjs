@@ -1,4 +1,5 @@
 import http from 'node:http';
+import {spawn} from 'node:child_process';
 import {createHash, randomUUID, randomBytes, timingSafeEqual} from 'node:crypto';
 import {lstat, readFile, readdir, mkdir, writeFile} from 'node:fs/promises';
 import {freemem} from 'node:os';
@@ -31,6 +32,9 @@ import {presentSubmittedCost,reviewSubmittedHandoff} from './contributor-api.mjs
 import {loadBrowserAssets} from './browser-assets.mjs';
 import {summarizeReceiptExports} from './receipt-analytics.mjs';
 import {createSubscriptionAdvice} from './native-subscription-quota.mjs';
+import {createNativeSubscriptionHost} from './native-subscription-host.mjs';
+import {openSubscriptionPolicy} from './subscription-policy.mjs';
+import {createSubscriptionService} from './subscription-service.mjs';
 import {openWorkstationQueue} from './workstation-live-queue.mjs';
 import {createWorkstationGitHub, WorkstationGitHubError} from './workstation-github.mjs';
 import {createGitHubWorkTransport, parseWorkstationPullUrl} from './workstation-github-host.mjs';
@@ -155,6 +159,23 @@ const now = () => new Date().toISOString();
 const hash = value => createHash('sha256').update(value).digest('hex');
 const providers = {fixture, ollama, opencode};
 const queue=openWorkstationQueue(db);
+// The native connection is available in the Windows workspace, not in fixture
+// or staging mode. Sign-in opens only the provider-validated URL.
+const nativeSubscriptionHostSupported=process.platform==='win32' && database!==':memory:' && !scopedTerminal && !twoFile && !demo;
+let nativeSubscriptionHost=null;
+if(nativeSubscriptionHostSupported) {
+  const subscriptionTemp=resolve(root,'.state','subscription-tmp');
+  await mkdir(subscriptionTemp,{recursive:true});
+  const systemRoot=process.env.SystemRoot??process.env.SYSTEMROOT;
+  const openLogin=({authUrl,signal})=>new Promise((accept,reject)=>{
+    if(signal.aborted || !systemRoot || !isAbsolute(systemRoot)) return reject(Error('Provider sign-in is unavailable.'));
+    const child=spawn(resolve(systemRoot,'explorer.exe'),[authUrl],{windowsHide:true,stdio:'ignore'});
+    child.once('error',()=>reject(Error('Provider sign-in is unavailable.')));
+    child.once('spawn',()=>{child.unref();accept();});
+  });
+  nativeSubscriptionHost=createNativeSubscriptionHost({cwd:root,tempDir:subscriptionTemp,openLogin});
+}
+const subscriptionService=createSubscriptionService({policy:openSubscriptionPolicy(db),driver:nativeSubscriptionHost});
 if(database!==':memory:'&&process.env.BFE_TEST_WORKSTATION_GITHUB!==undefined)
   throw Error('Synthetic GitHub responses require an in-memory workspace.');
 const githubGet=createGitHubWorkTransport(process.env.BFE_TEST_WORKSTATION_GITHUB);
@@ -791,6 +812,25 @@ const server=http.createServer(async (req,res) => {
         reviewSubmittedHandoff(data,db.prepare('SELECT id FROM tasks').all().map(row=>row.id));
       return send(result.ok?200:400,result);
     }
+    if(path==='/api/subscriptions' && req.method==='GET') return send(200,subscriptionService.inventory());
+    if(path==='/api/subscriptions/refresh' && req.method==='POST') {
+      const data=await authenticatedBody();
+      if(Object.keys(data).length)fail(400,'A subscription check does not accept task content.');
+      const result=await subscriptionService.refresh();
+      requireSession();
+      return send(200,result);
+    }
+    if(path==='/api/subscriptions/codex/login' && req.method==='POST') {
+      const data=await authenticatedBody();
+      if(Object.keys(data).length)fail(400,'Sign-in does not accept credentials here.');
+      const result=await subscriptionService.login();
+      requireSession();
+      return send(200,result);
+    }
+    if(path==='/api/subscriptions/policy' && req.method==='POST') {
+      const data=await authenticatedBody();
+      return send(200,subscriptionService.savePolicy(data));
+    }
     if(req.method==='POST'&&path==='/api/router/evaluate') {
       const data=await authenticatedBody();
       const result=evaluateSubmittedBatch(data,now());
@@ -1151,6 +1191,7 @@ async function closeOrphanedWorkspace() {
   server.closeAllConnections();
   server.close();
   await subscriptionAdvice?.close();
+  await subscriptionService.close();
   process.exit(0);
 }
 function desktopMessage(message) {
