@@ -80,7 +80,8 @@ async function run() {
 
   stage = 'gateway-scope';
   await withClient([], call => assert.rejects(call('sessions.describe', describeParams),
-    error => error?.details?.missingScope === readScope || error?.details?.requiredScopes?.includes(readScope)));
+    error => error?.details?.missingScope === 'operator.read' &&
+      Array.isArray(error.details.requiredScopes) && error.details.requiredScopes.includes('operator.read')));
 
   let pin;
   let requestCount = 0;
