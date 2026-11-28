@@ -1,7 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { openRecoveryClaims } from './recovery-claims.mjs';
 import {
   QUOTA_RECOVERY_CLAIM_VERSION,
   QUOTA_RECOVERY_CONTRACT,
@@ -144,6 +148,63 @@ function waitInput() {
   findRoute(input, 'route-claude').evidenceObservedAtMs = NOW - 2 * MIN;
   return input;
 }
+
+test('one durable successor wins across two connections and a restart', () => {
+  const scratch = mkdtempSync(join(tmpdir(), 'cydeworks-recovery-'));
+  const path = join(scratch, 'workspace.sqlite');
+  let firstDb;
+  let nextDb;
+  try {
+    firstDb = new DatabaseSync(path);
+    nextDb = new DatabaseSync(path);
+    const first = openRecoveryClaims(firstDb);
+    const next = openRecoveryClaims(nextDb);
+    assert.equal(first.get('task-1', 'attempt-1'), null);
+    const won = first.claim(makeInput());
+    assert.equal(won.won, true);
+    assert.equal(won.state, 'claimed');
+    assert.match(won.record.successorId, /^[a-f0-9-]{36}$/);
+    assert.equal(won.record.routeId, 'route-gemini');
+    assert.equal(won.record.recordedAtMs, NOW);
+    const alternative = makeInput();
+    alternative.plan = plan(['route-codex']);
+    assert.deepEqual(next.claim(alternative), {state: 'claimed', won: false, record: won.record});
+    firstDb.close();
+    firstDb = new DatabaseSync(path);
+    assert.deepEqual(openRecoveryClaims(firstDb).claim(makeInput()), {state: 'claimed', won: false, record: won.record});
+  } finally {
+    try { firstDb?.close(); } finally {
+      try { nextDb?.close(); } finally { rmSync(scratch, {recursive: true, force: true}); }
+    }
+  }
+});
+
+test('holds and waits never claim a successor and cancelled recovery cannot restart', () => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    const journal = openRecoveryClaims(db);
+    const incomplete = makeInput();
+    incomplete.cleanup.verified = false;
+    assert.deepEqual(journal.claim(incomplete), {state: 'held', reason: R.CLEANUP_UNKNOWN, recheckAtMs: null});
+    const waiting = makeInput();
+    waiting.mode = 'wait-for-reset';
+    assert.deepEqual(journal.claim(waiting), {state: 'queued', reason: R.QUOTA_RESET_PENDING, recheckAtMs: NOW + 30 * MIN});
+    assert.equal(journal.get('task-1', 'attempt-1'), null);
+    const cancellation = journal.cancel('task-1', 'attempt-1', NOW);
+    assert.equal(cancellation.won, true);
+    assert.equal(cancellation.record.successorId, null);
+    assert.deepEqual(journal.claim(makeInput()), {state: 'cancelled', won: false, record: cancellation.record});
+
+    const other = makeInput();
+    other.task.priorAttemptId = 'attempt-2';
+    other.cleanup.attemptId = 'attempt-2';
+    const claimed = journal.claim(other);
+    assert.equal(claimed.won, true);
+    assert.deepEqual(journal.cancel('task-1', 'attempt-2', NOW), {...claimed, won: false});
+    assert.throws(() => journal.cancel('task-1', 'attempt-2', -1), /clock/);
+    assert.throws(() => journal.get('invalid id', 'attempt-2'), /identity/);
+  } finally { db.close(); }
+});
 
 test('an elapsed recovery deadline holds even an eligible route in either mode', () => {
   for (const input of [makeInput(), waitInput()]) {
