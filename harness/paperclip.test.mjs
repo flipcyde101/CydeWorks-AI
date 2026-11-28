@@ -326,7 +326,7 @@ test('adapter source is local-only: no network, filesystem, process, clock, or r
   }
 });
 
-const receiptDigest = 'dbc1b4c900ffe48d575b5da5c638040125f65db0fe3e24494b76ea986457d9864';
+const receiptDigest = sha256(['synthetic-proof-receipt']);
 const evidenceIssue = {
   ...fixtureIssue(),
   status: 'backlog',
