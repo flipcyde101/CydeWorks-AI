@@ -1,0 +1,136 @@
+// Qualifies the read-only session port against the pinned OpenClaw SDK in an
+// isolated lab container. Only a separate setup connection may create one
+// empty synthetic session. No messages are sent and no model is requested.
+import assert from 'node:assert/strict';
+import {readFile, readdir} from 'node:fs/promises';
+import {
+  createOpenClawObservationPin,
+  createOpenClawObserver,
+  createOpenClawSessionDescribePort,
+  reconcileOpenClawObservation,
+} from '../providers/openclaw-observation.mjs';
+
+const endpoint = 'ws://127.0.0.1:18789';
+const sessionKey = 'agent:main:cydeworks-qualification';
+const readScope = 'operator.sessions.read';
+const writeScope = 'operator.sessions.write';
+const connectionId = 'openclaw-disposable-gateway';
+const describeParams = Object.freeze({
+  key: sessionKey, includeLastMessage: false, includeDerivedTitles: false, includeNativeSubagents: false,
+});
+const active = Object.freeze({state: 'active', revocationGeneration: 1, expiresAtMs: null});
+const revoked = Object.freeze({state: 'revoked', revocationGeneration: 2, expiresAtMs: null});
+let stage = 'isolation';
+
+async function verifyIsolation() {
+  assert.equal(process.platform, 'linux');
+  assert(process.getuid() > 0);
+  assert.deepEqual(await readdir('/sys/class/net'), ['lo']);
+  const status = await readFile('/proc/self/status', 'utf8');
+  assert.match(status, /^NoNewPrivs:\s+1$/m);
+  assert.match(status, /^CapEff:\s+0+$/m);
+  const mounts = (await readFile('/proc/self/mountinfo', 'utf8')).trim().split('\n').map(line => line.split(' '));
+  for (const name of ['/', '/source']) {
+    const selected = mounts.filter(row => row[4] === name);
+    assert.equal(selected.length, 1);
+    assert(selected[0][5].split(',').includes('ro'));
+  }
+  const state = mounts.filter(row => row[4] === '/openclaw-test');
+  assert.equal(state.length, 1);
+  assert.equal(state[0][state[0].indexOf('-') + 1], 'tmpfs');
+  assert(['rw', 'nosuid', 'nodev', 'noexec'].every(flag => state[0][5].split(',').includes(flag)));
+  assert.equal(process.env.OPENCLAW_STATE_DIR, '/openclaw-test/state');
+}
+
+async function run() {
+  await verifyIsolation();
+  stage = 'gateway-sdk';
+  const {GatewayClient} = await import('file:///app/dist/plugin-sdk/gateway-runtime.js');
+  const token = (await readFile('/openclaw-test/gateway-token', 'utf8')).trim();
+  assert.match(token, /^[a-f0-9]{64}$/);
+
+  async function withClient(scopes, fn) {
+    const ready = Promise.withResolvers();
+    const timer = setTimeout(() => ready.reject(new Error('Handshake timed out')), 7000);
+    const client = new GatewayClient({
+      url: endpoint, token, role: 'operator', scopes,
+      preauthHandshakeTimeoutMs: 6500, requestTimeoutMs: 5500,
+      onHelloOk: hello => ready.resolve(hello),
+      onConnectError: () => ready.reject(new Error('Handshake refused')),
+    });
+    try {
+      client.start();
+      const hello = await ready.promise;
+      clearTimeout(timer);
+      assert.deepEqual(hello.auth?.scopes, scopes);
+      return await fn((method, params) => client.request(method, params));
+    } finally {
+      clearTimeout(timer);
+      await client.stopAndWait();
+    }
+  }
+
+  stage = 'seed';
+  const seed = await withClient([writeScope], call => call('sessions.create', {key: sessionKey}));
+  assert.equal(seed.ok, true);
+  assert.equal(seed.key, sessionKey);
+  assert.equal(typeof seed.sessionId, 'string');
+  assert.notEqual(seed.runStarted, true);
+  assert.equal(seed.runId, undefined);
+
+  stage = 'gateway-scope';
+  await withClient([], call => assert.rejects(call('sessions.describe', describeParams),
+    error => error?.details?.missingScope === readScope || error?.details?.requiredScopes?.includes(readScope)));
+
+  let pin;
+  let requestCount = 0;
+  const getObservation = async (requestId, scope, recordPin) => withClient([readScope], async call => {
+    if (recordPin) {
+      const initial = (await call('sessions.describe', describeParams)).session;
+      assert.equal(initial.key, sessionKey);
+      assert.equal(initial.sessionId, seed.sessionId);
+      assert.equal(typeof initial.lifecycleRevision, 'string');
+      assert.equal(initial.lastMessagePreview, undefined);
+      assert.equal(initial.lastAssistantMessage, undefined);
+      assert.equal(initial.derivedTitle, undefined);
+      pin = createOpenClawObservationPin({
+        connectionId, kind: 'session', externalId: seed.sessionId,
+        revocationGeneration: 1, dataDestination: 'local-loopback',
+        expectedLifecycleRevision: initial.lifecycleRevision,
+      });
+    }
+    const port = createOpenClawSessionDescribePort({
+      pin, sessionKey, request: (method, params) => {
+        requestCount += 1;
+        assert.equal(method, 'sessions.describe');
+        return call(method, params);
+      },
+    });
+    return createOpenClawObserver({pin, port, getScope: () => scope, now: Date.now, requestId}).observe();
+  });
+
+  stage = 'read';
+  const first = await getObservation('first-session-read', active, true);
+  assert.equal(first.state, 'observed');
+  assert.equal(first.lifecycleIdentity, 'matched');
+  stage = 'revoke';
+  const withheld = await getObservation('revoked-read', revoked, false);
+  assert.equal(withheld.reason, 'scope-revoked');
+  assert.equal(requestCount, 1);
+  stage = 'reconnect';
+  const second = await getObservation('reconnected-read', active, false);
+  assert.equal(second.state, 'observed');
+  assert.equal(second.externalId, seed.sessionId);
+  assert.equal(second.lifecycleIdentity, 'matched');
+  assert(['unchanged', 'advanced'].includes(reconcileOpenClawObservation(first, second).decision));
+  assert.equal(requestCount, 2);
+  console.log('OPENCLAW_QUALIFICATION ' + JSON.stringify({
+    sameSession: true, matchedLifecycle: true, gatewayScopeDenied: true,
+    revokedReadWithheld: true, closedConnectionBeforeReconnect: true, metadataReads: requestCount,
+  }));
+}
+
+run().catch(() => {
+  console.error('OPENCLAW_QUALIFICATION_FAILED stage=' + stage);
+  process.exitCode = 1;
+});
