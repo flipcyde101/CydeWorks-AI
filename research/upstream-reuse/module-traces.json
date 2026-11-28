@@ -1,0 +1,442 @@
+{
+  "scope": "Selected JavaScript and TypeScript module relationships. Counts describe static observations and inferences.",
+  "records": [
+    {
+      "project": "t3",
+      "file": "ProviderSessionTransitionPolicy.ts",
+      "analysis": "ev_de9f76668aa6955c137eba57aa599e16e4f1c1c5966f645ea6d54a052e6a8f7b",
+      "trace": "ev_ae2bc11ad9f292e470c32389452d3c29ed9496cb753a4f49745108b645d97d33",
+      "summary": {
+        "matched_seeds": 2,
+        "traced_nodes": 247,
+        "traced_edges": 314,
+        "terminal_paths": 0,
+        "native_handoffs": 0,
+        "observed_facts": 69,
+        "inferred_facts": 583,
+        "unknown_facts": 0,
+        "unavailable_facts": 0
+      },
+      "coverage": "partial",
+      "error": null
+    },
+    {
+      "project": "t3",
+      "file": "CommandReceiptStore.ts",
+      "analysis": "ev_de9f76668aa6955c137eba57aa599e16e4f1c1c5966f645ea6d54a052e6a8f7b",
+      "trace": "ev_7782afcc3252d81a7e5f0803a4ba5d12b78d59a8fca3c6027f7dd4dcc6991ff6",
+      "summary": {
+        "matched_seeds": 2,
+        "traced_nodes": 247,
+        "traced_edges": 314,
+        "terminal_paths": 0,
+        "native_handoffs": 0,
+        "observed_facts": 69,
+        "inferred_facts": 583,
+        "unknown_facts": 0,
+        "unavailable_facts": 0
+      },
+      "coverage": "partial",
+      "error": null
+    },
+    {
+      "project": "t3",
+      "file": "CheckpointService.ts",
+      "analysis": "ev_de9f76668aa6955c137eba57aa599e16e4f1c1c5966f645ea6d54a052e6a8f7b",
+      "trace": "ev_d3c3ba9e371e7664a747b2d474a526b32c30123d682e72b291f2a825113d2ebc",
+      "summary": {
+        "matched_seeds": 2,
+        "traced_nodes": 247,
+        "traced_edges": 314,
+        "terminal_paths": 0,
+        "native_handoffs": 0,
+        "observed_facts": 69,
+        "inferred_facts": 583,
+        "unknown_facts": 0,
+        "unavailable_facts": 0
+      },
+      "coverage": "partial",
+      "error": null
+    },
+    {
+      "project": "t3",
+      "file": "ProviderRuntimeRecoveryService.ts",
+      "analysis": "ev_de9f76668aa6955c137eba57aa599e16e4f1c1c5966f645ea6d54a052e6a8f7b",
+      "trace": "ev_b4ce2c33df226da35854b9bed53a94270e5863a8c33f633d51b6cc16d35e51bb",
+      "summary": {
+        "matched_seeds": 2,
+        "traced_nodes": 247,
+        "traced_edges": 314,
+        "terminal_paths": 0,
+        "native_handoffs": 0,
+        "observed_facts": 69,
+        "inferred_facts": 583,
+        "unknown_facts": 0,
+        "unavailable_facts": 0
+      },
+      "coverage": "partial",
+      "error": null
+    },
+    {
+      "project": "t3",
+      "file": "terminalOutput.ts",
+      "analysis": "ev_de9f76668aa6955c137eba57aa599e16e4f1c1c5966f645ea6d54a052e6a8f7b",
+      "trace": "ev_80869c1788efbed0acfdbf501bcb3fb6a6b446620762d912e31ba5c81cc957b5",
+      "summary": {
+        "matched_seeds": 2,
+        "traced_nodes": 247,
+        "traced_edges": 314,
+        "terminal_paths": 0,
+        "native_handoffs": 0,
+        "observed_facts": 69,
+        "inferred_facts": 583,
+        "unknown_facts": 0,
+        "unavailable_facts": 0
+      },
+      "coverage": "partial",
+      "error": null
+    },
+    {
+      "project": "t3",
+      "file": "ThreadTerminalDrawer.tsx",
+      "analysis": "ev_de9f76668aa6955c137eba57aa599e16e4f1c1c5966f645ea6d54a052e6a8f7b",
+      "trace": "ev_1620a1f94753fcfee1ac149aae674db2f39e1b3e363b0d3960ab4652d10883bd",
+      "summary": {
+        "matched_seeds": 2,
+        "traced_nodes": 247,
+        "traced_edges": 314,
+        "terminal_paths": 0,
+        "native_handoffs": 0,
+        "observed_facts": 69,
+        "inferred_facts": 583,
+        "unknown_facts": 0,
+        "unavailable_facts": 0
+      },
+      "coverage": "partial",
+      "error": null
+    },
+    {
+      "project": "opencode",
+      "file": "prompt.ts",
+      "analysis": "ev_075c3df59fc6dcc6817c5765259e5c30a718ce086e2502661dded8dafed228e5",
+      "trace": "ev_91a8c858b20171bc10385de8881c225f8e77472c28489d5a6bbe3122ef1b3584",
+      "summary": {
+        "matched_seeds": 2,
+        "traced_nodes": 119,
+        "traced_edges": 142,
+        "terminal_paths": 0,
+        "native_handoffs": 0,
+        "observed_facts": 33,
+        "inferred_facts": 248,
+        "unknown_facts": 0,
+        "unavailable_facts": 0
+      },
+      "coverage": "partial",
+      "error": null
+    },
+    {
+      "project": "opencode",
+      "file": "revert.ts",
+      "analysis": "ev_075c3df59fc6dcc6817c5765259e5c30a718ce086e2502661dded8dafed228e5",
+      "trace": "ev_e742f0eeba5e503f4bf6232a8a2d6561ac986cac093eee2c32dfe9d5554e4675",
+      "summary": {
+        "matched_seeds": 2,
+        "traced_nodes": 119,
+        "traced_edges": 142,
+        "terminal_paths": 0,
+        "native_handoffs": 0,
+        "observed_facts": 33,
+        "inferred_facts": 248,
+        "unknown_facts": 0,
+        "unavailable_facts": 0
+      },
+      "coverage": "partial",
+      "error": null
+    },
+    {
+      "project": "opencode",
+      "file": "saved.ts",
+      "analysis": "ev_075c3df59fc6dcc6817c5765259e5c30a718ce086e2502661dded8dafed228e5",
+      "trace": "ev_1546708c9fbc5d578adee55ba672dafbd46906891e9bbcf1eb361cd33ffa968b",
+      "summary": {
+        "matched_seeds": 2,
+        "traced_nodes": 119,
+        "traced_edges": 142,
+        "terminal_paths": 0,
+        "native_handoffs": 0,
+        "observed_facts": 33,
+        "inferred_facts": 248,
+        "unknown_facts": 0,
+        "unavailable_facts": 0
+      },
+      "coverage": "partial",
+      "error": null
+    },
+    {
+      "project": "opencode",
+      "file": "strategies.ts",
+      "analysis": "ev_075c3df59fc6dcc6817c5765259e5c30a718ce086e2502661dded8dafed228e5",
+      "trace": "ev_9bc7c5dfe201bf9cd2e28f4c44d60cd2095b4443220d78fc52686cbdb23f5689",
+      "summary": {
+        "matched_seeds": 2,
+        "traced_nodes": 119,
+        "traced_edges": 142,
+        "terminal_paths": 0,
+        "native_handoffs": 0,
+        "observed_facts": 33,
+        "inferred_facts": 248,
+        "unknown_facts": 0,
+        "unavailable_facts": 0
+      },
+      "coverage": "partial",
+      "error": null
+    },
+    {
+      "project": "paperclip",
+      "file": "approvals.ts",
+      "analysis": "ev_b93ae90d3db27d53051e2a68ca1a9b8a04769658a7f5b875ce9598d241279833",
+      "trace": "ev_7d158b730abf927e008c8418b457752b651587dd50ce87ec7b5bb93438c08208",
+      "summary": {
+        "matched_seeds": 2,
+        "traced_nodes": 114,
+        "traced_edges": 175,
+        "terminal_paths": 0,
+        "native_handoffs": 0,
+        "observed_facts": 34,
+        "inferred_facts": 335,
+        "unknown_facts": 0,
+        "unavailable_facts": 0
+      },
+      "coverage": "complete-within-source",
+      "error": null
+    },
+    {
+      "project": "paperclip",
+      "file": "costs.ts",
+      "analysis": "ev_b93ae90d3db27d53051e2a68ca1a9b8a04769658a7f5b875ce9598d241279833",
+      "trace": "ev_3adbd085bfef0dc1507ddaa7a3186051967b90f03a7bb69c04293709bed1067f",
+      "summary": {
+        "matched_seeds": 2,
+        "traced_nodes": 114,
+        "traced_edges": 175,
+        "terminal_paths": 0,
+        "native_handoffs": 0,
+        "observed_facts": 34,
+        "inferred_facts": 335,
+        "unknown_facts": 0,
+        "unavailable_facts": 0
+      },
+      "coverage": "complete-within-source",
+      "error": null
+    },
+    {
+      "project": "paperclip",
+      "file": "budgets.ts",
+      "analysis": "ev_b93ae90d3db27d53051e2a68ca1a9b8a04769658a7f5b875ce9598d241279833",
+      "trace": "ev_f0f64aec7032a689e93f98efc7742f497803ff059914064f91d6c62cbb756be5",
+      "summary": {
+        "matched_seeds": 2,
+        "traced_nodes": 114,
+        "traced_edges": 175,
+        "terminal_paths": 0,
+        "native_handoffs": 0,
+        "observed_facts": 34,
+        "inferred_facts": 335,
+        "unknown_facts": 0,
+        "unavailable_facts": 0
+      },
+      "coverage": "complete-within-source",
+      "error": null
+    },
+    {
+      "project": "openclaw",
+      "file": "agent-expected-session.ts",
+      "analysis": "ev_d55b2857e29b18399a87d71d5e549e5d3d465a98966167a6581d0924e8185788",
+      "trace": "ev_47af40a8f7b3f883d23839f67e64d4fcccc7fb1395c9d2cd9b006e317695e402",
+      "summary": {
+        "matched_seeds": 2,
+        "traced_nodes": 12,
+        "traced_edges": 11,
+        "terminal_paths": 0,
+        "native_handoffs": 0,
+        "observed_facts": 10,
+        "inferred_facts": 18,
+        "unknown_facts": 0,
+        "unavailable_facts": 0
+      },
+      "coverage": "complete-within-source",
+      "error": null
+    },
+    {
+      "project": "deepseek",
+      "file": "turn-usage.ts",
+      "analysis": "ev_d8940f0b579b9ba926d1f17b6f761a2536191c26ae4f48e8f866fb3bbf20bc23",
+      "trace": "ev_b7c25105b8993e79d67a0e98a13d005d6ded8666a581b0848cbe5005ffa24a25",
+      "summary": {
+        "matched_seeds": 2,
+        "traced_nodes": 6,
+        "traced_edges": 5,
+        "terminal_paths": 0,
+        "native_handoffs": 0,
+        "observed_facts": 6,
+        "inferred_facts": 6,
+        "unknown_facts": 0,
+        "unavailable_facts": 0
+      },
+      "coverage": "complete-within-source",
+      "error": null
+    },
+    {
+      "project": "bot-hq",
+      "file": "subagents.ts",
+      "analysis": "ev_91b692513172a74347449f2f5dc68f73d4ea13496c789a47a2d788d33b66fee2",
+      "trace": "ev_b64f1bbf9d5c613ea783a829896974679888f1fd4d594d85eb676623dd370b28",
+      "summary": {
+        "matched_seeds": 2,
+        "traced_nodes": 13,
+        "traced_edges": 13,
+        "terminal_paths": 0,
+        "native_handoffs": 0,
+        "observed_facts": 9,
+        "inferred_facts": 22,
+        "unknown_facts": 0,
+        "unavailable_facts": 0
+      },
+      "coverage": "complete-within-source",
+      "error": null
+    },
+    {
+      "project": "gemini-cli",
+      "file": "useSessionResume.ts",
+      "analysis": "ev_b182e5be9fdd50f5fa023c2c4f96d74ac3bccceb43177b919c42e6704aea3c6d",
+      "trace": "ev_74826006d57dbff49eeae9398631da68c544f93d691cd7e374d9b1a70d74d4c6",
+      "summary": {
+        "matched_seeds": 2,
+        "traced_nodes": 10,
+        "traced_edges": 13,
+        "terminal_paths": 0,
+        "native_handoffs": 0,
+        "observed_facts": 6,
+        "inferred_facts": 22,
+        "unknown_facts": 0,
+        "unavailable_facts": 0
+      },
+      "coverage": "complete-within-source",
+      "error": null
+    },
+    {
+      "project": "qwen-code",
+      "file": "context-usage-snapshot.ts",
+      "analysis": "ev_f2577a890ae2de230344a4922def9b34f0cd0e1546e5f58581a3ca9d5af202f8",
+      "trace": "ev_a39e979dd681f414e787b10eac47139b813d36e2a46539a1b8a3f77aa11ce968",
+      "summary": {
+        "matched_seeds": 2,
+        "traced_nodes": 22,
+        "traced_edges": 24,
+        "terminal_paths": 0,
+        "native_handoffs": 0,
+        "observed_facts": 6,
+        "inferred_facts": 44,
+        "unknown_facts": 0,
+        "unavailable_facts": 0
+      },
+      "coverage": "complete-within-source",
+      "error": null
+    },
+    {
+      "project": "anthropic-sdk",
+      "file": "MessageStream.ts",
+      "analysis": "ev_a9c6b7efc98e985c97ebc960e588efacfac8b3e3fdd670f6f133256770870712",
+      "trace": "ev_c41bf31033f318cf5c0169af2f8c3e7329ee5b0798a52baeb8905e01921e4e99",
+      "summary": {
+        "matched_seeds": 2,
+        "traced_nodes": 26,
+        "traced_edges": 27,
+        "terminal_paths": 0,
+        "native_handoffs": 0,
+        "observed_facts": 6,
+        "inferred_facts": 50,
+        "unknown_facts": 0,
+        "unavailable_facts": 0
+      },
+      "coverage": "complete-within-source",
+      "error": null
+    },
+    {
+      "project": "google-genai",
+      "file": "chats.ts",
+      "analysis": "ev_d0f9f16021cceca810b99856dab668ff0523972a9b1d986e18e22da2545fe22b",
+      "trace": "ev_45707e496c492e6eaeac721f70acd7cb247c83907c2f7ec015735c9f27542f32",
+      "summary": {
+        "matched_seeds": 2,
+        "traced_nodes": 13,
+        "traced_edges": 12,
+        "terminal_paths": 0,
+        "native_handoffs": 0,
+        "observed_facts": 7,
+        "inferred_facts": 20,
+        "unknown_facts": 0,
+        "unavailable_facts": 0
+      },
+      "coverage": "complete-within-source",
+      "error": null
+    },
+    {
+      "project": "openrouter",
+      "file": "providerpreferences.ts",
+      "analysis": "ev_44029b6432949494685c136da9a18d2a97e55a3cf519619ffc534765a455a6e1",
+      "trace": "ev_eed822768f17405e42749aad4c34968093b337b76a9521b4c255d34f0db7ce74",
+      "summary": {
+        "matched_seeds": 2,
+        "traced_nodes": 37,
+        "traced_edges": 49,
+        "terminal_paths": 0,
+        "native_handoffs": 0,
+        "observed_facts": 19,
+        "inferred_facts": 86,
+        "unknown_facts": 0,
+        "unavailable_facts": 0
+      },
+      "coverage": "complete-within-source",
+      "error": null
+    },
+    {
+      "project": "librechat",
+      "file": "ModelSelector.tsx",
+      "analysis": "ev_811db964a303023e0e3902d9032c1e0023829534729ccbf02be8c77580b53f0b",
+      "trace": "ev_daf277ced1fbec167b92d04d16389aa2029eb0fa92b28f166bcc3d5bbc01f823",
+      "summary": {
+        "matched_seeds": 2,
+        "traced_nodes": 28,
+        "traced_edges": 34,
+        "terminal_paths": 0,
+        "native_handoffs": 0,
+        "observed_facts": 6,
+        "inferred_facts": 64,
+        "unknown_facts": 0,
+        "unavailable_facts": 0
+      },
+      "coverage": "complete-within-source",
+      "error": null
+    },
+    {
+      "project": "lmstudio",
+      "file": "OngoingPrediction.ts",
+      "analysis": "ev_e377ffe9f3d14e40a816992ccda251f5e89912b99252bb80867937ab28e350b9",
+      "trace": "ev_faa15f577cf291c436bb6d0a5fa2aa7f61ebd25ce61952c5666580a94a3e0b54",
+      "summary": {
+        "matched_seeds": 2,
+        "traced_nodes": 9,
+        "traced_edges": 9,
+        "terminal_paths": 0,
+        "native_handoffs": 0,
+        "observed_facts": 6,
+        "inferred_facts": 14,
+        "unknown_facts": 0,
+        "unavailable_facts": 0
+      },
+      "coverage": "complete-within-source",
+      "error": null
+    }
+  ]
+}

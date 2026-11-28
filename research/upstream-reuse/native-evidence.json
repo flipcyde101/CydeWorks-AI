@@ -1,0 +1,81 @@
+{
+  "records": [
+    {
+      "project": "ollama",
+      "operation": "inspect_go_binary",
+      "ok": true,
+      "id": "ev_18d7a0083f335b564b19b89d694b3338ab7b4697ae3870409071d632ddf0e26e",
+      "parent": null,
+      "sha256": "65357b99cba1be31d18d60655b29e81e8e567afcee56ca217e7fc61fa882737b",
+      "kind": "pe",
+      "coverage": null,
+      "fields": [
+        "artifact",
+        "format",
+        "architecture",
+        "bits",
+        "byte_order",
+        "build_info",
+        "limitations"
+      ],
+      "methodLimit": "Static executable metadata. Feature behavior is documented separately in the source trace and runtime evidence."
+    },
+    {
+      "project": "llama-cpp",
+      "operation": "inspect_pe_resources",
+      "ok": true,
+      "id": "ev_7a1fed2599607af4c1e3af967b83e74dbc1ab4eb5e09e54849bd42de6c0fe922",
+      "sha256": "740af7a7897cc7848cc9d8ee58e91889c10341f364c437f9b62bf4e254b4e7ac",
+      "kind": "pe",
+      "coverage": {
+        "status": "complete",
+        "examined_entries": 3,
+        "resources": 1
+      },
+      "parserFallback": "The general layout provider supports Linux x64 only. This Windows build was examined with the PE resource parser.",
+      "methodLimit": "Resource metadata identifies the shipped binary. The server task source and live Dell test supply lifecycle evidence."
+    },
+    {
+      "project": "herdr-core",
+      "operation": "inspect_rust_binary",
+      "ok": true,
+      "id": "ev_c7b9a53bc5bd05eec145e5312c09c03f7cfcb843c8c92f879c81a8f020e0ba4a",
+      "parent": null,
+      "sha256": "cc34b5cfb24332d90bbdf6255a04244a5c05d79d93ba202368f05bafce61d8ed",
+      "kind": "pe",
+      "coverage": null,
+      "fields": [
+        "artifact",
+        "format",
+        "architecture",
+        "bits",
+        "byte_order",
+        "auditable_metadata",
+        "rustc_commit",
+        "limitations"
+      ],
+      "methodLimit": "Static executable metadata. Feature behavior is documented separately in the source trace and runtime evidence."
+    },
+    {
+      "project": "herdr-desktop",
+      "operation": "inspect_rust_binary",
+      "ok": true,
+      "id": "ev_60981038995064364a25e5b56c954de1baa78effba04210c51a1068941974176",
+      "parent": null,
+      "sha256": "ec5284289742710f3c247b4e8f4148c906671cdac9da33a00e8ffbe02846ae1b",
+      "kind": "pe",
+      "coverage": null,
+      "fields": [
+        "artifact",
+        "format",
+        "architecture",
+        "bits",
+        "byte_order",
+        "auditable_metadata",
+        "rustc_commit",
+        "limitations"
+      ],
+      "methodLimit": "Static executable metadata. Feature behavior is documented separately in the source trace and runtime evidence."
+    }
+  ]
+}

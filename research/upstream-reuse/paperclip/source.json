@@ -1,0 +1,37 @@
+{
+  "repository": "paperclipai/paperclip",
+  "commit": "4434d12e2f9e3ab026fb55978d3cbc06e9c1fd18",
+  "licenseFinding": "MIT",
+  "licenseUrl": "https://github.com/paperclipai/paperclip/blob/4434d12e2f9e3ab026fb55978d3cbc06e9c1fd18/LICENSE",
+  "files": [
+    {
+      "path": "server/src/services/approvals.ts",
+      "bytes": 8762,
+      "sha256": "5996741d78d0b8b7257250e62c851704d07ca443962d8bdd962eba6cd262f023",
+      "local": "approvals.ts.source",
+      "permalink": "https://github.com/paperclipai/paperclip/blob/4434d12e2f9e3ab026fb55978d3cbc06e9c1fd18/server/src/services/approvals.ts"
+    },
+    {
+      "path": "server/src/services/costs.ts",
+      "bytes": 37453,
+      "sha256": "4d28ba9cec1811a4fc4d9b59f9ce5d0963be1fab3b2376bc1b6ad613b1986fb5",
+      "local": "costs.ts.source",
+      "permalink": "https://github.com/paperclipai/paperclip/blob/4434d12e2f9e3ab026fb55978d3cbc06e9c1fd18/server/src/services/costs.ts"
+    },
+    {
+      "path": "server/src/services/budgets.ts",
+      "bytes": 69224,
+      "sha256": "9e965b3e5bc38a0645b8689fd8d07f6093c0a58b75b5c69d8b06f481f4d11984",
+      "local": "budgets.ts.source",
+      "permalink": "https://github.com/paperclipai/paperclip/blob/4434d12e2f9e3ab026fb55978d3cbc06e9c1fd18/server/src/services/budgets.ts"
+    }
+  ],
+  "attribution": [
+    {
+      "local": "LICENSE.upstream.txt",
+      "bytes": 1069,
+      "sha256": "7f8a27f0979bded50e240caa8c8c29f3088ddf87032cb83e5a9732bff91d18b4",
+      "permalink": "https://github.com/paperclipai/paperclip/blob/4434d12e2f9e3ab026fb55978d3cbc06e9c1fd18/LICENSE"
+    }
+  ]
+}

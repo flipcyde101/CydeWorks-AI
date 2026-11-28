@@ -1,0 +1,477 @@
+{
+  "schemaVersion": 1,
+  "reviewedOn": "2026-11-23",
+  "scope": "Feature-level static analysis of pinned source and selected shipped client code. Runtime observations are identified separately.",
+  "sourceAnalysis": [
+    {
+      "source": "t3",
+      "ok": true,
+      "parent": "ev_64e2f27b35ce0620c3319ed927078d98f7f4e1f239f6615b3120e01e18448a75",
+      "id": "ev_c565bc6dece4beae5ed93d6b94ed92103eb8db024fc535eafb4f3a1ea3bf91fd",
+      "stats": {
+        "relevant_files": 3,
+        "nested_asar_containers": 0,
+        "text_bytes_read": 43958,
+        "invalid_utf8_files": 0,
+        "parsed_javascript_files": 3,
+        "skipped_javascript_files": 0,
+        "visited_ast_nodes": 7163,
+        "findings": 59,
+        "modules": 0,
+        "parse_failures": 0
+      },
+      "selection": {
+        "requested_paths": [
+          "ProviderSessionTransitionPolicy.ts",
+          "terminalOutput.ts",
+          "CommandReceiptStore.ts"
+        ],
+        "unselected_files": 0
+      },
+      "err": null
+    },
+    {
+      "source": "opencode",
+      "ok": true,
+      "parent": "ev_78dd93e27f420ec89d1c558a83456754b4edfa2d84b0ecff6e018fa5064bcb62",
+      "id": "ev_89f6583b972b7bd5d0a729ead1936afb7a3dfef192fd394582807e7e1133f0d0",
+      "stats": {
+        "relevant_files": 1,
+        "nested_asar_containers": 0,
+        "text_bytes_read": 9993,
+        "invalid_utf8_files": 0,
+        "parsed_javascript_files": 1,
+        "skipped_javascript_files": 0,
+        "visited_ast_nodes": 1650,
+        "findings": 42,
+        "modules": 0,
+        "parse_failures": 0
+      },
+      "selection": {
+        "requested_paths": [
+          "prompt.ts"
+        ],
+        "unselected_files": 0
+      },
+      "err": null
+    },
+    {
+      "source": "paperclip",
+      "ok": true,
+      "parent": "ev_acf97355d03ac4c733b4c45222738a3867da4a7f4039ba5abe6b14fbae708e14",
+      "id": "ev_e84c3e16b3fc489b0c5ee345cbd90cbcd96f92f5b613253c2bb32ad395ad0408",
+      "stats": {
+        "relevant_files": 1,
+        "nested_asar_containers": 0,
+        "text_bytes_read": 8762,
+        "invalid_utf8_files": 0,
+        "parsed_javascript_files": 1,
+        "skipped_javascript_files": 0,
+        "visited_ast_nodes": 1230,
+        "findings": 31,
+        "modules": 0,
+        "parse_failures": 0
+      },
+      "selection": {
+        "requested_paths": [
+          "approvals.ts"
+        ],
+        "unselected_files": 0
+      },
+      "err": null
+    },
+    {
+      "source": "openclaw",
+      "ok": true,
+      "parent": "ev_d55b2857e29b18399a87d71d5e549e5d3d465a98966167a6581d0924e8185788",
+      "id": "ev_e5cd6b5f4d26a387730c187bbfb4616baa9c50e23d2e51f9629db618a2cbb47c",
+      "stats": {
+        "relevant_files": 1,
+        "nested_asar_containers": 0,
+        "text_bytes_read": 3484,
+        "invalid_utf8_files": 0,
+        "parsed_javascript_files": 1,
+        "skipped_javascript_files": 0,
+        "visited_ast_nodes": 410,
+        "findings": 14,
+        "modules": 0,
+        "parse_failures": 0
+      },
+      "selection": {
+        "requested_paths": [
+          "agent-expected-session.ts"
+        ],
+        "unselected_files": 0
+      },
+      "err": null
+    },
+    {
+      "source": "deepseek",
+      "ok": true,
+      "parent": "ev_d8940f0b579b9ba926d1f17b6f761a2536191c26ae4f48e8f866fb3bbf20bc23",
+      "id": "ev_ec2f9f4fbcdc9cae72a95892e08d896b53414f26bd6f539ba1b7b9c269417bfb",
+      "stats": {
+        "relevant_files": 1,
+        "nested_asar_containers": 0,
+        "text_bytes_read": 10432,
+        "invalid_utf8_files": 0,
+        "parsed_javascript_files": 1,
+        "skipped_javascript_files": 0,
+        "visited_ast_nodes": 1550,
+        "findings": 9,
+        "modules": 0,
+        "parse_failures": 0
+      },
+      "selection": {
+        "requested_paths": [
+          "turn-usage.ts"
+        ],
+        "unselected_files": 0
+      },
+      "err": null
+    },
+    {
+      "source": "bot-hq",
+      "ok": true,
+      "parent": "ev_91b692513172a74347449f2f5dc68f73d4ea13496c789a47a2d788d33b66fee2",
+      "id": "ev_f6854757f7eb6850549a6a17f8519e07ee73d847eac9d91e25d766878ee8dd2c",
+      "stats": {
+        "relevant_files": 1,
+        "nested_asar_containers": 0,
+        "text_bytes_read": 2953,
+        "invalid_utf8_files": 0,
+        "parsed_javascript_files": 1,
+        "skipped_javascript_files": 0,
+        "visited_ast_nodes": 380,
+        "findings": 11,
+        "modules": 0,
+        "parse_failures": 0
+      },
+      "selection": {
+        "requested_paths": [
+          "subagents.ts"
+        ],
+        "unselected_files": 0
+      },
+      "err": null
+    },
+    {
+      "source": "gemini-cli",
+      "ok": true,
+      "parent": "ev_b182e5be9fdd50f5fa023c2c4f96d74ac3bccceb43177b919c42e6704aea3c6d",
+      "id": "ev_541dcd9ef66ddd8e2cd291572964997fbf9ad8c94a4cd1284c1afcc21b6e4be0",
+      "stats": {
+        "relevant_files": 1,
+        "nested_asar_containers": 0,
+        "text_bytes_read": 4282,
+        "invalid_utf8_files": 0,
+        "parsed_javascript_files": 1,
+        "skipped_javascript_files": 0,
+        "visited_ast_nodes": 392,
+        "findings": 17,
+        "modules": 0,
+        "parse_failures": 0
+      },
+      "selection": {
+        "requested_paths": [
+          "useSessionResume.ts"
+        ],
+        "unselected_files": 0
+      },
+      "err": null
+    },
+    {
+      "source": "qwen-code",
+      "ok": true,
+      "parent": "ev_f2577a890ae2de230344a4922def9b34f0cd0e1546e5f58581a3ca9d5af202f8",
+      "id": "ev_eb035ca618fc19d6fe13401ac684648c6ba6013a423535c313d8bb4291b8cd28",
+      "stats": {
+        "relevant_files": 1,
+        "nested_asar_containers": 0,
+        "text_bytes_read": 9640,
+        "invalid_utf8_files": 0,
+        "parsed_javascript_files": 1,
+        "skipped_javascript_files": 0,
+        "visited_ast_nodes": 1353,
+        "findings": 31,
+        "modules": 0,
+        "parse_failures": 0
+      },
+      "selection": {
+        "requested_paths": [
+          "context-usage-snapshot.ts"
+        ],
+        "unselected_files": 0
+      },
+      "err": null
+    },
+    {
+      "source": "anthropic-sdk",
+      "ok": true,
+      "parent": "ev_a9c6b7efc98e985c97ebc960e588efacfac8b3e3fdd670f6f133256770870712",
+      "id": "ev_f655f18387e03767cc4d147f242e1b33ee73c824843e71e58888b600de6c8ab0",
+      "stats": {
+        "relevant_files": 1,
+        "nested_asar_containers": 0,
+        "text_bytes_read": 27352,
+        "invalid_utf8_files": 0,
+        "parsed_javascript_files": 1,
+        "skipped_javascript_files": 0,
+        "visited_ast_nodes": 3568,
+        "findings": 41,
+        "modules": 0,
+        "parse_failures": 0
+      },
+      "selection": {
+        "requested_paths": [
+          "MessageStream.ts"
+        ],
+        "unselected_files": 0
+      },
+      "err": null
+    },
+    {
+      "source": "google-genai",
+      "ok": true,
+      "parent": "ev_d0f9f16021cceca810b99856dab668ff0523972a9b1d986e18e22da2545fe22b",
+      "id": "ev_2dd54df1ab0fb96e0cf2db343203750855d2e14624004b85c9d4858a4ef1edf7",
+      "stats": {
+        "relevant_files": 1,
+        "nested_asar_containers": 0,
+        "text_bytes_read": 11580,
+        "invalid_utf8_files": 0,
+        "parsed_javascript_files": 1,
+        "skipped_javascript_files": 0,
+        "visited_ast_nodes": 954,
+        "findings": 10,
+        "modules": 0,
+        "parse_failures": 0
+      },
+      "selection": {
+        "requested_paths": [
+          "chats.ts"
+        ],
+        "unselected_files": 0
+      },
+      "err": null
+    }
+  ],
+  "shippedT3": {
+    "version": "0.1.8",
+    "rootSha256": "ce2d0e74729f1c470dc73302e73f3a409c946f72a134eafacdc22a7e131e4802",
+    "analysisId": "ev_af2fdd04af17cbef4f0c9de39a36769d25edc0110b9ed1a265d98c77558b1845",
+    "selected": {
+      "requested_paths": [
+        "assets/use-orchestration-command-h6S7eSbM.js",
+        "assets/terminalUiStateStore-CTEieeFs.js",
+        "assets/ThreadTerminalDrawer-CWCb9Zju.js"
+      ],
+      "unselected_files": 962
+    },
+    "statistics": {
+      "relevant_files": 965,
+      "nested_asar_containers": 0,
+      "text_bytes_read": 132379,
+      "invalid_utf8_files": 0,
+      "parsed_javascript_files": 3,
+      "skipped_javascript_files": 0,
+      "visited_ast_nodes": 38770,
+      "findings": 183,
+      "modules": 0,
+      "parse_failures": 0
+    },
+    "traces": [
+      {
+        "feature": "Terminal drawer",
+        "e": "ev_5f1a5b3104f90bbe6ef10582ea79f23f893a5560b49a935e2ceede7fb79bc8d5",
+        "s": {
+          "matched_seeds": 10,
+          "traced_nodes": 71,
+          "traced_edges": 155,
+          "terminal_paths": 31,
+          "native_handoffs": 0,
+          "observed_facts": 71,
+          "inferred_facts": 134,
+          "unknown_facts": 0,
+          "unavailable_facts": 29
+        },
+        "c": {
+          "status": "partial",
+          "source_graph_status": "partial",
+          "total_seed_matches": 10
+        }
+      },
+      {
+        "feature": "Orchestration commands",
+        "e": "ev_80b4af4ea7c4c1c8435bcfe0f3ae3f8c9a14c60e747fcd6713ba5d63220b329b",
+        "s": {
+          "matched_seeds": 16,
+          "traced_nodes": 31,
+          "traced_edges": 55,
+          "terminal_paths": 7,
+          "native_handoffs": 0,
+          "observed_facts": 31,
+          "inferred_facts": 61,
+          "unknown_facts": 0,
+          "unavailable_facts": 7
+        },
+        "c": {
+          "status": "partial",
+          "source_graph_status": "partial",
+          "total_seed_matches": 16
+        }
+      },
+      {
+        "feature": "Retained terminal state",
+        "e": "ev_d8af6374651a4fa56ada86946e8ae96a6aad1c2678f7fa56e59f0722dda3d462",
+        "s": {
+          "matched_seeds": 4,
+          "traced_nodes": 7,
+          "traced_edges": 13,
+          "terminal_paths": 1,
+          "native_handoffs": 0,
+          "observed_facts": 7,
+          "inferred_facts": 13,
+          "unknown_facts": 0,
+          "unavailable_facts": 1
+        },
+        "c": {
+          "status": "partial",
+          "source_graph_status": "partial",
+          "total_seed_matches": 4
+        }
+      }
+    ],
+    "limit": "Only the selected three assets were parsed. Dynamic behavior and the other 962 inventoried sources remain outside this analysis."
+  },
+  "expandedSourceAnalysis": [
+    {
+      "source": "t3",
+      "parent": "ev_de9f76668aa6955c137eba57aa599e16e4f1c1c5966f645ea6d54a052e6a8f7b",
+      "id": "ev_37d98a58c4d2d13976efdaef069a8d530eb8ae60c265aaa3cf767d4288b82a5f",
+      "stats": {
+        "relevant_files": 7,
+        "nested_asar_containers": 0,
+        "text_bytes_read": 220635,
+        "invalid_utf8_files": 0,
+        "parsed_javascript_files": 7,
+        "skipped_javascript_files": 0,
+        "visited_ast_nodes": 27173,
+        "findings": 345,
+        "modules": 0,
+        "parse_failures": 0
+      },
+      "ok": true
+    },
+    {
+      "source": "opencode",
+      "parent": "ev_075c3df59fc6dcc6817c5765259e5c30a718ce086e2502661dded8dafed228e5",
+      "id": "ev_6a34649d1df4ef0fcb1974277e1278bf8d721d658114239cfd693a86e3653dbc",
+      "stats": {
+        "relevant_files": 4,
+        "nested_asar_containers": 0,
+        "text_bytes_read": 21473,
+        "invalid_utf8_files": 0,
+        "parsed_javascript_files": 4,
+        "skipped_javascript_files": 0,
+        "visited_ast_nodes": 3640,
+        "findings": 142,
+        "modules": 0,
+        "parse_failures": 0
+      },
+      "ok": true
+    },
+    {
+      "source": "paperclip",
+      "parent": "ev_b93ae90d3db27d53051e2a68ca1a9b8a04769658a7f5b875ce9598d241279833",
+      "id": "ev_dc89e306a4fbab9bcc027589cffab148ce3a84fbce1ab415fea75308f589e653",
+      "stats": {
+        "relevant_files": 3,
+        "nested_asar_containers": 0,
+        "text_bytes_read": 115439,
+        "invalid_utf8_files": 0,
+        "parsed_javascript_files": 3,
+        "skipped_javascript_files": 0,
+        "visited_ast_nodes": 15732,
+        "findings": 195,
+        "modules": 0,
+        "parse_failures": 0
+      },
+      "ok": true
+    },
+    {
+      "source": "openrouter",
+      "parent": "ev_44029b6432949494685c136da9a18d2a97e55a3cf519619ffc534765a455a6e1",
+      "id": "ev_fc2e1df000d90f206a090881dd02425fd2c3844c412f8fd41291af83d9aad0ab",
+      "stats": {
+        "relevant_files": 1,
+        "nested_asar_containers": 0,
+        "text_bytes_read": 12249,
+        "invalid_utf8_files": 0,
+        "parsed_javascript_files": 1,
+        "skipped_javascript_files": 0,
+        "visited_ast_nodes": 1030,
+        "findings": 60,
+        "modules": 0,
+        "parse_failures": 0
+      },
+      "ok": true
+    },
+    {
+      "source": "librechat",
+      "parent": "ev_811db964a303023e0e3902d9032c1e0023829534729ccbf02be8c77580b53f0b",
+      "id": "ev_9587ee4b29973636ebdbbfde7fff8530ea583bc140984b9224075207db15e010",
+      "stats": {
+        "relevant_files": 1,
+        "nested_asar_containers": 0,
+        "text_bytes_read": 4890,
+        "invalid_utf8_files": 0,
+        "parsed_javascript_files": 1,
+        "skipped_javascript_files": 0,
+        "visited_ast_nodes": 525,
+        "findings": 33,
+        "modules": 0,
+        "parse_failures": 0
+      },
+      "ok": true
+    },
+    {
+      "source": "lmstudio",
+      "parent": "ev_e377ffe9f3d14e40a816992ccda251f5e89912b99252bb80867937ab28e350b9",
+      "id": "ev_d603bb52936cac5e5476681c0a0d7ce15d6054ba13289205f41634466f8d3283",
+      "stats": {
+        "relevant_files": 1,
+        "nested_asar_containers": 0,
+        "text_bytes_read": 6298,
+        "invalid_utf8_files": 0,
+        "parsed_javascript_files": 1,
+        "skipped_javascript_files": 0,
+        "visited_ast_nodes": 468,
+        "findings": 12,
+        "modules": 0,
+        "parse_failures": 0
+      },
+      "ok": true
+    }
+  ],
+  "historical": [
+    {
+      "product": "Herdr Desktop 0.1.15 and Core 0.1.20",
+      "file": "../../outputs/Herdr Live Walkthrough.md",
+      "observations": [
+        "Observe suppressed input in a second view.",
+        "Detach and reattach retained terminal, PID and in-memory value.",
+        "Concurrent writable views shared input.",
+        "Nested status events produced duplicate attention rows."
+      ]
+    },
+    {
+      "product": "T3 Code and DeepSeek Harness",
+      "file": "../../outputs/T3 and DeepSeek UI Study.md",
+      "analysisIds": [
+        "ev_e17bf5fa6cf2bd871920358157b3d6bae5394da3b3918ea157d4921a88d4345c",
+        "ev_589472f7b7c65ba1f0bba4239e150dc54594b492ab0d17661ec37d80bba6e59f"
+      ]
+    }
+  ]
+}

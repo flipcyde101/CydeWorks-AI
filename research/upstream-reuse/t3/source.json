@@ -1,0 +1,65 @@
+{
+  "repository": "pingdotgg/t3code",
+  "commit": "feee7863cacff6ec23abebf4e37616696ccb2b63",
+  "licenseFinding": "MIT",
+  "licenseUrl": "https://github.com/pingdotgg/t3code/blob/feee7863cacff6ec23abebf4e37616696ccb2b63/LICENSE",
+  "files": [
+    {
+      "path": "apps/server/src/orchestration-v2/ProviderSessionTransitionPolicy.ts",
+      "bytes": 3251,
+      "sha256": "776d609b859a901a87de7161e7d170027a91a577645be8619c4a7a3cb5b259ec",
+      "local": "ProviderSessionTransitionPolicy.ts.source",
+      "permalink": "https://github.com/pingdotgg/t3code/blob/feee7863cacff6ec23abebf4e37616696ccb2b63/apps/server/src/orchestration-v2/ProviderSessionTransitionPolicy.ts"
+    },
+    {
+      "path": "packages/shared/src/terminalOutput.ts",
+      "bytes": 33761,
+      "sha256": "f4c6fef6a40514e468db52c419212a8416bf333b399a31fb6025ef5f4db5aa1b",
+      "local": "terminalOutput.ts.source",
+      "permalink": "https://github.com/pingdotgg/t3code/blob/feee7863cacff6ec23abebf4e37616696ccb2b63/packages/shared/src/terminalOutput.ts"
+    },
+    {
+      "path": "apps/server/src/orchestration-v2/CommandReceiptStore.ts",
+      "bytes": 6946,
+      "sha256": "86f56d772bc18edb50e87db16b6f4892726ed709a01f6197879f5d6ab3773907",
+      "local": "CommandReceiptStore.ts.source",
+      "permalink": "https://github.com/pingdotgg/t3code/blob/feee7863cacff6ec23abebf4e37616696ccb2b63/apps/server/src/orchestration-v2/CommandReceiptStore.ts"
+    },
+    {
+      "path": "apps/server/src/orchestration-v2/CheckpointService.ts",
+      "bytes": 48004,
+      "sha256": "c3324afdb2eb03b75201ceb820e49621601a58a3fba7b6dd581c273817e135e8",
+      "local": "CheckpointService.ts.source",
+      "permalink": "https://github.com/pingdotgg/t3code/blob/feee7863cacff6ec23abebf4e37616696ccb2b63/apps/server/src/orchestration-v2/CheckpointService.ts"
+    },
+    {
+      "path": "apps/server/src/orchestration-v2/ProviderRuntimeRecoveryService.ts",
+      "bytes": 49656,
+      "sha256": "bafc47d87fe796edf36f0a04178a8fbffd634e823b6c7bb39c6d1d25f31cdd63",
+      "local": "ProviderRuntimeRecoveryService.ts.source",
+      "permalink": "https://github.com/pingdotgg/t3code/blob/feee7863cacff6ec23abebf4e37616696ccb2b63/apps/server/src/orchestration-v2/ProviderRuntimeRecoveryService.ts"
+    },
+    {
+      "path": "apps/server/src/orchestration-v2/ProviderSessionTransitionPolicy.test.ts",
+      "bytes": 3035,
+      "sha256": "f60bb12885f2497fcd314ab24f263d91e4a8b42647d0c56bde8c228ddf5a877c",
+      "local": "ProviderSessionTransitionPolicy.test.ts.source",
+      "permalink": "https://github.com/pingdotgg/t3code/blob/feee7863cacff6ec23abebf4e37616696ccb2b63/apps/server/src/orchestration-v2/ProviderSessionTransitionPolicy.test.ts"
+    },
+    {
+      "path": "apps/web/src/components/ThreadTerminalDrawer.tsx",
+      "bytes": 75982,
+      "sha256": "74e19805294a7751809c5b75ec4dff0aa22bcc1db7ea8f36303698b7ead62eb5",
+      "local": "ThreadTerminalDrawer.tsx.source",
+      "permalink": "https://github.com/pingdotgg/t3code/blob/feee7863cacff6ec23abebf4e37616696ccb2b63/apps/web/src/components/ThreadTerminalDrawer.tsx"
+    }
+  ],
+  "attribution": [
+    {
+      "local": "LICENSE.upstream.txt",
+      "bytes": 1070,
+      "sha256": "935d8f2af0c703f9c39517ee57cc4930b19d02d533be930b63f0e82f93614b43",
+      "permalink": "https://github.com/pingdotgg/t3code/blob/feee7863cacff6ec23abebf4e37616696ccb2b63/LICENSE"
+    }
+  ]
+}

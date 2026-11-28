@@ -1,3 +1,5 @@
+import {sanitizeOpenCodeUsage} from './opencode-usage.mjs';
+
 // An uncertain external run must never become retryable merely because the
 // local service restarted or its connection closed.
 export function retryHold(task) {
@@ -24,7 +26,7 @@ export function recordInterruption(task, at) {
     return true;
   }
   const notDispatched=attempt.execution?.phase==='claimed';
-  const localFixture=attempt.provider==='fixture';
+  const localFixture=attempt.provider==='fixture'&&attempt.terminalMode!=='scoped';
   const safe=notDispatched || localFixture;
   attempt.recovery={state:safe?'retry-safe':'unresolved',at,
     evidence:notDispatched?'dispatch-not-started':localFixture?'in-process-fixture-stopped':'no-terminal-evidence',
@@ -39,16 +41,15 @@ export function recordInterruption(task, at) {
 }
 
 export function recordOutcomeUncertainty(attempt,at) {
-  if (attempt.execution?.phase!=='dispatching' || attempt.provider==='fixture') return;
+  if (attempt.execution?.phase!=='dispatching' || (attempt.provider==='fixture'&&attempt.terminalMode!=='scoped')) return;
   attempt.recovery={state:'unresolved',at,evidence:'no-terminal-evidence',
     message:'The provider did not confirm that the earlier request settled. A retry is held until its outcome is reconciled.'};
 }
 
 export function recordObservedUsage(attempt,error) {
-  const usage=error?.partialUsage;
-  if (attempt.provider!=='opencode' || usage?.evidence!=='OpenCode reported') return false;
-  const count=value=>Number.isSafeInteger(value)&&value>=0?value:null;
-  attempt.usage={evidence:'OpenCode reported',input:count(usage.input),output:count(usage.output),
-    cached:count(usage.cached),reasoning:count(usage.reasoning),generationMs:null,loadMs:null,providerCharge:null};
+  if (attempt.provider!=='opencode') return false;
+  const usage=sanitizeOpenCodeUsage(error?.partialUsage);
+  if(!usage)return false;
+  attempt.usage=usage;
   return true;
 }

@@ -1,0 +1,29 @@
+{
+  "repository": "openclaw/openclaw",
+  "commit": "d16017cae3475337964d4dca64bb0b125a1981aa",
+  "licenseFinding": "MIT",
+  "licenseUrl": "https://github.com/openclaw/openclaw/blob/d16017cae3475337964d4dca64bb0b125a1981aa/LICENSE",
+  "files": [
+    {
+      "path": "src/gateway/server-methods/agent-expected-session.ts",
+      "bytes": 3484,
+      "sha256": "3cfa834d097361496f6e6b0fd6c923435abc28a5cd3a6c07693e74faa05759c0",
+      "local": "agent-expected-session.ts.source",
+      "permalink": "https://github.com/openclaw/openclaw/blob/d16017cae3475337964d4dca64bb0b125a1981aa/src/gateway/server-methods/agent-expected-session.ts"
+    }
+  ],
+  "attribution": [
+    {
+      "local": "LICENSE.upstream.txt",
+      "bytes": 1076,
+      "sha256": "9efd316ecf1c4c60f6fd5d26433142fff2b6794d7d328e9bc6179b29bf9c82a4",
+      "permalink": "https://github.com/openclaw/openclaw/blob/d16017cae3475337964d4dca64bb0b125a1981aa/LICENSE"
+    },
+    {
+      "local": "THIRD_PARTY_NOTICES.md.upstream.txt",
+      "bytes": 4779,
+      "sha256": "3900fd8e96db8d9a38b1aa822bfa3c13e776533299d2744120f0e6ce60f60948",
+      "permalink": "https://github.com/openclaw/openclaw/blob/d16017cae3475337964d4dca64bb0b125a1981aa/THIRD_PARTY_NOTICES.md"
+    }
+  ]
+}

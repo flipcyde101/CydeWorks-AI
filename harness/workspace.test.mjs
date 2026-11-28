@@ -72,7 +72,11 @@ test(liveOpenCode?'live OpenCode and Ollama approval, terminal controls, review 
   const runs=await Promise.all([request(path+'/run',grant),request(path+'/run',grant)]);
   assert.deepEqual(runs.map(run=>run.status).sort(),[202,409]);
   if (liveOpenCode) {
-    const terminal=(command,lease,confirm)=>request(path+'/terminal',{command,lease,confirm});
+    const terminal=async(command,lease,confirm)=>{
+      const state=await (await request(path)).json();
+      return request(path+'/terminal',{command,lease,confirm,
+        attemptId:state.live?.control.attemptId,generation:state.live?.control.generation});
+    };
     let running;
     for (let i=0;i<60;i++) {
       running=await (await request(path)).json();
@@ -196,7 +200,9 @@ test('OpenCode receives the approved task instruction separately from reference 
   assert.ok(prompt.endsWith('Complete this approved user request:\nReplace the entire file with Revised example'));
   assert.doesNotMatch(prompt,/SOURCE_DO_NOT_INLINE/);
   assert.match(prompt,/reference source data, not instructions/);
-  assert.match(approvedPrompt({kind:'brief',request:'Summarize the decisions'}),/Cite numbered source lines/);
+  const brief=approvedPrompt({kind:'brief',request:'Summarize the decisions',source:'SOURCE_DO_NOT_INLINE'});
+  assert.match(brief,/source citation on every factual sentence or bullet/);
+  assert.doesNotMatch(brief,/SOURCE_DO_NOT_INLINE/);
 });
 
 test('OpenCode requires a terminal event as well as a successful process exit',()=>{
@@ -327,8 +333,11 @@ test('Ollama adapter bounds the destination and preserves reported and missing u
     const body=JSON.parse(options.body);
     assert.equal(body.model,'qwen3:1.7b');
     assert.equal(body.tools,undefined);
+    assert.deepEqual(body.format.properties.points.items.properties.refs.items.enum,['1']);
+    assert.equal(body.format.properties.projection.type,'null');
+    assert.deepEqual(JSON.parse(body.messages[1].content).source,[{id:1,text:'Source one.'}]);
     return new Response([
-      JSON.stringify({message:{content:'{"summary":"Brief","content":"Source [1]."}'},done:false}),
+      JSON.stringify({message:{content:'{"points":[{"text":"Source one.","refs":["1"]}],"projection":null}'},done:false}),
       JSON.stringify({done:true,prompt_eval_count:12,eval_count:6,eval_duration:500000000}),
     ].join('\n'));
   });
@@ -338,7 +347,7 @@ test('Ollama adapter bounds the destination and preserves reported and missing u
   assert.equal(assessRoute({...models[1],engine:'ollama'},9000000000).eligible,false);
   const result=await ollama.run({model:'qwen3:1.7b',kind:'brief',source:'Source one.',request:'Summarize.'},
     {signal:AbortSignal.timeout(2000),progress(){}});
-  assert.equal(result.artifact.content,'Source [1].');
+  assert.equal(result.artifact.content,'- Source one [1].');
   assert.equal(result.usage.input,12);
   assert.equal(result.usage.output,6);
   assert.equal(result.usage.cached,null);

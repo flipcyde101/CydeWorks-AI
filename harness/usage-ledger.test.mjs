@@ -111,6 +111,62 @@ test('only an undispatched reservation can use the explicit no-charge release',(
   } finally {db.close();}
 });
 
+test('account reservations and late charges stay on the approved account without double settlement',()=>{
+  const {db,ledger}=make();
+  try {
+    for(const accountRef of ['route-a','route-b']) {
+      ledger.createBudget({id:accountRef,currency:'USD',capMicros:100,accountRef});
+    }
+    assert.equal(ledger.createBudget({id:'route-a',currency:'USD',capMicros:100,accountRef:'route-a'}).duplicate,true);
+    assert.throws(()=>ledger.createBudget({id:'route-a',currency:'EUR',capMicros:100,accountRef:'route-a'}),
+      /budget version conflict/i);
+    assert.throws(()=>ledger.createBudget({id:'route-a',currency:'USD',capMicros:99,accountRef:'route-a'}),
+      /budget version conflict/i);
+    const reserve=(id,accountRef,budget=accountRef)=>ledger.reserve({
+      id,attemptId:'attempt-'+id,currency:'USD',maxMicros:40,budgets:[budget],accountRef,
+    });
+    assert.throws(()=>reserve('r1','route-a','route-b'),/budget account conflict/i);
+    assert.throws(()=>reserve('r1',undefined,'route-a'),/budget account conflict/i);
+    reserve('r1','route-a');
+    assert.throws(()=>ledger.claimDispatch('r1',{accountRef:'route-b'}),/dispatch account conflict/i);
+    assert.throws(()=>ledger.claimDispatch('r1'),/dispatch account conflict/i);
+    assert.throws(()=>ledger.markCancellation('r1',{accountRef:'route-b'}),/cancellation account conflict/i);
+    assert.throws(()=>ledger.markCancellation('r1'),/cancellation account conflict/i);
+    const release={eventId:'release1',reservationId:'r1',reason:'cancelled-before-dispatch'};
+    assert.throws(()=>ledger.releaseUndispatched(release),/release account conflict/i);
+    assert.throws(()=>ledger.releaseUndispatched({...release,accountRef:'route-b'}),/release account conflict/i);
+    assert.equal(ledger.claimDispatch('r1',{accountRef:'route-a'}).claimed,true);
+    ledger.markCancellation('r1',{accountRef:'route-a'});
+    assert.throws(()=>ledger.releaseUndispatched({...release,accountRef:'route-a'}),/only allowed before dispatch/i);
+    const charge={eventId:'e1',reservationId:'r1',currency:'USD',chargeMicros:20,
+      accountRef:'route-a',chargeRef:'provider-charge-1'};
+    assert.throws(()=>ledger.settle({...charge,accountRef:'route-b'}),/charge account conflict/i);
+    assert.throws(()=>ledger.settle({...charge,chargeRef:undefined}),/invalid charge reference/i);
+    assert.equal(ledger.getBudget('route-a').reservedMicros,40);
+    assert.equal(ledger.getBudget('route-b').spentMicros,0);
+    assert.equal(ledger.settle(charge).duplicate,false);
+    assert.equal(ledger.settle(charge).duplicate,true);
+    assert.equal(ledger.getBudget('route-a').spentMicros,20);
+
+    const reopened=new UsageLedger(db);
+    reserve('r2','route-a');
+    reopened.claimDispatch('r2',{accountRef:'route-a'});
+    assert.throws(()=>reopened.settle({...charge,eventId:'e2',reservationId:'r2'}),/already recorded/i);
+    assert.equal(reopened.getBudget('route-a').reservedMicros,40);
+    reserve('r3','route-b');
+    reopened.claimDispatch('r3',{accountRef:'route-b'});
+    assert.equal(reopened.settle({...charge,eventId:'e3',reservationId:'r3',accountRef:'route-b'}).duplicate,false);
+    assert.equal(reopened.getBudget('route-b').spentMicros,20);
+    reserve('r4','route-b');
+    assert.equal(reopened.releaseUndispatched({
+      ...release,reservationId:'r4',accountRef:'route-b',
+    }).duplicate,false);
+    assert.equal(reopened.getBudget('route-b').reservedMicros,0);
+    assert.throws(()=>reopened.createBudget({id:'route-a',currency:'USD',capMicros:100,accountRef:'route-b'}),
+      /budget version conflict/i);
+  } finally {db.close();}
+});
+
 test('two database connections cannot reserve the same budget twice', {timeout:15000},async()=>{
   const base=resolve(fileURLToPath(new URL('../work/',import.meta.url)));
   mkdirSync(base,{recursive:true});
@@ -149,4 +205,36 @@ test('two database connections cannot reserve the same budget twice', {timeout:1
     }
     rmdirSync(dir);
   }
+});
+
+test('project evidence and dispatch claim commit together and an old claim cannot be rebound',()=>{
+  const db=new DatabaseSync(':memory:');
+  try {
+    const ledger=new UsageLedger(db);
+    const accountRef='a';
+    const projectRef='project-a';
+    ledger.createBudget({id:'budget',accountRef,currency:'USD',capMicros:100});
+    ledger.reserve({id:'legacy',attemptId:'legacy-attempt',accountRef,currency:'USD',
+      maxMicros:10,budgets:['budget']});
+    assert.equal(ledger.claimDispatch('legacy',{accountRef}).claimed,true);
+    assert.deepEqual(ledger.claimDispatch('legacy',{accountRef,projectRef}),
+      {claimed:false,state:'dispatching'});
+    assert.equal(ledger.readDispatchBinding({reservationId:'legacy',attemptId:'legacy-attempt'}),null);
+    const lookup={reservationId:'r',attemptId:'attempt'};
+    ledger.reserve({id:lookup.reservationId,attemptId:lookup.attemptId,accountRef,
+      currency:'USD',maxMicros:10,budgets:['budget']});
+    db.exec(`CREATE TRIGGER reject_project BEFORE INSERT ON ledger_dispatch_projects
+      BEGIN SELECT RAISE(ABORT,'synthetic binding failure'); END;`);
+    assert.throws(()=>ledger.claimDispatch(lookup.reservationId,{accountRef,projectRef}),
+      /synthetic binding failure/);
+    assert.equal(ledger.readDispatchBinding(lookup),null);
+    assert.deepEqual({...db.prepare('SELECT state,dispatch_claimed FROM ledger_reservations WHERE id=?')
+      .get(lookup.reservationId)},{state:'reserved',dispatch_claimed:0});
+    db.exec('DROP TRIGGER reject_project');
+    assert.equal(ledger.claimDispatch(lookup.reservationId,{accountRef,projectRef}).claimed,true);
+    assert.deepEqual(ledger.readDispatchBinding(lookup),{...lookup,accountRef,projectRef,currency:'USD'});
+    assert.throws(()=>ledger.claimDispatch(lookup.reservationId,{accountRef,projectRef:'project-b'}),
+      /dispatch project conflict/i);
+    assert.equal(ledger.readDispatchBinding({...lookup,attemptId:'other'}),null);
+  } finally {db.close();}
 });

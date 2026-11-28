@@ -1,0 +1,23 @@
+{
+  "repository": "xai-org/xai-sdk-python",
+  "commit": "884ba42c74408c37eddcc8092e0299dbd8dd38ac",
+  "licenseFinding": "Apache-2.0",
+  "licenseUrl": "https://github.com/xai-org/xai-sdk-python/blob/884ba42c74408c37eddcc8092e0299dbd8dd38ac/LICENSE",
+  "files": [
+    {
+      "path": "src/xai_sdk/chat.py",
+      "bytes": 71735,
+      "sha256": "ad19b6d49fa090f851c6f133ad6ec1ef5d48f83fe5ec2f1c9a12a07b4e3aa155",
+      "local": "chat.py.source",
+      "permalink": "https://github.com/xai-org/xai-sdk-python/blob/884ba42c74408c37eddcc8092e0299dbd8dd38ac/src/xai_sdk/chat.py"
+    }
+  ],
+  "attribution": [
+    {
+      "local": "LICENSE.upstream.txt",
+      "bytes": 11338,
+      "sha256": "ac9ae4f47325c3f6ad4571b96cda1d006696c2f125f8f1c3ba15a5bc69067bd7",
+      "permalink": "https://github.com/xai-org/xai-sdk-python/blob/884ba42c74408c37eddcc8092e0299dbd8dd38ac/LICENSE"
+    }
+  ]
+}

@@ -1,0 +1,29 @@
+{
+  "repository": "openai/codex",
+  "commit": "598083ae586954aa11edc8e8224a33ea878445ed",
+  "licenseFinding": "Apache-2.0",
+  "licenseUrl": "https://github.com/openai/codex/blob/598083ae586954aa11edc8e8224a33ea878445ed/LICENSE",
+  "files": [
+    {
+      "path": "codex-rs/app-server/src/request_processors/thread_resume_redaction.rs",
+      "bytes": 10366,
+      "sha256": "2649c84f29e187273708732d4610007ac03105406d298652b76aa585fc2de1d9",
+      "local": "thread_resume_redaction.rs.source",
+      "permalink": "https://github.com/openai/codex/blob/598083ae586954aa11edc8e8224a33ea878445ed/codex-rs/app-server/src/request_processors/thread_resume_redaction.rs"
+    }
+  ],
+  "attribution": [
+    {
+      "local": "LICENSE.upstream.txt",
+      "bytes": 10926,
+      "sha256": "d17f227e4df5da1600391338865ce0f3055211760a36688f816941d58232d8dc",
+      "permalink": "https://github.com/openai/codex/blob/598083ae586954aa11edc8e8224a33ea878445ed/LICENSE"
+    },
+    {
+      "local": "NOTICE.upstream.txt",
+      "bytes": 242,
+      "sha256": "9d71575ecfd9a843fc1677b0efb08053c6ba9fd686a0de1a6f5382fd3c220915",
+      "permalink": "https://github.com/openai/codex/blob/598083ae586954aa11edc8e8224a33ea878445ed/NOTICE"
+    }
+  ]
+}
