@@ -23,16 +23,16 @@ function project(result, now) {
     now - quota.observedAtMs < FRESH_MS && Array.isArray(quota.windows);
   const windows = fresh ? quota.windows.filter(row => row && ['five-hour', 'weekly'].includes(row.window) &&
     Number.isFinite(row.remainingPercent) && row.remainingPercent >= 0 && row.remainingPercent <= 100 &&
-    Number.isSafeInteger(row.resetAtMs) && row.resetAtMs >= 0 && row.resetAtMs <= MAX_TIME)
+    (row.resetAtMs === null || Number.isSafeInteger(row.resetAtMs) && row.resetAtMs >= 0 && row.resetAtMs <= MAX_TIME))
     .map(row => ({window: row.window, remainingPercent: row.remainingPercent, resetAtMs: row.resetAtMs})) : [];
   return {id: 'codex', label: 'Codex subscription', status: 'signed-in', windows,
-    reason: result.status === 'ready' && windows.length === 2 ? null : 'Signed in. Current capacity is unavailable or exhausted.'};
+    reason: result.status === 'ready' && windows.length > 0 ? null : 'Signed in. Current capacity is unavailable or exhausted.'};
 }
 
 export function createSubscriptionService({policy, driver, clock = Date.now} = {}) {
   if (!policy || typeof policy.get !== 'function' || typeof policy.save !== 'function' ||
       typeof clock !== 'function') throw new TypeError('Invalid subscription service dependencies.');
-  let provider = unavailable(), observedAt = null, busy = false, closed = false, operation = null;
+  let provider = unavailable(), observedAt = null, evidence = null, generation = 0, busy = false, closed = false, operation = null;
   const lifetime = new AbortController();
 
   function inventory() {
@@ -51,10 +51,13 @@ export function createSubscriptionService({policy, driver, clock = Date.now} = {
       if (!closed) {
         const now = clock();
         provider = project(result, now);
+        evidence = provider.status === 'signed-in' && HEX.test(result.accountBinding ?? '') &&
+          result.teardown === 'process-exit-verified' ? result : null;
+        generation++;
         observedAt = Number.isSafeInteger(now) ? now : null;
       }
     } catch {
-      if (!closed) { provider = unavailable('The provider could not be checked.'); observedAt = clock(); }
+      if (!closed) { provider = unavailable('The provider could not be checked.'); evidence = null; observedAt = clock(); }
     } finally { operation = null; busy = false; }
     return inventory();
   }
@@ -72,6 +75,7 @@ export function createSubscriptionService({policy, driver, clock = Date.now} = {
       provider = verified ? {id: 'codex', label: 'Codex subscription', status: 'signed-in', windows: [],
         reason: 'Signed in. Refresh subscription status to check capacity.'} : unavailable('The sign-in could not be confirmed.');
       observedAt = clock();
+      evidence = null;
       return {status: verified ? 'signed-in' : 'unavailable'};
     } catch {
       if (!closed) { provider = unavailable('The sign-in could not be confirmed.'); observedAt = clock(); }
@@ -80,6 +84,16 @@ export function createSubscriptionService({policy, driver, clock = Date.now} = {
   }
 
   return Object.freeze({inventory, refresh, login, savePolicy: input => policy.save(input),
+    currentEvidence() {
+      const now = clock();
+      return evidence && Number.isSafeInteger(observedAt) && Number.isSafeInteger(now) &&
+        now >= observedAt && now - observedAt < FRESH_MS ? evidence : null;
+    },
+    async refreshEvidence() {
+      const before = generation;
+      await refresh();
+      return generation !== before ? this.currentEvidence() : null;
+    },
     async close() {
       closed = true;
       lifetime.abort();

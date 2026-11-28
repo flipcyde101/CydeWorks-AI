@@ -41,7 +41,7 @@ const state = {
   path: [], tasks: [], task: null, routes: null, routeKey: null, taskAdvice: null, subscriptionQuota: null,
   // approve mirrors the checkbox. approval is the captured binding; both are cleared together.
   approve: false, approval: null, approvalNotice: null, announcedNotice: null,
-  pendingRun: null, anotherAttempt: null, linkDraft: null,
+  pendingRun: null, anotherAttempt: null, linkDraft: null, autoModel: '',
   connection: 'connected', failures: 0, retryAt: 0, needsReconcile: false,
   taskReadError: null, pendingNavigation: false, sourceRead: null, pendingDraft: mode.synthetic ? null : readPendingDraft(),
   lease: null, leaseHeartbeatAt: 0, detached: false, filter: 'all', query: '', busy: false, notice: null,
@@ -101,6 +101,9 @@ async function openTask(id, current) {
   // Session storage first; if it is unavailable, keep the in-memory identity for this task.
   state.pendingRun = restorePendingRun(id) ?? (state.pendingRun?.taskId === id ? {...state.pendingRun, uncertain: true} : null);
   if (inventory) applyRoutes(inventory, {initial: true});
+  if (inventory?.autoRouteExecutionAvailable && typeof adapter.subscriptions === 'function') {
+    void adapter.subscriptions().then(data=>{if(current()) {installSubscriptions(data);render();}}).catch(()=>{});
+  }
   render();
   focusMain();
   void ctx.adapter.listTasks().then(list => {
@@ -369,14 +372,15 @@ function releaseView() {
 // task, so the task is read again and the pending identity is already cleared by then.
 async function sendRun(pending) {
   const epoch = state.sessionEpoch;
-  const retry = pending.uncertain === true, queued = pending.via === 'queue';
+  const retry = pending.uncertain === true, queued = ['queue','auto'].includes(pending.via);
   const record = {taskId: pending.taskId, requestId: pending.requestId, attemptNumber: pending.attemptNumber, body: pending.body};
-  if (queued) record.via = 'queue';
+  if (queued) record.via = pending.via;
   if (pending.retryRejected) record.retryRejected = pending.retryRejected;
   rememberPendingRun(record);
   state.pendingRun = {...record, uncertain: retry};
   let result;
-  try { result = await (queued ? adapter.queueRun(pending.taskId, pending.body) : adapter.run(pending.taskId, pending.body)); }
+  try { result = await (pending.via === 'auto' ? adapter.autoQueue(pending.taskId,pending.body) :
+    queued ? adapter.queueRun(pending.taskId, pending.body) : adapter.run(pending.taskId, pending.body)); }
   catch (error) {
     if (retry) {
       // A resend with no definite answer is not a refusal; only a status is recorded as one.
@@ -764,6 +768,22 @@ const actions = {
       : 'Queue request recorded, but the task view shows a different queue record. Check the queue state.');
     await refreshList();
   }),
+  setAutoModel(value) { state.autoModel=value; },
+  autoQueue: () => act(async epoch => {
+    const task=state.task, policy=state.subscriptions.data?.policy, model=state.autoModel.trim();
+    if(!task || !policy?.enabled || !policy.allowedRoutes.includes('codex-subscription') ||
+        !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,99}$/.test(model) || state.pendingRun?.uncertain ||
+        queueHolds(task.workstation?.queue)) {
+      setNotice('warn','Enter a Codex model ID and check the saved policy and queue.'); return;
+    }
+    const requestId=crypto.randomUUID();
+    const pending={taskId:task.id,requestId,attemptNumber:task.attempts.length+1,via:'auto',
+      body:{requestId,version:task.version,sourceHash:task.sourceHash,policyVersion:policy.version,model}};
+    const sent=fresh(epoch,await sendRun(pending));
+    state.pendingFocus='[data-fid="queue-status"]';
+    announce(sent.confirmed?'Automatic Work request recorded.':'Request recorded. Check the current queue state.');
+    await refreshList();
+  }),
   // Stops a queued or preflight-dispatching job. An unknown outcome is never resent; the task is read again.
   queueStop: jobId => act(async epoch => {
     const task = state.task;
@@ -817,7 +837,7 @@ const actions = {
   // After an uncertain response: look up the same task and request ID. A 404 is not proof.
   checkRunSubmission: () => act(async epoch => {
     const pending = state.pendingRun;
-    if (!pending || pending.via === 'queue') return;
+    if (!pending || ['queue','auto'].includes(pending.via)) return;
     try {
       // A lookup result is correlated by the adapter (request and task ID); then the identity clears.
       const found = await adapter.lookupRunSubmission(pending.taskId, pending.requestId);
@@ -837,8 +857,8 @@ const actions = {
     const pending = state.pendingRun;
     if (!pending) return;
     const result = fresh(epoch, await sendRun(pending));
-    state.pendingFocus = pending.via === 'queue' ? '[data-fid="queue-status"]' : '#main h1';
-    setNotice('info', pending.via === 'queue'
+    state.pendingFocus = ['queue','auto'].includes(pending.via) ? '[data-fid="queue-status"]' : '#main h1';
+    setNotice('info', ['queue','auto'].includes(pending.via)
       ? (result.confirmed
         ? 'Queue request recorded (' + (QUEUE_LABEL[result.observed.state] ?? QUEUE_LABEL.unrecognized) + ').'
         : 'Queue request recorded, but the task view shows a different queue record. Check the queue state.')

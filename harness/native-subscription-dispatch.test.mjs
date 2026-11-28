@@ -111,6 +111,51 @@ test('absent host is unavailable and does not dispatch', async () => {
   assert.equal((await adapter.run(task,{signal:signal(),model,attemptId:'attempt-1',approval:approval()})).reason,'driver-unavailable');
 });
 
+test('invalid task scope is rejected before a provider process can start', async () => {
+  const invalid=[
+    null, {...task,kind:'other'}, {...task,kind:null},
+    ...['request','source','filename','expected'].flatMap(field=>[
+      {...task,[field]:''}, {...task,[field]:'   '}, {...task,[field]:'\ud800'}, {...task,[field]:null},
+    ]),
+    {...task,request:'x'.repeat(801)}, {...task,source:'x'.repeat(5001)},
+    {...task,filename:'x'.repeat(101)}, {...task,expected:'x'.repeat(401)},
+    {...task,filename:'../example'}, {...task,filename:'example.'}, {...task,filename:'a/b'},
+    {kind:'brief',request:'',source:'text'}, {kind:'brief',request:'text',source:''},
+  ];
+  for(const scope of invalid) {
+    const f=fixture();
+    assert.equal(codexSubscriptionScopeDigest(scope,model),null);
+    const result=await f.adapter.run(scope,{signal:signal(),model,attemptId:'scope-test',
+      approval:{approved:true,scopeDigest:'a'.repeat(64),accountBinding:bindingA}});
+    assert.equal(result.reason,'approval-or-scope');
+    assert.equal(f.handles.length,0);
+  }
+});
+
+test('exact scope limits are accepted and change output schema rejects extra or malformed fields', async () => {
+  const limit={...task,request:'r'.repeat(800),source:'s'.repeat(5000),filename:'f'.repeat(100),expected:'e'.repeat(400)};
+  const f=fixture();
+  const result=await f.adapter.run(limit,{signal:signal(),model,attemptId:'limits',
+    approval:{approved:true,scopeDigest:codexSubscriptionScopeDigest(limit,model),accountBinding:bindingA}});
+  assert.equal(result.status,'settled');
+  const schema=f.calls.find(call=>call.method==='turn/start').params.outputSchema;
+  assert.equal(schema.additionalProperties,false);
+  assert.deepEqual(schema.required,['summary','content']);
+  for(const value of [
+    {summary:'ok',content:'after',extra:'unexpected'}, {summary:'ok'}, {content:'after'},
+    {summary:12,content:'after'}, {summary:'ok',content:''}, {summary:' ',content:'after'},
+    {summary:'ok',content:'\ud800'}, {summary:'x'.repeat(1201),content:'after'},
+    {summary:'ok',content:'x'.repeat(12001)},
+  ]) {
+    const bad=fixture({answer:JSON.stringify(value)});
+    const observed=await bad.adapter.run(task,{signal:signal(),model,attemptId:'bad-output',approval:approval()});
+    assert.equal(observed.status,'held');
+    assert.equal(observed.reason,'invalid-output');
+    assert.equal(observed.settled,true);
+    assert.equal(observed.artifact,null);
+  }
+});
+
 test('probe reads ChatGPT account twice and projects quota without raw account fields', async () => {
   const f = fixture();
   const result = await f.adapter.probe({signal:signal()});
@@ -124,14 +169,15 @@ test('probe reads ChatGPT account twice and projects quota without raw account f
   assert.doesNotMatch(JSON.stringify(result),/account-canary|example\.invalid/);
 });
 
-test('partial or absent quota preserves account status without authorizing a run', async () => {
-  for (const q of [{rateLimits:{primary:quota.rateLimits.primary}},{rateLimits:{}}]) {
-    const f = fixture({quota:q});
-    const result = await f.adapter.probe({signal:signal()});
-    assert.equal(result.status,'held');
-    assert.equal(result.accountBinding,bindingA);
-    assert.ok(result.reason === 'quota-incomplete' || result.reason === 'quota-unavailable');
-  }
+test('one reported weekly window is usable while absent quota is held', async () => {
+  const partial=fixture({quota:{rateLimits:{secondary:quota.rateLimits.secondary}}});
+  const ready=await partial.adapter.probe({signal:signal()});
+  assert.equal(ready.status,'ready');
+  assert.deepEqual(ready.quota.windows.map(row=>row.window),['weekly']);
+  const result=await fixture({quota:{rateLimits:{}}}).adapter.probe({signal:signal()});
+  assert.equal(result.status,'held');
+  assert.equal(result.accountBinding,bindingA);
+  assert.equal(result.reason,'quota-unavailable');
 });
 
 test('API key mode and account changes are rejected', async () => {
@@ -199,7 +245,7 @@ test('changed scope, identity, quota, or account update prevents a turn', async 
   const cases = [
     [fixture({changeAt:2}),'account-changed'],
     [fixture({changeAt:3}),'account-changed'],
-    [fixture({quota:{rateLimits:{primary:quota.rateLimits.primary}}}),'quota-incomplete'],
+    [fixture({quota:{rateLimits:{}}}),'quota-unavailable'],
     [fixture({accountNotice:true}),'account-changed'],
     [fixture({sandbox:'workspaceWrite'}),'sandbox-unverified'],
     [fixture({policy:'never'}),'approval-policy-unverified'],
@@ -231,22 +277,22 @@ test('automatic dispatch holds on exhausted windows and returns observed reset e
   assert.equal(f.calls.some(call=>['thread/start','turn/start'].includes(call.method)),false);
 });
 
-test('missing reset or window remains incomplete even when an exhausted window is observed', async () => {
+test('an exhausted reported window holds even when reset or another window is unknown', async () => {
   const missing = structuredClone(quota);
   missing.rateLimits.primary.usedPercent = 100;
   delete missing.rateLimits.primary.resetsAt;
   const f = fixture({quota:missing});
   const result = await f.adapter.run(task,{signal:signal(),model,attemptId:'attempt-1',approval:approval()});
   assert.equal(result.reason,'quota-exhausted');
-  assert.equal(result.quotaAssessment.evidenceState,'incomplete');
+  assert.equal(result.quotaAssessment.evidenceState,'fresh');
   assert.deepEqual(result.quotaAssessment.blockingWindows,[{window:'five-hour',resetAtMs:null}]);
   assert.equal(result.quotaAssessment.nextCapacityCheckAtMs,null);
   const partial = fixture({quota:{rateLimits:{primary:{...quota.rateLimits.primary,usedPercent:100}}}});
   const observed = await partial.adapter.run(task,{signal:signal(),model,attemptId:'attempt-1',approval:approval()});
   assert.equal(observed.reason,'quota-exhausted');
-  assert.equal(observed.quotaAssessment.evidenceState,'incomplete');
+  assert.equal(observed.quotaAssessment.evidenceState,'fresh');
   assert.equal(observed.quotaAssessment.blockingWindows[0].resetAtMs,now+3600_000);
-  assert.equal(observed.quotaAssessment.nextCapacityCheckAtMs,null);
+  assert.equal(observed.quotaAssessment.nextCapacityCheckAtMs,now+3600_000);
 });
 
 test('stale quota is held without presenting an old reset as a future capacity check', async () => {

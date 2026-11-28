@@ -91,6 +91,18 @@ test('construction does not launch a process and validates explicit paths', () =
   assert.throws(()=>createNativeSubscriptionHost({cwd:'relative',tempDir:'relative',codexPath:'relative'}),TypeError);
 });
 
+test('persistent binding survives a new empty session directory and detects a different account', async () => {
+  const key=Buffer.alloc(32,7), context=resolve('fixture-runtime');
+  const firstFake=fakeProcessFactory(),secondFake=fakeProcessFactory();
+  const first=host(firstFake,{cwd:resolve(context,'session-1'),accountBindingContext:context,accountBindingKey:key});
+  const second=host(secondFake,{cwd:resolve(context,'session-2'),accountBindingContext:context,accountBindingKey:key});
+  const firstRead=await first.probe({signal:signal()}),secondRead=await second.probe({signal:signal()});
+  assert.equal(firstRead.accountBinding,secondRead.accountBinding);
+  assert.notEqual(firstFake.launches[0].config.cwd,secondFake.launches[0].config.cwd);
+  secondFake.setAddress('other@example.invalid');
+  assert.notEqual((await second.probe({signal:signal()})).accountBinding,firstRead.accountBinding);
+});
+
 test('the host launches only its exact hidden child with an allowlisted environment', async () => {
   const previous = process.env.OPENAI_API_KEY;
   process.env.OPENAI_API_KEY = 'synthetic-key-canary';
@@ -150,10 +162,12 @@ test('login keeps the process alive through the user handoff and does not return
 
 test('API-key authentication is refused without quota or login calls', async () => {
   const fake = fakeProcessFactory({type:'apiKey'});
-  const adapter = host(fake,{openLogin:async ()=>assert.fail('An API-key account must not open a login flow.')});
+  let opened=false;
+  const adapter = host(fake,{openLogin:async()=>{opened=true; throw Error('Unexpected login handoff');}});
   assert.equal((await adapter.probe({signal:signal()})).reason,'unsupported-account');
   assert.equal((await adapter.startLogin({signal:signal()})).reason,'unsupported-account');
   assert.equal(fake.calls.some(call=>['account/rateLimits/read','account/login/start'].includes(call.method)),false);
+  assert.equal(opened,false);
 });
 
 test('a matching approval dispatches through the owned process and account changes are held', async () => {

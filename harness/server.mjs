@@ -1,7 +1,7 @@
 import http from 'node:http';
 import {spawn} from 'node:child_process';
 import {createHash, randomUUID, randomBytes, timingSafeEqual} from 'node:crypto';
-import {lstat, readFile, readdir, mkdir, writeFile} from 'node:fs/promises';
+import {lstat, readFile, readdir, mkdir, mkdtemp, writeFile} from 'node:fs/promises';
 import {freemem} from 'node:os';
 import {DatabaseSync} from 'node:sqlite';
 import {fileURLToPath} from 'node:url';
@@ -36,6 +36,7 @@ import {createNativeSubscriptionHost} from './native-subscription-host.mjs';
 import {openSubscriptionPolicy} from './subscription-policy.mjs';
 import {createSubscriptionService} from './subscription-service.mjs';
 import {openWorkstationQueue} from './workstation-live-queue.mjs';
+import {assessNativeCapacity,automaticFingerprint,openNativeAutomatic} from './route-native-automatic.mjs';
 import {createWorkstationGitHub, WorkstationGitHubError} from './workstation-github.mjs';
 import {createGitHubWorkTransport, parseWorkstationPullUrl} from './workstation-github-host.mjs';
 import {reconcileGitHubWork} from './github-work-evidence.mjs';
@@ -159,13 +160,26 @@ const now = () => new Date().toISOString();
 const hash = value => createHash('sha256').update(value).digest('hex');
 const providers = {fixture, ollama, opencode};
 const queue=openWorkstationQueue(db);
+const subscriptionPolicy=openSubscriptionPolicy(db);
+const nativeAutomatic=openNativeAutomatic(db,{queue,policy:subscriptionPolicy});
 // The native connection is available in the Windows workspace, not in fixture
 // or staging mode. Sign-in opens only the provider-validated URL.
 const nativeSubscriptionHostSupported=process.platform==='win32' && database!==':memory:' && !scopedTerminal && !twoFile && !demo;
-let nativeSubscriptionHost=null;
+let nativeSubscriptionHost=null,nativeSubscriptionCwd=null;
 if(nativeSubscriptionHostSupported) {
-  const subscriptionTemp=resolve(root,'.state','subscription-tmp');
+  const testRuntime=process.env.BFE_TEST_SUBSCRIPTION_RUNTIME_DIR;
+  if(testRuntime!==undefined && (database!==':memory:' || !isAbsolute(testRuntime)))
+    throw Error('Synthetic subscription runtime needs an absolute in-memory test directory.');
+  if(database===':memory:' && !testRuntime)throw Error('Synthetic subscription runtime directory is required.');
+  const subscriptionRuntime=resolve(testRuntime??workspaceState,'native-subscription');
+  const subscriptionTemp=resolve(subscriptionRuntime,'tmp');
   await mkdir(subscriptionTemp,{recursive:true});
+  const workRoot=resolve(subscriptionRuntime,'work');
+  await mkdir(workRoot,{recursive:true});
+  // A fresh workspace contains only the supplied snapshot. Provider controls
+  // remain defense in depth, not proof that every integration is confined.
+  const subscriptionCwd=await mkdtemp(resolve(workRoot,'session-'));
+  nativeSubscriptionCwd=subscriptionCwd;
   const systemRoot=process.env.SystemRoot??process.env.SYSTEMROOT;
   const openLogin=({authUrl,signal})=>new Promise((accept,reject)=>{
     if(signal.aborted || !systemRoot || !isAbsolute(systemRoot)) return reject(Error('Provider sign-in is unavailable.'));
@@ -173,9 +187,10 @@ if(nativeSubscriptionHostSupported) {
     child.once('error',()=>reject(Error('Provider sign-in is unavailable.')));
     child.once('spawn',()=>{child.unref();accept();});
   });
-  nativeSubscriptionHost=createNativeSubscriptionHost({cwd:root,tempDir:subscriptionTemp,openLogin});
+  nativeSubscriptionHost=createNativeSubscriptionHost({cwd:subscriptionCwd,tempDir:subscriptionTemp,openLogin,
+    accountBindingKey:nativeAutomatic.accountBindingKey,accountBindingContext:workRoot});
 }
-const subscriptionService=createSubscriptionService({policy:openSubscriptionPolicy(db),driver:nativeSubscriptionHost});
+const subscriptionService=createSubscriptionService({policy:subscriptionPolicy,driver:nativeSubscriptionHost});
 if(database!==':memory:'&&process.env.BFE_TEST_WORKSTATION_GITHUB!==undefined)
   throw Error('Synthetic GitHub responses require an in-memory workspace.');
 const githubGet=createGitHubWorkTransport(process.env.BFE_TEST_WORKSTATION_GITHUB);
@@ -186,7 +201,7 @@ let active;
 let queueDispatching=null;
 
 const pendingQueueStates=new Set(['queued','dispatching']);
-const taskQueued=id=>pendingQueueStates.has(queue.forTask(id)?.state);
+const taskQueued=id=>pendingQueueStates.has(queue.forTask(id)?.state)||nativeAutomatic.waitingForTask(id);
 
 function publicQueueJob(job) {
   if(!job)return null;
@@ -445,13 +460,71 @@ function beginAttempt(task,attempt,submission,queueClaim=null) {
     controller:new AbortController(),chars:0,lastActivity:now(),terminal:attempt.terminal,relay,
     persistTerminal:at=>saveRow.run(id,at,JSON.stringify(task)),
     control:createTerminalControl(attempt.id,{relay})};
-  addTerminal(run,'Scope approved. Checking the selected route.');
+  addTerminal(run,attempt.provider==='codex-subscription'
+    ?'Applying the saved automatic policy to this work.':'Scope approved. Checking the selected route.');
   active=run;
   return run;
 }
 
+let automaticTimer=null, automaticChecking=false;
+function scheduleAutomatic() {
+  if(automaticTimer)clearTimeout(automaticTimer);
+  automaticTimer=null;
+  if(closingWorkspace)return;
+  const wait=nativeAutomatic.nextWait();
+  if(!wait)return;
+  const delay=Math.min(2_147_000_000,Math.max(0,wait.recheck_at_ms-Date.now()));
+  automaticTimer=setTimeout(()=>{automaticTimer=null;void recheckAutomatic();},delay);
+  automaticTimer.unref();
+}
+
+async function recheckAutomatic() {
+  if(closingWorkspace||automaticChecking)return;
+  const wait=nativeAutomatic.nextWait();
+  if(!wait)return;
+  if(wait.recheck_at_ms>Date.now())return scheduleAutomatic();
+  if(active||queueDispatching) {
+    nativeAutomatic.updateWait(wait.job_id,'waiting',Date.now()+3000);
+    return scheduleAutomatic();
+  }
+  automaticChecking=true;
+  try {
+    const job=queue.get(wait.job_id),input=queue.dispatchInput(wait.job_id);
+    let row=find.get(wait.task_id),task=row?JSON.parse(row.data):null;
+    if(!job||!input?.automatic||!nativeAutomatic.validate(task,{...input,version:Number(wait.task_version)})) {
+      nativeAutomatic.updateWait(wait.job_id,'policy_or_scope_changed');
+      return;
+    }
+    const evidence=await subscriptionService.refreshEvidence();
+    row=find.get(wait.task_id);task=row?JSON.parse(row.data):null;
+    if(closingWorkspace)return;
+    if(!nativeAutomatic.validate(task,{...input,version:Number(wait.task_version)})) {
+      nativeAutomatic.updateWait(wait.job_id,'policy_or_scope_changed');
+      return;
+    }
+    if(evidence && evidence.accountBinding!==input.accountBinding) {
+      nativeAutomatic.updateWait(wait.job_id,'account_changed');
+      return;
+    }
+    const assessment=assessNativeCapacity(evidence,Date.now());
+    if(assessment.state==='ready' && evidence.quota.observedAtMs>=wait.recheck_at_ms) {
+      if(!nativeAutomatic.successor(wait,task,input))
+        nativeAutomatic.updateWait(wait.job_id,'waiting',Date.now()+30_000);
+      else scheduleQueue();
+    } else {
+      nativeAutomatic.updateWait(wait.job_id,'waiting',assessment.recheckAtMs??Date.now()+30_000);
+    }
+  } catch {
+    nativeAutomatic.updateWait(wait.job_id,'waiting',Date.now()+30_000);
+  } finally {
+    automaticChecking=false;
+    scheduleAutomatic();
+    scheduleQueue();
+  }
+}
+
 function scheduleQueue() {
-  if(active||queueDispatching||twoFile||scopedTerminal||closingWorkspace)return;
+  if(active||queueDispatching||automaticChecking||twoFile||scopedTerminal||closingWorkspace)return;
   const next=queue.next();
   if(!next)return;
   const {won,record}=queue.claim(next.id);
@@ -487,10 +560,42 @@ async function dispatchQueued({job,controller}) {
     }
     if(closingWorkspace)return settle('held','workspace_closing');
     const data=queue.dispatchInput(job.id);
-    const submission=prepareRunSubmission(task.id,data);
+    const automatic=data?.automatic===true;
+    const submission=automatic?{requestId:job.id,fingerprint:automaticFingerprint(task.id,data)}:
+      prepareRunSubmission(task.id,data);
     if(!submission) return settle('held','approval_missing');
+    if(automatic && (job.routeId!==submission.fingerprint || !nativeAutomatic.validate(task,data)))
+      return settle('held','policy_or_scope_changed');
     if(replayRunSubmission(task,submission))return settle('completed','attempt_already_recorded');
-    const attempt=prepareAttempt(task,data);
+    if(automatic) {
+      if(!nativeSubscriptionHost?.run)return settle('held','subscription_unavailable');
+      if(!nativeSubscriptionCwd || (await readdir(nativeSubscriptionCwd)).length!==0)
+        return settle('held','subscription_workspace_not_empty');
+      signal.throwIfAborted();
+      row=find.get(job.taskId);task=row?JSON.parse(row.data):null;
+      if(!current()||!nativeAutomatic.validate(task,data))return settle('held','policy_or_scope_changed');
+      const evidence=await subscriptionService.refreshEvidence();
+      signal.throwIfAborted();
+      row=find.get(job.taskId);task=row?JSON.parse(row.data):null;
+      if(!current()||!nativeAutomatic.validate(task,data))return settle('held','policy_or_scope_changed');
+      if(evidence && evidence.accountBinding!==data.accountBinding)return settle('held','account_changed');
+      const assessment=assessNativeCapacity(evidence,Date.now());
+      if(assessment.state==='limited') {
+        nativeAutomatic.defer(job,data,task.version,assessment.recheckAtMs);
+        scheduleAutomatic();
+        return;
+      }
+      if(assessment.state!=='ready')return settle('held','subscription_unavailable');
+    }
+    let attempt;
+    if(automatic) {
+      if (['running','cancelling','review'].includes(task.status) || retryHold(task) || task.attempts.length>=20)
+        return settle('held','attempt_not_ready');
+      attempt={id:randomUUID(),model:data.model,provider:'codex-subscription',backend:'subscription',
+        started:now(),status:'running',usage:null,scopeHash:data.scopeDigest,
+        execution:{phase:'claimed',claimId:null,claimedAt:now()}};
+      attempt.execution.claimId=attempt.id;
+    } else attempt=prepareAttempt(task,data);
     const scope=requiredCheck(task);
     if(workstationEvidence||scope) {
       const evidence=await readTaskEvidence(task,attempt.scopeHash);
@@ -508,7 +613,15 @@ async function dispatchQueued({job,controller}) {
         return settle('held','github_readback_unverified');
     }
     signal.throwIfAborted();
+    if(automatic) {
+      if((await readdir(nativeSubscriptionCwd)).length!==0)return settle('held','subscription_workspace_not_empty');
+      signal.throwIfAborted();
+      row=find.get(job.taskId);task=row?JSON.parse(row.data):null;
+      if(!current())return settle('held','task_changed');
+    }
+    if(automatic && !nativeAutomatic.validate(task,data))return settle('held','policy_or_scope_changed');
     const run=beginAttempt(task,attempt,submission,job);
+    if(automatic)run.automaticInput=data;
     void execute(task,run);
   } catch(error) {
     if(signal.aborted)settle('cancelled','stopped');
@@ -517,6 +630,20 @@ async function dispatchQueued({job,controller}) {
     queueDispatching=null;
     if(!active)queueMicrotask(scheduleQueue);
   }
+}
+
+function queueAutomatic(task,data) {
+  if(twoFile||scopedTerminal||!nativeSubscriptionHost?.run)fail(409,'Automatic subscription execution is unavailable here.');
+  const input=nativeAutomatic.makeInput(task,data);
+  const previous=queue.get(input.requestId);
+  if(!previous) {
+    if(taskQueued(task.id))fail(409,'This task already has work in the queue.');
+    if(['running','cancelling','review'].includes(task.status)||retryHold(task)||task.attempts.length>=20)
+      fail(409,'The task is not ready for another attempt.');
+    if(findRunSubmission(task,input.requestId))fail(409,'This request has already been used.');
+  }
+  return queue.enqueue({id:input.requestId,taskId:task.id,taskVersion:input.version,
+    routeId:automaticFingerprint(task.id,input),linkId:previous?previous.linkId:task.workstationLink?.id??null},input);
 }
 
 function queueRun(task,data) {
@@ -583,7 +710,43 @@ async function linkWorkstationPull(task,data,requireSession) {
 
 async function execute(task, run) {
   const attempt = latest(task);
+  let nativeWaitAt=null;
   try {
+    if(attempt.provider==='codex-subscription') {
+      run.controller.signal.throwIfAborted();
+      attempt.execution.phase='dispatching';
+      attempt.execution.dispatchedAt=now();
+      save(task,'attempt.dispatching');
+      const input=run.automaticInput;
+      const result=await nativeSubscriptionHost.run(task,{
+        attemptId:attempt.id,model:attempt.model,routingMode:'automatic',
+        approval:{approved:true,scopeDigest:input.scopeDigest,accountBinding:input.accountBinding},
+        signal:AbortSignal.any([run.controller.signal,AbortSignal.timeout(120000)]),
+        progress(chars) { if(chars!==run.chars) {run.chars=chars;run.lastActivity=now();} },
+      });
+      const safe=result?.teardown==='process-exit-verified' &&
+        (result.settled===true || result.dispatchAttempted===false);
+      if(safe)attempt.execution.phase='settled';
+      else recordOutcomeUncertainty(attempt,now());
+      if(safe && !run.controller.signal.aborted &&
+          (result.reason==='quota-exhausted'||result.reason==='rate-limit'||result.rateLimit?.observed===true)) {
+        const assessment=assessNativeCapacity(result,Date.now());
+        nativeWaitAt=assessment.recheckAtMs??Date.now()+30_000;
+        attempt.recovery={state:'retry-safe',at:now(),evidence:result.dispatchAttempted?'provider-settled-rate-limit':'turn-not-started',
+          message:'The provider reported a limit. The saved policy will check capacity again before resuming.'};
+        attempt.problem='The subscription is limited. Waiting for a fresh capacity check.';
+        task.status='failed';
+      } else if(result?.status==='settled' && result.settled===true && safe) {
+        attempt.usage=null;
+        Object.assign(attempt,inspect(task,result));
+        task.status=attempt.artifact?'review':'failed';
+      } else {
+        task.status=run.controller.signal.aborted?'cancelled':'failed';
+        attempt.problem=safe?'The subscription did not complete this work. Review the connection and task.':
+          'The provider outcome is unknown. Review recovery before trying again.';
+      }
+      return;
+    }
     const adapter = providers[attempt.provider];
     const backend=attempt.backend??'ollama';
     const choices = await adapter.models({backend});
@@ -646,7 +809,9 @@ async function execute(task, run) {
       attempt.execution.phase='settled';
     recordOutcomeUncertainty(attempt,now());
     task.status = run.controller.signal.aborted ? 'cancelled' : 'failed';
-    attempt.problem = run.controller.signal.aborted
+    attempt.problem = attempt.provider==='codex-subscription'
+      ? 'The subscription request did not return a verified outcome. Review recovery before trying again.'
+      : run.controller.signal.aborted
       ? attempt.execution.phase==='settled' && run.relay ? 'The scoped terminal process exited.'
         : error.processExited ? error.message : 'CydeWorks AI ended its request. Provider process termination has not been verified.'
       : error.name === 'TimeoutError' ? 'The local request exceeded 120 seconds. Check the recovery status before trying again.'
@@ -659,12 +824,20 @@ async function execute(task, run) {
     attempt.status=task.status;
     attempt.ended=now();
     attempt.elapsedMs=Date.parse(attempt.ended)-Date.parse(attempt.started);
-    save(task,'attempt.'+task.status);
+    let waitRecorded=false;
+    if(nativeWaitAt!==null && run.queueClaim) {
+      waitRecorded=nativeAutomatic.defer(run.queueClaim,run.automaticInput,task.version+1,nativeWaitAt,
+        ()=>save(task,'attempt.'+task.status));
+    }
+    if(!waitRecorded)save(task,'attempt.'+task.status);
     try {
       if(run.queueClaim) {
         const {id,claimId}=run.queueClaim;
         if(attempt.recovery?.state==='unresolved')
           queue.reconcileInterrupted();
+        else if(waitRecorded) {
+          scheduleAutomatic();
+        }
         else queue.settle(id,claimId,{state:task.status==='review'?'completed':task.status==='cancelled'?'cancelled':'failed'});
       }
     } finally {
@@ -829,7 +1002,7 @@ const server=http.createServer(async (req,res) => {
     }
     if(path==='/api/subscriptions/policy' && req.method==='POST') {
       const data=await authenticatedBody();
-      return send(200,subscriptionService.savePolicy(data));
+      return send(200,nativeAutomatic.savePolicy(data,subscriptionService.currentEvidence()));
     }
     if(req.method==='POST'&&path==='/api/router/evaluate') {
       const data=await authenticatedBody();
@@ -879,7 +1052,8 @@ const server=http.createServer(async (req,res) => {
           {now:now(),freeBytes:available,endpoints:{ollama:ollamaEndpoint,llamacpp:llamaCpp.endpoint}}),diagnostics});
       }
       return send(200,{...buildRouteInventory(models.map(model=>inspectedRoute(model,available)),
-        {observedAtMs:inventoryObservedAtMs}),diagnostics,autoRouteAvailable:!!subscriptionAdvice});
+        {observedAtMs:inventoryObservedAtMs}),diagnostics,autoRouteAvailable:!!subscriptionAdvice,
+        autoRouteExecutionAvailable:!!nativeSubscriptionHost?.run});
     }
     if(req.method==='GET'&&path==='/api/workstation/queue')
       return send(200,{jobs:queue.list().filter(job=>find.get(job.taskId)).map(publicQueueJob)});
@@ -971,7 +1145,7 @@ const server=http.createServer(async (req,res) => {
       const created=createDraft(await authenticatedBody());
       return send(created.status,view(created.task));
     }
-    const match=/^\/api\/tasks\/([a-f0-9-]{36})(?:\/(scope|run|queue|queue-stop|queue-reconcile|workstation-link|cancel|review|revise|export|receipt|artifact|terminal|removal-preview|remove|copy-draft|archive|restore|apply))?$/.exec(path);
+    const match=/^\/api\/tasks\/([a-f0-9-]{36})(?:\/(scope|run|queue|auto-queue|queue-stop|queue-reconcile|workstation-link|cancel|review|revise|export|receipt|artifact|terminal|removal-preview|remove|copy-draft|archive|restore|apply))?$/.exec(path);
     if (!match) fail(404,'Route not found.');
     const [,id,action]=match;
     if(action==='apply') {
@@ -1035,10 +1209,21 @@ const server=http.createServer(async (req,res) => {
       const result=enqueueResponse(task,data);
       return send(result.status,{job:result.job});
     }
+    if(action==='auto-queue') {
+      const result=queueAutomatic(task,data);
+      queueMicrotask(scheduleQueue);
+      return send(result.created?202:200,{job:publicQueueJob(result.record)});
+    }
     if(action==='queue-stop') {
       if(!uuid.test(data.jobId??'')||Object.keys(data).length!==1)fail(400,'Choose the queued job to stop.');
       const job=queue.get(data.jobId);
       if(job?.taskId!==id)fail(404,'Queued job not found.');
+      if(job.state==='held'&&job.reason==='quota_wait') {
+        const stopped=nativeAutomatic.stopWait(job.id);
+        if(!stopped)fail(409,'The waiting job changed. Refresh its state.');
+        scheduleAutomatic();
+        return send(200,{job:publicQueueJob(stopped)});
+      }
       if(job.state==='dispatching'&&queueDispatching?.job.id===job.id&&active?.taskId!==id) {
         queueDispatching.controller.abort();
         const result=queue.settle(job.id,job.claimId,{state:'cancelled',reason:'stopped'});
@@ -1185,6 +1370,7 @@ let closingWorkspace = false;
 async function closeOrphanedWorkspace() {
   if (closingWorkspace) return;
   closingWorkspace = true;
+  if(automaticTimer)clearTimeout(automaticTimer);
   twoFile?.close();
   active?.controller.abort();
   queueDispatching?.controller.abort();
@@ -1233,4 +1419,5 @@ server.listen(port,'127.0.0.1',() => {
   console.log('CydeWorks AI is available at '+origin);
   if(utilityParent||nodeParent)desktopSend({type:'bfe-desktop-ready',port:server.address().port,session});
   scheduleQueue();
+  scheduleAutomatic();
 });

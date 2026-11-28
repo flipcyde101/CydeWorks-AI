@@ -37,12 +37,14 @@ async function workspace(t) {
   const work=fileURLToPath(new URL('../work/',import.meta.url));
   await mkdir(work,{recursive:true});
   const folder=await mkdtemp(join(work,'subscription-http-'));
+  const runtime=await mkdtemp(join(work,'subscription-http-runtime-'));
   let child;
   t.after(async()=>{
     if(child && child.exitCode===null && child.signalCode===null) {
       const exited=once(child,'exit'); child.kill(); await exited;
     }
     await rm(folder,{recursive:true,force:true});
+    await rm(runtime,{recursive:true,force:true});
   });
   await cp(source,folder,{recursive:true,filter:path=>!['.state','node_modules'].includes(path.split(/[\\/]/).at(-1))});
   await writeFile(join(folder,'native-subscription-host.mjs'),FAKE_HOST);
@@ -51,8 +53,9 @@ async function workspace(t) {
   const marker="const nativeSubscriptionHostSupported=process.platform==='win32' && database!==':memory:' && !scopedTerminal && !twoFile && !demo;";
   assert.equal(text.split(marker).length,2);
   await writeFile(server,text.replace(marker,'const nativeSubscriptionHostSupported=true;'));
-  const env={...process.env,BFE_PORT:'0',BFE_UI:'legacy',BFE_TEST_MEMORY:'1',BFE_TEST_KEY:KEY};
-  for(const name of Object.keys(env)) if(/^BFE_/.test(name) && !['BFE_PORT','BFE_UI','BFE_TEST_MEMORY','BFE_TEST_KEY'].includes(name)) delete env[name];
+  const env={...process.env,BFE_PORT:'0',BFE_UI:'legacy',BFE_TEST_MEMORY:'1',BFE_TEST_KEY:KEY,
+    BFE_TEST_SUBSCRIPTION_RUNTIME_DIR:runtime};
+  for(const name of Object.keys(env)) if(/^BFE_/.test(name) && !['BFE_PORT','BFE_UI','BFE_TEST_MEMORY','BFE_TEST_KEY','BFE_TEST_SUBSCRIPTION_RUNTIME_DIR'].includes(name)) delete env[name];
   child=spawn(process.execPath,['server.mjs'],{cwd:folder,env,stdio:['ignore','pipe','pipe'],windowsHide:true});
   let errors='';
   child.stderr.on('data',chunk=>{errors+=chunk;});

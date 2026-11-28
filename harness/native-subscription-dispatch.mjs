@@ -86,12 +86,13 @@ function assessQuota(quota, now) {
   if (!quota) return {state:'unavailable',evidenceState:'incomplete',blockingWindows:[],nextCapacityCheckAtMs:null};
   const stale = !Number.isSafeInteger(now) || now < quota.observedAtMs || now-quota.observedAtMs >= QUOTA_AGE_MS ||
     quota.windows.some(row=>row.resetAtMs !== null && row.resetAtMs <= now);
-  const incomplete = quota.windows.length !== 2 || quota.windows.some(row=>row.resetAtMs === null);
+  const incomplete = quota.windows.length === 0;
   const blockingWindows = quota.windows.filter(row=>row.remainingPercent === 0)
     .map(row=>({window:row.window,resetAtMs:stale ? null : row.resetAtMs}));
   const evidenceState = stale ? 'stale' : incomplete ? 'incomplete' : 'fresh';
   const state = stale ? 'stale' : blockingWindows.length ? 'exhausted' : incomplete ? 'incomplete' : 'fresh';
-  const nextCapacityCheckAtMs = state === 'exhausted' && evidenceState === 'fresh'
+  const nextCapacityCheckAtMs = state === 'exhausted' && evidenceState === 'fresh' &&
+    blockingWindows.every(row=>row.resetAtMs !== null)
     ? Math.max(...blockingWindows.map(row=>row.resetAtMs)) : null;
   return {state,evidenceState,blockingWindows,nextCapacityCheckAtMs};
 }

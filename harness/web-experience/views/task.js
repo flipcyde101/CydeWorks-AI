@@ -129,7 +129,7 @@ export function renderTask(container, ctx) {
     const showApproval = !task.recovery?.blocked && task.status !== 'review' && (!decided || state.anotherAttempt === task.id);
     const acceptance = attempt?.artifact ? demoAcceptance(task) : null;
     swap(primary, stableKey([task.version, task.status, state.routes, state.routeKey, state.approve, state.approvalNotice, locked, acceptance,
-      state.taskAdvice, state.subscriptionQuota, quotaExpired(state.subscriptionQuota, state.now),
+      state.taskAdvice, state.subscriptionQuota, state.subscriptions.data, quotaExpired(state.subscriptionQuota, state.now),
       showApproval, !!pending, task.workstation?.queue, task.workstation?.github != null, state.now - (state.now % 30000)]), () => [
       ['failed', 'cancelled', 'interrupted'].includes(task.status) ? problemPanel(task, attempt) : null,
       savedScopedProgress(attempt,progressView),
@@ -217,6 +217,14 @@ function approvePanel(ctx, locked, {pending, secondary}) {
         ['Source', lines + (lines === 1 ? ' line' : ' lines') + ' · snapshot ' + shortHash(task.sourceHash)]]),
       disclosure('Source text and full hash', 'source-full', h('pre', {tabindex: '0', 'aria-label': 'Source snapshot'}, task.source),
         h('p', {class: 'faint mono'}, task.sourceHash))),
+    inventory.autoRouteExecutionAvailable && typeof ctx.adapter.autoQueue === 'function' ?
+      h('div', {class:'stack'}, h('h3', null, 'Automatic Work'),
+        h('p', {class:'muted'}, 'Use the saved policy for this scope. Codex receives the request and source; local automatic routing is unavailable. The model and capacity are checked before sending. A read-only sandbox does not prove that every integration is confined.'),
+        h('label', null, 'Codex model ID', h('input', {type:'text',value:state.autoModel, maxlength:100,
+          dataset:{fid:'auto-model'}, oninput:event=>actions.setAutoModel(event.target.value)})),
+        state.subscriptions.data?.policy?.enabled && state.subscriptions.data.policy.allowedRoutes.includes('codex-subscription')
+          ? button('Submit using saved policy', {kind:'primary',fid:'auto-queue',disabled:locked||pending||held,onClick:actions.autoQueue})
+          : h('p', {class:'faint'}, 'Enable and save a Codex subscription policy in Connections first.')) : null,
     h('div', {class: 'stack'}, h('div', {class: 'row-between'}, h('h3', null, 'Route'),
       button('Refresh routes', {kind: 'quiet', fid: 'refresh-routes', disabled: locked, onClick: actions.refreshRoutes})),
       available.length ? h('fieldset', {class: 'routes'}, h('legend', {class: 'sr-only'}, 'Routes that pass the preview check'),
@@ -264,16 +272,19 @@ function approvePanel(ctx, locked, {pending, secondary}) {
 function workstationPanel(ctx, locked) {
   const {state, actions} = ctx, task = state.task, {queue, github, evidence, hostProblem} = task.workstation;
   const draft = state.linkDraft?.taskId === task.id ? state.linkDraft : null;
-  const canStopQueue = queue?.state === 'queued' || (queue?.state === 'dispatching' && task.status !== 'running');
+  const canStopQueue = queue?.state === 'queued' || (queue?.state === 'held' && queue.reason === 'quota_wait') ||
+    (queue?.state === 'dispatching' && task.status !== 'running');
   const canReconcileQueue = queue?.state === 'held' && queue.reason === 'interrupted_unknown' && typeof ctx.adapter.queueReconcile === 'function';
   const stopQueued = event => {
     const target = {taskId: task.id, jobId: queue.id};
     confirmDialog({title: 'Stop the queued attempt?', opener: event.currentTarget, confirmLabel: 'Stop queued attempt', destructive: true,
       holds: () => state.task?.id === target.taskId && state.task.workstation?.queue?.id === target.jobId &&
-        (state.task.workstation.queue.state === 'queued' || (state.task.workstation.queue.state === 'dispatching' && state.task.status !== 'running')),
+        (state.task.workstation.queue.state === 'queued' ||
+         (state.task.workstation.queue.state === 'held' && state.task.workstation.queue.reason === 'quota_wait') ||
+         (state.task.workstation.queue.state === 'dispatching' && state.task.status !== 'running')),
       onInvalid: () => actions.setNotice('warn', 'The queue changed while the confirmation was open. Nothing was sent. Review the current state.'),
       onConfirm: () => actions.queueStop(target.jobId),
-      lines: ['This stops a queue request that has not started running (including GitHub preflight). A running attempt uses its own Stop.',
+      lines: ['This stops queued or quota-waiting work and preflight. A running attempt uses its own Stop.',
         'If an attempt starts running or the queue changes first, this closes and sends nothing.']});
   };
   const releaseHeld = event => {
@@ -295,7 +306,9 @@ function workstationPanel(ctx, locked) {
       ? 'Attempt is running. Measured progress appears below.'
       : 'Checking GitHub and readiness before starting. Progress is not measurable yet.') + (queue.reason ? ' Reason: ' + queue.reason : '')
     : safeHeld(queue) ? SAFE_HELD_HELP[queue.reason] + ' (' + queue.reason + ')'
-    : queue.state === 'held' ? (queue.reason === 'interrupted_unknown'
+    : queue.state === 'held' ? (queue.reason === 'quota_wait'
+      ? 'Waiting for a fresh subscription capacity check. The completion time is unknown; the host will check again before resuming.'
+      : queue.reason === 'interrupted_unknown'
       ? 'Interrupted while starting; whether the earlier provider stopped is unverified (interrupted_unknown). Release below only after verifying outside CydeWorks that the provider is no longer working.'
       : 'Held with an unverified reason' + (queue.reason ? ' (' + queue.reason + ')' : '') + '; new runs stay held.')
     : queue.state === 'cancelled' && queue.reason === 'stop_attested'
@@ -342,7 +355,7 @@ function workstationPanel(ctx, locked) {
 }
 
 function pendingPanel(ctx, pending, locked) {
-  const {actions} = ctx, queued = pending.via === 'queue';
+  const {actions} = ctx, queued = ['queue','auto'].includes(pending.via);
   return h('section', {class: 'panel', 'aria-labelledby': 'pending-heading'},
     h('h2', {id: 'pending-heading'}, queued ? 'Queue request outcome unknown' : 'Run submission outcome unknown'),
     notice('danger', h('p', null, queued
@@ -418,7 +431,7 @@ function renderRunning(container, ctx, {locked, owns, model, progressConnection}
     if (!model) return panel('Progress', notice('warn', h('p', null, 'Progress is hidden while the connection is unverified. The last saved state may be out of date.')));
     const attention = !model.available || model.stalled || model.failed || stopping ||
       ['waiting', 'interrupted', 'cancelled', 'unavailable'].includes(model.phase);
-    return panel([h('div', {class: 'row'}, h('h2', null, 'Progress'), simulated()),
+    return panel([h('div', {class: 'row'}, h('h2', null, 'Progress'), attempt.provider==='codex-subscription' ? null : simulated()),
       h('div', {class: 'row'}, h('span', {class: 'pulse' + (attention ? ' pulse-off' : ''), 'aria-hidden': 'true'}), chip(model.status, attention ? 'warn' : 'active'))],
     h('p', null, model.explanation),
     h('progress',{class:'run-progress-meter', 'aria-label':'Measured work completed',hidden:true}),

@@ -43,8 +43,9 @@ function subscriptionsProblem(value) {
       !(provider.reason === null || typeof provider.reason === 'string') || provider.windows.some(window =>
         !window || !['five-hour', 'weekly'].includes(window.window) ||
         typeof window.remainingPercent !== 'number' || !Number.isFinite(window.remainingPercent) ||
-        window.remainingPercent < 0 || window.remainingPercent > 100 || !Number.isSafeInteger(window.resetAtMs) ||
-        window.resetAtMs < -8_640_000_000_000_000 || window.resetAtMs > 8_640_000_000_000_000)) || value.providers.length > 1)
+        window.remainingPercent < 0 || window.remainingPercent > 100 ||
+        !(window.resetAtMs === null || Number.isSafeInteger(window.resetAtMs) &&
+        window.resetAtMs >= 0 && window.resetAtMs <= 8_640_000_000_000_000))) || value.providers.length > 1)
     return 'invalid subscription provider';
   return null;
 }
@@ -398,6 +399,7 @@ export function createHttpAdapter({base = '', fetchImpl = globalThis.fetch?.bind
     // the request ID is the same kind of identity. Anything but a {job} for this task is an unknown
     // outcome, and the caller keeps the original body for an exact resend.
     queueRun: async (id, body) => queueJob((await checked(post(taskPath(id) + '/queue', body), value => queueResultProblem(id, body, value))).job, id),
+    autoQueue: async (id, body) => queueJob((await checked(post(taskPath(id) + '/auto-queue', body), value => queueResultProblem(id, body, value))).job, id),
     // Stops a queued or preflight-dispatching job before an attempt starts running.
     queueStop: async (id, jobId) => {
       if (typeof jobId !== 'string' || !UUID.test(jobId)) throw statusError(400, 'Use a valid queue job.');

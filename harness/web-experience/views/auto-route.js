@@ -63,8 +63,11 @@ export function subscriptionPanel({subscription = {}, actions, busy, executionAv
     provider ? h('div', {class: 'stack'},
       h('p', null, h('strong', null, 'Codex subscription'), ' ',
         chip(providerStatus[provider.status], provider.status === 'signed-in' ? 'ok' : 'warn')),
-      provider.windows.length ? [kv(provider.windows.map(window => [labels[window.window],
-        String(window.remainingPercent) + '% remaining. Resets ' + formatDateTime(window.resetAtMs) + ' (local time).'])),
+      provider.windows.length ? [kv(['five-hour','weekly'].map(name => {
+        const window=provider.windows.find(row=>row.window===name);
+        return [labels[name],window ? String(window.remainingPercent) + '% remaining. ' +
+          (window.resetAtMs === null ? 'Reset time unknown.' : 'Resets ' + formatDateTime(window.resetAtMs) + ' (local time).') : 'Not reported.'];
+      })),
         h('p', {class: 'faint'}, 'Values reflect the last reported status and can change. Refresh for a current reading.')]
         : h('p', {class: 'faint'}, 'No capacity windows reported.'))
       : h('p', {class: 'muted'}, data ? 'Codex status is unavailable. The host did not report it.' : 'Codex status has not been read.'),
@@ -82,8 +85,8 @@ export function subscriptionPanel({subscription = {}, actions, busy, executionAv
         '. Allowed: ' + currentRoutes + '. Version ' + saved.version + '.'),
       h('p', {class: 'muted'}, 'The source snapshot and request may go to a selected allowed destination. Codex sends them to the provider; a local route sends them to a local service. Network isolation is not verified.'),
       h('p', {class: 'faint'}, executionAvailable
-        ? 'The host reports Auto Route execution capability. This Work view does not yet offer automatic execution.'
-        : 'Auto Route is advisory. The host has not reported execution capability.'),
+        ? 'Work can use this saved policy. The Codex model is checked at dispatch. Local automatic routing is not yet available.'
+        : 'Automatic execution is unavailable in this workspace.'),
       h('fieldset', {disabled: disabled || saveUnknown || mustRefresh, class: 'stack'},
         h('legend', null, 'Edit automatic routing policy'),
         h('label', {class: 'check'}, h('input', {type: 'checkbox', checked: draft.enabled, dataset: {fid: 'policy-enabled'},
@@ -104,5 +107,5 @@ export function subscriptionPanel({subscription = {}, actions, busy, executionAv
       button('Save routing policy', {kind: 'primary', fid: 'policy-save', onClick: actions.saveSubscriptionPolicy,
         disabled: disabled || saveUnknown || mustRefresh || !draftChanged})
     ] : h('p', {class: 'muted'}, 'The saved policy is unavailable. Refresh subscription status to read it.'),
-    h('p', {class: 'faint'}, 'The policy includes only Codex subscription and local destinations. The host controls how the saved policy is applied.'));
+    h('p', {class: 'faint'}, 'Only Codex subscription execution is implemented. Local inference uses electricity and hardware and is not a cost-free fallback.'));
 }

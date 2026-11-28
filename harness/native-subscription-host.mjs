@@ -32,17 +32,22 @@ function processEnvironment(environment,tempDir) {
 // matches the supported Windows installation location when LOCALAPPDATA exists.
 export function createNativeSubscriptionHost({cwd,tempDir,codexPath,
   openLogin,clock=Date.now,operationTimeoutMs=60_000,teardownTimeoutMs=1500,
-  spawnImpl=spawn}={}) {
+  spawnImpl=spawn,accountBindingKey,accountBindingContext}={}) {
   const defaultCodex = process.platform === 'win32' && process.env.LOCALAPPDATA
     ? join(process.env.LOCALAPPDATA,'Programs','OpenAI','Codex','bin','codex.exe') : null;
   const executable = codexPath ?? defaultCodex;
   if (!absolute(cwd) || !absolute(tempDir) || !absolute(executable) || typeof spawnImpl !== 'function')
     throw new TypeError('Provide absolute Codex executable, working directory and temporary directory paths.');
   const env = processEnvironment(process.env,tempDir);
-  // A per-host key makes the binding opaque and stable only for this host's
-  // lifetime. No credential or account identifier is stored or returned.
-  const bindingKey = randomBytes(32);
-  const settings = JSON.stringify({executable,cwd,tempDir,codexHome:env.CODEX_HOME ?? null});
+  // The workspace can supply its own persistent random key so an existing
+  // policy can be revalidated after restart. Never expose this key or the
+  // provider's account fields in a response or diagnostic.
+  if (accountBindingKey !== undefined && (!Buffer.isBuffer(accountBindingKey) || accountBindingKey.length !== 32))
+    throw new TypeError('Invalid account binding key.');
+  if (accountBindingContext !== undefined && !absolute(accountBindingContext))
+    throw new TypeError('Invalid account binding context.');
+  const bindingKey = accountBindingKey ?? randomBytes(32);
+  const settings = JSON.stringify({executable,cwd:accountBindingContext ?? cwd,tempDir,codexHome:env.CODEX_HOME ?? null});
 
   function bindAccount({account}) {
     if (account?.type !== 'chatgpt' || typeof account.email !== 'string' ||
