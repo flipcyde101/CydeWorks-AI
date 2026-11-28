@@ -31,6 +31,7 @@ import {presentSubmittedCost,reviewSubmittedHandoff} from './contributor-api.mjs
 import {loadBrowserAssets} from './browser-assets.mjs';
 import {summarizeReceiptExports} from './receipt-analytics.mjs';
 import {createSubscriptionAdvice} from './native-subscription-quota.mjs';
+import {evaluateWorkLifecycle} from './work-lifecycle.mjs';
 
 const root = dirname(fileURLToPath(import.meta.url));
 const serverRevision=createHash('sha256').update(await readFile(fileURLToPath(import.meta.url))).digest('hex');
@@ -498,6 +499,11 @@ const server=http.createServer(async (req,res) => {
       if(Object.keys(data).length)fail(400,'Use an empty activity record.');
       lastSessionActivity=Date.now();
       return send(200,{active:true});
+    }
+    if(path==='/api/work-lifecycle/evaluate') {
+      if(req.method!=='POST')fail(405,'Use POST for a bounded lifecycle report.');
+      const result=evaluateWorkLifecycle(await authenticatedBody(),now());
+      return send(result.ok?200:400,result);
     }
     if(path==='/api/cost-presentation'||path==='/api/handoffs/review') {
       if(req.method!=='POST')fail(405,'Use POST for a bounded review request.');
