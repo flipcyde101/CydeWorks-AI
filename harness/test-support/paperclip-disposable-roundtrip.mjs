@@ -55,6 +55,12 @@ async function api(path, body) {
   return JSON.parse(new TextDecoder('utf8', {fatal: true}).decode(Buffer.concat(pieces)));
 }
 
+async function assertNoWakeRequests(issuePath) {
+  const evidence = await api(issuePath + '/diagnostics/wakes');
+  assert.equal(evidence.wakeRequestCount, 0);
+  assert.equal(evidence.truncated, false);
+}
+
 function openLedger() {
   const db = new DatabaseSync('/tmp/cydeworks-paperclip-qualification.sqlite');
   db.exec('CREATE TABLE IF NOT EXISTS evidence (replay_key TEXT PRIMARY KEY, state TEXT NOT NULL, comment_id TEXT)');
@@ -108,6 +114,7 @@ async function run() {
   const comments = issuePath + '/comments';
   assert.deepEqual(await api(comments), []);
   assert.deepEqual(await api(issuePath + '/runs'), []);
+  await assertNoWakeRequests(issuePath);
   const pin = {expectedCompanyId: company.id, expectedIssueId: created.id, authorityActive: true};
   const draft = planPaperclipIssueDraftImport(issue, pin);
   assert.equal(draft.ok, true);
@@ -135,9 +142,10 @@ async function run() {
   assert.equal(readback.assigneeAgentId, null);
   assert.deepEqual(await api(agents), []);
   assert.deepEqual(await api(issuePath + '/runs'), []);
+  await assertNoWakeRequests(issuePath);
   console.log('PAPERCLIP_QUALIFICATION ' + JSON.stringify({
     proposedState: 'draft', executionAuthorized: false, comments: saved.length,
-    replaySameReceipt: true, agents: 0, issueRuns: 0, status: 'backlog',
+    replaySameReceipt: true, agents: 0, issueRuns: 0, wakeRequests: 0, status: 'backlog',
   }));
 }
 
