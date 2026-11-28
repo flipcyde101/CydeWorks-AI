@@ -31,6 +31,10 @@ import {presentSubmittedCost,reviewSubmittedHandoff} from './contributor-api.mjs
 import {loadBrowserAssets} from './browser-assets.mjs';
 import {summarizeReceiptExports} from './receipt-analytics.mjs';
 import {createSubscriptionAdvice} from './native-subscription-quota.mjs';
+import {openWorkstationQueue} from './workstation-live-queue.mjs';
+import {createWorkstationGitHub, WorkstationGitHubError} from './workstation-github.mjs';
+import {createGitHubWorkTransport, parseWorkstationPullUrl} from './workstation-github-host.mjs';
+import {reconcileGitHubWork} from './github-work-evidence.mjs';
 
 const root = dirname(fileURLToPath(import.meta.url));
 const serverRevision=createHash('sha256').update(await readFile(fileURLToPath(import.meta.url))).digest('hex');
@@ -121,7 +125,7 @@ db.exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;
   CREATE TABLE IF NOT EXISTS task_creates (request_id TEXT PRIMARY KEY,scope_hash TEXT NOT NULL,task_id TEXT NOT NULL);
   CREATE TABLE IF NOT EXISTS task_archive (id TEXT PRIMARY KEY, archived_at TEXT NOT NULL,data TEXT NOT NULL)`);
 const saveRow = db.prepare('INSERT INTO tasks VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET updated=excluded.updated,data=excluded.data');
-const find = db.prepare('SELECT data FROM tasks WHERE id=?');
+const find = db.prepare('SELECT data,updated FROM tasks WHERE id=?');
 const list = db.prepare('SELECT data FROM tasks ORDER BY updated DESC');
 const workspaceTaskCount = db.prepare('SELECT count(*) AS count FROM tasks');
 const receiptSnapshot = db.prepare('SELECT data FROM tasks ORDER BY updated DESC,id LIMIT 100');
@@ -136,7 +140,26 @@ const all = () => list.all().map(row => JSON.parse(row.data));
 const now = () => new Date().toISOString();
 const hash = value => createHash('sha256').update(value).digest('hex');
 const providers = {fixture, ollama, opencode};
+const queue=openWorkstationQueue(db);
+const githubGet=createGitHubWorkTransport(database===':memory:'?process.env.BFE_TEST_WORKSTATION_GITHUB:undefined);
+const workstationGitHub=createWorkstationGitHub({getJson:githubGet});
 let active;
+let queueDispatching=false;
+
+function publicQueueJob(job) {
+  if(!job)return null;
+  const {id,taskId,state,reason,updatedAtMs}=job;
+  return {id,taskId,state,reason,updatedAtMs};
+}
+
+function workstationStatus(task) {
+  const github=task.workstationLink;
+  return {
+    queue:publicQueueJob(queue.forTask(task.id)),
+    github: github ? {url:github.url, head:github.head,
+      ...reconcileGitHubWork(github,github.snapshot,Date.now())} : null,
+  };
+}
 
 function save(task, event) {
   task.version++;
@@ -178,7 +201,8 @@ function view(task) {
   const hold=retryHold(task);
   const copyHold=draftCopyHold(task,{active:!!run});
   const attempts=publicAttempts(task.attempts);
-  return {...task,attempts, copy:{allowed:!copyHold,reason:copyHold},recovery:hold?{blocked:true,message:hold}:null,
+  const {workstationLink,...visible}=task;
+  return {...visible,attempts,workstation:workstationStatus(task), copy:{allowed:!copyHold,reason:copyHold},recovery:hold?{blocked:true,message:hold}:null,
     live:run?{...liveTerminal(run),terminal:run.terminal}:null};
 }
 function scope(data) {
@@ -286,6 +310,155 @@ function inspect(task, result) {
     ...(typeof artifact.rawContent==='string'&&artifact.rawContent.length<=24000?{rawContent:artifact.rawContent}:{})},checks};
 }
 
+function prepareAttempt(task,data) {
+  if (['running','cancelling','review'].includes(task.status)) fail(409,'Resolve the current attempt before starting another.');
+  const hold=retryHold(task);
+  if (hold) fail(409,hold);
+  if (task.attempts.length>=20) fail(409,'This task has reached its 20-attempt capacity.');
+  if (data.approve!==true || data.sourceHash!==task.sourceHash) fail(409,'Confirm the current source snapshot.');
+  const model=need(data.model,100,'model');
+  const provider=data.engine ?? (model==='fixture'?'fixture':'ollama');
+  if(scopedTerminal&&provider!=='fixture')fail(409,'This disposable preview uses the scoped fixture.');
+  if (!Object.hasOwn(providers,provider) || (provider==='fixture')!==(model==='fixture')) fail(400,'Choose a supported route.');
+  const backend=provider==='fixture'?'fixture':data.backend??'ollama';
+  if(!['fixture','ollama','llamacpp'].includes(backend)||(backend==='llamacpp'&&provider!=='opencode')||
+      (backend==='fixture'&&provider!=='fixture'))fail(400,'Choose a supported local model route.');
+  const approvedModelDigest=provider==='fixture'||backend==='llamacpp'?null:data.modelDigest;
+  const approvedModelFingerprint=backend==='llamacpp'?data.modelFingerprint:null;
+  const approvedIdentity=backend==='llamacpp'?approvedModelFingerprint:approvedModelDigest;
+  if(provider!=='fixture'&&!matchesModelIdentity(approvedIdentity,approvedIdentity))
+    fail(400,'Refresh routes and select a model with available identity information.');
+  const revision=approvedRouteRevision(data);
+  const scopeBinding=[task.sourceHash,task.request,task.expected,task.kind,model,provider,backend,approvedIdentity];
+  if(revision!==undefined)scopeBinding.push(['routeRevision',revision]);
+  const attempt={id:randomUUID(), model,provider,started:now(),status:'running', usage:null,
+    backend,approvedModelDigest,approvedModelFingerprint,
+    ...(revision!==undefined?{approvedRouteRevision:revision}:{}),scopeHash:hash(JSON.stringify(scopeBinding))};
+  attempt.execution={phase:'claimed',claimId:attempt.id,claimedAt:now()};
+  return attempt;
+}
+
+function beginAttempt(task,attempt,submission,queueClaim=null) {
+  const relay=scopedTerminal?.create();
+  if(relay)attempt.terminalMode='scoped';
+  if(submission)attempt.submission=submission;
+  task.model=attempt.model;
+  task.attempts.push(attempt);
+  task.status='running';
+  save(task,'attempt.approved_and_started');
+  attempt.terminal=[];
+  const id=task.id;
+  const run={taskId:id,queueClaim,attemptId:attempt.id,get version(){return task.version;},
+    controller:new AbortController(),chars:0,lastActivity:now(),terminal:attempt.terminal,relay,
+    persistTerminal:at=>saveRow.run(id,at,JSON.stringify(task)),
+    control:createTerminalControl(attempt.id,{relay})};
+  addTerminal(run,'Scope approved. Checking the selected route.');
+  active=run;
+  return run;
+}
+
+function scheduleQueue() {
+  if(active||queueDispatching||twoFile||scopedTerminal||closingWorkspace)return;
+  const next=queue.next();
+  if(!next)return;
+  const {won,record}=queue.claim(next.id);
+  if(!won)return;
+  queueDispatching=true;
+  void dispatchQueued(record);
+}
+
+async function dispatchQueued(job) {
+  const settle=(state,reason)=>queue.settle(job.id,job.claimId,{state,reason});
+  try {
+    let row=find.get(job.taskId);
+    let task=row?JSON.parse(row.data):null;
+    const current=()=>task&&String(task.version)===job.taskVersion&&
+      (task.workstationLink?.id??null)===job.linkId;
+    if(!current())return settle('held','task_changed');
+    if(task.workstationLink) {
+      const link=task.workstationLink;
+      const snapshot=await workstationGitHub.readPull(link,{signal:AbortSignal.timeout(10000)});
+      row=find.get(job.taskId);
+      task=row?JSON.parse(row.data):null;
+      if(!current())return settle('held','task_changed');
+      task.workstationLink.snapshot=snapshot;
+      const result=reconcileGitHubWork(link,snapshot,Date.now());
+      if(result.state!=='current') {
+        saveRow.run(task.id,row.updated??now(),JSON.stringify(task));
+        return settle(result.state==='retire'?'cancelled':'held',
+          result.state==='retire'?'github_work_closed':'github_head_changed');
+      }
+    }
+    if(closingWorkspace)return settle('held','workspace_closing');
+    const data=queue.dispatchInput(job.id);
+    const submission=prepareRunSubmission(task.id,data);
+    if(!submission) return settle('held','approval_missing');
+    if(replayRunSubmission(task,submission))return settle('completed','attempt_already_recorded');
+    const attempt=prepareAttempt(task,data);
+    const run=beginAttempt(task,attempt,submission,job);
+    void execute(task,run);
+  } catch(error) {
+    settle('held',error instanceof WorkstationGitHubError?'github_readback_unverified':'dispatch_preflight_failed');
+  } finally {
+    queueDispatching=false;
+    if(!active)queueMicrotask(scheduleQueue);
+  }
+}
+
+function queueRun(task,data) {
+  if(twoFile||scopedTerminal)fail(409,'The Work queue is unavailable in this preview.');
+  const submission=prepareRunSubmission(task.id,data);
+  if(!submission)fail(400,'Approve a run with a unique request ID.');
+  const {requestId,version,sourceHash,approve,model,engine,backend,modelDigest,modelFingerprint,routeRevision}=data;
+  const input={requestId,version,sourceHash,approve,model,engine,backend,modelDigest,modelFingerprint,routeRevision};
+  const previous=queue.get(requestId);
+  if(previous && previous.taskId!==task.id)fail(409,'This queue request belongs to different work.');
+  if(!previous) {
+    if(version!==task.version)fail(409,'This task changed. Refresh and review its current state.');
+    if(replayRunSubmission(task,submission))fail(409,'This request has already been used for a direct run.');
+    prepareAttempt(task,data);
+  }
+  return queue.enqueue({id:requestId,taskId:task.id,taskVersion:version,
+    routeId:submission.fingerprint,linkId:previous?previous.linkId:task.workstationLink?.id??null},input);
+}
+
+function enqueueResponse(task,data) {
+  const result=queueRun(task,data);
+  queueMicrotask(scheduleQueue);
+  return {status:result.created?202:200,job:publicQueueJob(result.record)};
+}
+
+async function linkWorkstationPull(task,data,requireSession) {
+  if(data.version!==task.version||Object.keys(data).some(key=>key!=='version'&&key!=='url'))
+    fail(409,'Review the current task before linking a pull request.');
+  if(active?.taskId===task.id||['queued','dispatching'].includes(queue.forTask(task.id)?.state))
+    fail(409,'Stop the queued work before changing its GitHub link.');
+  const saved=task.workstationLink;
+  let link;
+  try {
+    const {owner,repo,number,url}=parseWorkstationPullUrl(data.url);
+    const signal=AbortSignal.timeout(10000);
+    const meta=await githubGet('/repos/'+owner+'/'+repo,{signal});
+    if(!Number.isSafeInteger(meta?.id)||meta.id<=0||meta.private!==false||
+        meta.full_name?.toLowerCase()!==(owner+'/'+repo).toLowerCase())throw new WorkstationGitHubError('github-identity-mismatch');
+    const pin=saved?.url===url&&saved.repoId===meta.id?saved.head:'0'.repeat(40);
+    const request={owner,repo,repoId:meta.id,number,head:pin,visibility:'public'};
+    const snapshot=await workstationGitHub.readPull(request,{signal});
+    link={...request,url,id:randomUUID(),head:pin==='0'.repeat(40)?snapshot.head:pin,snapshot};
+  } catch(error) {
+    if(error.status===400)throw error;
+    fail(409,'The public GitHub pull request could not be verified.');
+  }
+  requireSession();
+  const current=find.get(task.id);
+  if(!current||JSON.parse(current.data).version!==task.version||active?.taskId===task.id||
+      ['queued','dispatching'].includes(queue.forTask(task.id)?.state))
+    fail(409,'This task changed. Refresh and review its current state.');
+  task.workstationLink=link;
+  save(task,'workstation.github_linked');
+  return view(task);
+}
+
 async function execute(task, run) {
   const attempt = latest(task);
   try {
@@ -364,7 +537,17 @@ async function execute(task, run) {
     attempt.ended=now();
     attempt.elapsedMs=Date.parse(attempt.ended)-Date.parse(attempt.started);
     save(task,'attempt.'+task.status);
-    active=undefined;
+    try {
+      if(run.queueClaim) {
+        const {id,claimId}=run.queueClaim;
+        if(attempt.execution.phase==='dispatching'||attempt.execution.phase==='uncertain')
+          queue.reconcileInterrupted();
+        else queue.settle(id,claimId,{state:task.status==='review'?'completed':task.status==='cancelled'?'cancelled':'failed'});
+      }
+    } finally {
+      active=undefined;
+      scheduleQueue();
+    }
   }
 }
 
@@ -556,10 +739,13 @@ const server=http.createServer(async (req,res) => {
       return send(200,{...buildRouteInventory(models.map(model=>inspectedRoute(model,available)),
         {observedAtMs:inventoryObservedAtMs}),diagnostics,autoRouteAvailable:!!subscriptionAdvice});
     }
+    if(req.method==='GET'&&path==='/api/workstation/queue')
+      return send(200,{jobs:queue.list().filter(job=>find.get(job.taskId)).map(publicQueueJob)});
     if (req.method==='GET' && path==='/api/tasks') {
       const tasks=all(),fixed=fixedTask();
       if(fixed)tasks.unshift(fixed);
-      return send(200,{tasks:tasks.map(({id,title,kind,status,workflow}) => ({id,title,kind,status,...(workflow?{workflow}:{})}))});
+      return send(200,{tasks:tasks.map(({id,title,kind,status,workflow}) => ({id,title,kind,status,...(workflow?{workflow}:{}),
+        queue:publicQueueJob(queue.forTask(id))}))});
     }
     if (req.method==='GET' && path==='/api/attention') {
       const tasks=all(),fixed=fixedTask();
@@ -643,7 +829,7 @@ const server=http.createServer(async (req,res) => {
       const created=createDraft(await authenticatedBody());
       return send(created.status,view(created.task));
     }
-    const match=/^\/api\/tasks\/([a-f0-9-]{36})(?:\/(scope|run|cancel|review|revise|export|receipt|artifact|terminal|removal-preview|remove|copy-draft|archive|restore|apply))?$/.exec(path);
+    const match=/^\/api\/tasks\/([a-f0-9-]{36})(?:\/(scope|run|queue|queue-stop|workstation-link|cancel|review|revise|export|receipt|artifact|terminal|removal-preview|remove|copy-draft|archive|restore|apply))?$/.exec(path);
     if (!match) fail(404,'Route not found.');
     const [,id,action]=match;
     if(action==='apply') {
@@ -695,6 +881,20 @@ const server=http.createServer(async (req,res) => {
     const row=find.get(id);
     if (!row) fail(404,'Task not found.');
     const task=JSON.parse(row.data);
+    if(action==='queue') {
+      const result=enqueueResponse(task,data);
+      return send(result.status,{job:result.job});
+    }
+    if(action==='queue-stop') {
+      if(!uuid.test(data.jobId??'')||Object.keys(data).length!==1)fail(400,'Choose the queued job to stop.');
+      const job=queue.get(data.jobId);
+      if(job?.taskId!==id)fail(404,'Queued job not found.');
+      if(job.state!=='queued'&&job.state!=='cancelled')fail(409,'Use the active attempt controls or review its outcome.');
+      const stopped=queue.stop(job.id);
+      scheduleQueue();
+      return send(200,{job:publicQueueJob(stopped)});
+    }
+    if(action==='workstation-link')return send(200,await linkWorkstationPull(task,data,requireSession));
     const submission=action==='run'?prepareRunSubmission(id,data):null;
     const recordedAttempt=action==='run'?replayRunSubmission(task,submission):null;
     if(recordedAttempt)return send(200,{...view(task),runSubmission:submissionResult(task,recordedAttempt,true)});
@@ -757,44 +957,9 @@ const server=http.createServer(async (req,res) => {
       save(task,'scope.updated');
       return send(200,view(task));
     } else if (action==='run') {
-      if (active || twoFile?.isActive?.()) fail(409,'Another attempt is still active.');
-      if (['running','cancelling','review'].includes(task.status)) fail(409,'Resolve the current attempt before starting another.');
-      const hold=retryHold(task);
-      if (hold) fail(409,hold);
-      if (task.attempts.length>=20) fail(409,'This task has reached its 20-attempt capacity.');
-      if (data.approve!==true || data.sourceHash!==task.sourceHash) fail(409,'Confirm the current source snapshot.');
-      task.model=need(data.model,100,'model');
-      const provider=data.engine ?? (task.model==='fixture'?'fixture':'ollama');
-      if(scopedTerminal&&provider!=='fixture')fail(409,'This disposable preview uses the scoped fixture.');
-      if (!Object.hasOwn(providers,provider) || (provider==='fixture')!==(task.model==='fixture')) fail(400,'Choose a supported route.');
-      const backend=provider==='fixture'?'fixture':data.backend??'ollama';
-      if(!['fixture','ollama','llamacpp'].includes(backend)||(backend==='llamacpp'&&provider!=='opencode')||
-          (backend==='fixture'&&provider!=='fixture'))fail(400,'Choose a supported local model route.');
-      const approvedModelDigest=provider==='fixture'||backend==='llamacpp'?null:data.modelDigest;
-      const approvedModelFingerprint=backend==='llamacpp'?data.modelFingerprint:null;
-      const approvedIdentity=backend==='llamacpp'?approvedModelFingerprint:approvedModelDigest;
-      if(provider!=='fixture'&&!matchesModelIdentity(approvedIdentity,approvedIdentity))
-        fail(400,'Refresh routes and select a model with available identity information.');
-      const revision=approvedRouteRevision(data);
-      const scopeBinding=[task.sourceHash,task.request,task.expected,task.kind,task.model,provider,backend,approvedIdentity];
-      if(revision!==undefined)scopeBinding.push(['routeRevision',revision]);
-      const attempt={id:randomUUID(), model:task.model,provider,started:now(),status:'running', usage:null,
-        backend,approvedModelDigest,approvedModelFingerprint,
-        ...(revision!==undefined?{approvedRouteRevision:revision}:{}),scopeHash:hash(JSON.stringify(scopeBinding))};
-      attempt.execution={phase:'claimed',claimId:attempt.id,claimedAt:now()};
-      const relay=scopedTerminal?.create();
-      if(relay)attempt.terminalMode='scoped';
-      if(submission)attempt.submission=submission;
-      task.attempts.push(attempt);
-      task.status='running';
-      save(task,'attempt.approved_and_started');
-      attempt.terminal=[];
-      const run={taskId:id,attemptId:attempt.id,get version(){return task.version;},
-        controller:new AbortController(),chars:0,lastActivity:now(),terminal:attempt.terminal,relay,
-        persistTerminal:at=>saveRow.run(id,at,JSON.stringify(task)),
-        control:createTerminalControl(attempt.id,{relay})};
-      addTerminal(run,'Scope approved. Checking the selected route.');
-      active=run;
+      if (active || queueDispatching || twoFile?.isActive?.()) fail(409,'Another attempt is still active.');
+      const attempt=prepareAttempt(task,data);
+      const run=beginAttempt(task,attempt,submission);
       send(202,{...view(task),...(submission?{runSubmission:submissionResult(task,attempt,false)}:{})});
       void execute(task,run);
     } else if (action==='cancel') {
@@ -875,10 +1040,12 @@ if(utilityParent) {
 server.listen(port,'127.0.0.1',() => {
   host='127.0.0.1:'+server.address().port;
   origin='http://'+host;
+  queue.reconcileInterrupted();
   for (const task of all().filter(task => task.status==='running')) {
     recordInterruption(task,now());
     save(task,'attempt.interrupted');
   }
   console.log('CydeWorks AI is available at '+origin);
   if(utilityParent||nodeParent)desktopSend({type:'bfe-desktop-ready',port:server.address().port,session});
+  scheduleQueue();
 });
