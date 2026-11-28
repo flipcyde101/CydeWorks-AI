@@ -55,8 +55,9 @@ function waitFor(promise, signal) {
     Promise.resolve(promise).catch(()=>{});
     return Promise.reject(new Hold('interrupted'));
   }
+  let abort;
   return new Promise((resolve,reject) => {
-    const abort = () => reject(new Hold('interrupted'));
+    abort = () => reject(new Hold('interrupted'));
     signal.addEventListener('abort',abort,{once:true});
     Promise.resolve(promise).then(resolve,reject);
   }).finally(() => signal.removeEventListener('abort',abort));
