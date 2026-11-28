@@ -11,9 +11,14 @@
 // ---------------------------------------------------------------------------
 // Trusted configuration (host-owned, never sourced from a request)
 //
-//   createGithubIssueDraftAdapter({readIssue, links, readTimeoutMs?})
+//   createGithubIssueDraftAdapter({readIssue, readLinks, readTimeoutMs?})
 //
-//   links: array of explicit repo links, each a plain record:
+//   readLinks(): trusted SYNCHRONOUS function returning the CURRENT array of
+//   explicit repo links. It is called on every request: before the reader runs and
+//   again after it returns, so revocation or a scope change after adapter creation,
+//   or while the reader is pending, is honored. The adapter never caches links.
+//   A throw, a Promise, or any invalid result fails closed (LINKS_UNAVAILABLE).
+//   Each link is a plain record:
 //     linkId      safe id, unique across links
 //     scopeId     safe id of the linked scope (for example a workspace or project)
 //     owner,repo  GitHub login and repository name (compared case-insensitively)
@@ -23,6 +28,9 @@
 //     baseCommit  exact 40-char lowercase hex commit the link is pinned to
 //     authorized  boolean; only true grants import
 //   A repository with no link, or a link with authorized !== true, cannot be imported.
+//   After the read, the link must still exist, still be authorized, and match the
+//   pre-read link exactly (linkId, scopeId, owner, repo, repoId, visibility,
+//   baseRef, baseCommit, authorized); otherwise the result is discarded.
 //
 // ---------------------------------------------------------------------------
 // Request (bounded UTF-8 JSON string, <= 8192 bytes, unknown keys rejected)
@@ -70,11 +78,14 @@
 // ---------------------------------------------------------------------------
 // Fail-closed checks (all must pass; every failure is a GithubIntakeError whose
 // message is fixed text and never echoes reader, request, or issue content):
-//   before the read: request shape, URL, grant, URL vs link repo, expected repo ID,
-//     expected base commit vs link.
+//   before the read: request shape, URL, current links, grant, URL vs link repo,
+//     expected repo ID, expected base commit vs link.
 //   after the read: response shape, PR marker, repo ID and name vs link, public or
 //     private scope vs link, base commit vs expected, issue number vs URL, optional
-//     issue ID.
+//     issue ID, then a fresh readLinks() re-check of the exact link.
+//   Reader errors of any kind, including a GithubIntakeError the reader throws, are
+//   never rethrown or inspected: they become a fresh fixed READER_FAILED. Only this
+//   adapter's own timer can produce READER_TIMEOUT.
 //
 // Identity outputs:
 //   replayKey       sha256 over [REPLAY_KEY_DOMAIN, scopeId, repoId, issueId].
@@ -124,6 +135,8 @@ const MESSAGES = Object.freeze({
   INVALID_REQUEST: 'GitHub intake request is invalid.',
   INVALID_ISSUE_URL: 'Issue URL must be exactly https://github.com/<owner>/<repo>/issues/<number>.',
   GRANT_MISSING: 'No authorized repository link covers this request.',
+  LINKS_UNAVAILABLE: 'Authorized repository links could not be read.',
+  LINK_CHANGED: 'The authorized repository link changed during the read.',
   REPO_MISMATCH: 'Repository identity does not match the authorized link.',
   SCOPE_MISMATCH: 'Repository visibility does not match the authorized link.',
   BASE_DRIFT: 'Base commit does not match the expected base.',
@@ -306,7 +319,15 @@ function readLink(raw) {
   });
 }
 
-function readLinks(rawLinks) {
+const LINK_FIELDS = Object.freeze([
+  'linkId', 'scopeId', 'owner', 'repo', 'repoId', 'visibility', 'baseRef', 'baseCommit', 'authorized',
+]);
+
+function sameLink(a, b) {
+  return LINK_FIELDS.every(field => a[field] === b[field]);
+}
+
+function normalizeLinks(rawLinks) {
   if (types.isProxy(rawLinks) || !Array.isArray(rawLinks) || rawLinks.length > GITHUB_INTAKE_BOUNDS.maxLinks) {
     fail('INVALID_OPTIONS');
   }
@@ -367,11 +388,14 @@ function parseRequest(requestJson) {
 
 async function callReader(readIssue, query, timeoutMs) {
   const controller = new AbortController();
+  // Module-private token: only this adapter's own timer can reject with it, so a
+  // reader can never forge the timeout outcome.
+  const timeoutToken = Object.freeze({});
   let timer;
   const timeout = new Promise((_, reject) => {
     timer = setTimeout(() => {
       controller.abort();
-      reject(new GithubIntakeError('READER_TIMEOUT'));
+      reject(timeoutToken);
     }, timeoutMs);
   });
   try {
@@ -379,8 +403,10 @@ async function callReader(readIssue, query, timeoutMs) {
     call.catch(() => {});
     return await Promise.race([call, timeout]);
   } catch (error) {
-    // Never forward the reader's own error: it may carry URLs, headers, or tokens.
-    if (error instanceof GithubIntakeError) throw error;
+    // Never rethrow or inspect anything the reader supplied, including a
+    // GithubIntakeError: its message, cause, or extra properties may carry URLs,
+    // headers, or tokens. Always raise a fresh fixed error.
+    if (error === timeoutToken) throw new GithubIntakeError('READER_TIMEOUT');
     throw new GithubIntakeError('READER_FAILED');
   } finally {
     clearTimeout(timer);
@@ -449,11 +475,26 @@ function readResponse(response) {
 }
 
 export function createGithubIssueDraftAdapter(options) {
-  const opts = readPlainRecord(options, ['readIssue', 'links', 'readTimeoutMs'], 'INVALID_OPTIONS');
-  requireKeys(opts, ['readIssue', 'links'], 'INVALID_OPTIONS');
-  if (typeof opts.readIssue !== 'function') fail('INVALID_OPTIONS');
+  const opts = readPlainRecord(options, ['readIssue', 'readLinks', 'readTimeoutMs'], 'INVALID_OPTIONS');
+  requireKeys(opts, ['readIssue', 'readLinks'], 'INVALID_OPTIONS');
+  if (typeof opts.readIssue !== 'function' || typeof opts.readLinks !== 'function') fail('INVALID_OPTIONS');
   const readIssue = opts.readIssue;
-  const links = readLinks(opts.links);
+  const readCurrentLinks = opts.readLinks;
+
+  // Links are never cached: every call re-reads the host's current grants.
+  function currentLinks() {
+    let raw;
+    try {
+      raw = readCurrentLinks();
+      if (raw !== null && typeof raw === 'object' && typeof raw.then === 'function') {
+        raw.then(undefined, () => {});
+      }
+      return normalizeLinks(raw);
+    } catch {
+      throw new GithubIntakeError('LINKS_UNAVAILABLE');
+    }
+  }
+
   const readTimeoutMs = opts.readTimeoutMs === undefined
     ? GITHUB_INTAKE_BOUNDS.defaultReadTimeoutMs
     : opts.readTimeoutMs;
@@ -469,7 +510,7 @@ export function createGithubIssueDraftAdapter(options) {
     const request = parseRequest(requestJson);
     const url = parseGithubIssueUrl(request.issueUrl);
 
-    const link = links.get(request.linkId);
+    const link = currentLinks().get(request.linkId);
     if (!link || link.authorized !== true) fail('GRANT_MISSING');
     if (url.ownerKey !== link.ownerKey || url.repoKey !== link.repoKey) fail('REPO_MISMATCH');
     if (request.expectedRepoId !== link.repoId) fail('REPO_MISMATCH');
@@ -483,7 +524,15 @@ export function createGithubIssueDraftAdapter(options) {
       issueNumber: url.number,
       baseRef: link.baseRef,
     });
-    const {repository, issue} = readResponse(await callReader(readIssue, query, readTimeoutMs));
+    const rawResponse = await callReader(readIssue, query, readTimeoutMs);
+
+    // Re-read the host's current grants now that the reader has returned. Everything
+    // from here to the return is synchronous, so this check cannot go stale.
+    const afterLink = currentLinks().get(request.linkId);
+    if (!afterLink || afterLink.authorized !== true) fail('GRANT_MISSING');
+    if (!sameLink(link, afterLink)) fail('LINK_CHANGED');
+
+    const {repository, issue} = readResponse(rawResponse);
 
     if (repository.id !== link.repoId) fail('REPO_MISMATCH');
     if (

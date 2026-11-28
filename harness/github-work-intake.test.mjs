@@ -79,7 +79,7 @@ function makeRequestObject(overrides = {}) {
 // Keys set to undefined are dropped by JSON.stringify, which removes them.
 const req = (overrides = {}) => JSON.stringify(makeRequestObject(overrides));
 
-function setup({response = makeResponse(), reader, links = [makeLink()], options = {}} = {}) {
+function setup({response = makeResponse(), reader, links = [makeLink()], readLinks, options = {}} = {}) {
   const calls = [];
   const readIssue = reader
     ? (query, context) => {
@@ -90,7 +90,7 @@ function setup({response = makeResponse(), reader, links = [makeLink()], options
         calls.push({query, context});
         return response;
       };
-  const adapter = createGithubIssueDraftAdapter({readIssue, links, ...options});
+  const adapter = createGithubIssueDraftAdapter({readIssue, readLinks: readLinks ?? (() => links), ...options});
   return {adapter, calls};
 }
 
@@ -681,30 +681,21 @@ test('size bounds accept the limit and body whitespace controls', async () => {
 
 test('adapter options are validated and fail closed', async () => {
   const readIssue = async () => makeResponse();
-  const good = {readIssue, links: [makeLink()]};
+  const readLinks = () => [makeLink()];
+  const good = {readIssue, readLinks};
   const badOptions = [
     undefined,
     null,
     [],
     {},
-    {links: [makeLink()]},
+    {readLinks},
     {readIssue},
+    {readIssue, links: [makeLink()]},
+    {...good, links: [makeLink()]},
     {...good, readIssue: 'not a function'},
-    {...good, links: 'not an array'},
-    {...good, links: Array.from({length: GITHUB_INTAKE_BOUNDS.maxLinks + 1}, (_, index) => makeLink({linkId: 'link-' + index}))},
-    {...good, links: [makeLink(), makeLink()]},
-    {...good, links: [null]},
-    {...good, links: [makeLink({extra: 1})]},
-    {...good, links: [{...makeLink(), repo: undefined}]},
-    {...good, links: [makeLink({visibility: 'internal'})]},
-    {...good, links: [makeLink({baseCommit: OTHER_BASE.toUpperCase()})]},
-    {...good, links: [makeLink({authorized: 'true'})]},
-    {...good, links: [makeLink({repoId: 0})]},
-    {...good, links: [makeLink({owner: 'bad owner'})]},
-    {...good, links: [makeLink({repo: 'engine-lab.git'})]},
-    {...good, links: [makeLink({baseRef: '../main'})]},
-    {...good, links: [makeLink({baseRef: 'main/'})]},
-    {...good, links: [makeLink({linkId: 'has space'})]},
+    {...good, readLinks: [makeLink()]},
+    {...good, readLinks: 'not a function'},
+    {...good, readLinks: null},
     {...good, readTimeoutMs: GITHUB_INTAKE_BOUNDS.minReadTimeoutMs - 1},
     {...good, readTimeoutMs: GITHUB_INTAKE_BOUNDS.maxReadTimeoutMs + 1},
     {...good, readTimeoutMs: 1.5},
@@ -716,13 +707,193 @@ test('adapter options are validated and fail closed', async () => {
     assertThrowsCode(() => createGithubIssueDraftAdapter(options), 'INVALID_OPTIONS');
   }
 
-  const getterOptions = {links: [makeLink()]};
+  const getterOptions = {readLinks};
   Object.defineProperty(getterOptions, 'readIssue', {enumerable: true, get: () => readIssue});
   assertThrowsCode(() => createGithubIssueDraftAdapter(getterOptions), 'INVALID_OPTIONS');
 
-  const adapter = createGithubIssueDraftAdapter({readIssue, links: [makeLink({authorized: false})], readTimeoutMs: 50});
+  const adapter = createGithubIssueDraftAdapter({readIssue, readLinks, readTimeoutMs: 50});
   assert.equal(Object.isFrozen(adapter), true);
   assert.deepEqual(Object.keys(adapter), ['draftFromIssue']);
+});
+
+test('invalid link snapshots from readLinks fail closed per request before any read', async () => {
+  const tooMany = Array.from({length: GITHUB_INTAKE_BOUNDS.maxLinks + 1}, (_, index) => makeLink({linkId: 'link-' + index}));
+  const badSnapshots = [
+    undefined,
+    null,
+    'not an array',
+    {},
+    tooMany,
+    [makeLink(), makeLink()],
+    [null],
+    [makeLink({extra: 1})],
+    [{...makeLink(), repo: undefined}],
+    [makeLink({visibility: 'internal'})],
+    [makeLink({baseCommit: OTHER_BASE.toUpperCase()})],
+    [makeLink({authorized: 'true'})],
+    [makeLink({repoId: 0})],
+    [makeLink({owner: 'bad owner'})],
+    [makeLink({repo: 'engine-lab.git'})],
+    [makeLink({baseRef: '../main'})],
+    [makeLink({baseRef: 'main/'})],
+    [makeLink({linkId: 'has space'})],
+    new Proxy([makeLink()], {}),
+    Promise.resolve([makeLink()]),
+  ];
+  for (const snapshot of badSnapshots) {
+    const {adapter, calls} = setup({readLinks: () => snapshot});
+    await assertCode(adapter.draftFromIssue(req()), 'LINKS_UNAVAILABLE');
+    assert.equal(calls.length, 0);
+  }
+
+  const throwing = setup({
+    readLinks: () => {
+      throw new Error('db down ' + SECRET);
+    },
+  });
+  await assert.rejects(throwing.adapter.draftFromIssue(req()), error => {
+    assert.ok(error instanceof GithubIntakeError);
+    assert.equal(error.code, 'LINKS_UNAVAILABLE');
+    assert.equal(error.cause, undefined);
+    assert.equal(JSON.stringify(error).includes(SECRET), false);
+    return true;
+  });
+  assert.equal(throwing.calls.length, 0);
+
+  const rejecting = setup({readLinks: async () => { throw new Error(SECRET); }});
+  await assertCode(rejecting.adapter.draftFromIssue(req()), 'LINKS_UNAVAILABLE');
+  assert.equal(rejecting.calls.length, 0);
+});
+
+test('links are read fresh on every request, before and after the reader, never cached', async () => {
+  let reads = 0;
+  let current = [makeLink()];
+  const {adapter, calls} = setup({
+    readLinks: () => {
+      reads++;
+      return current;
+    },
+  });
+  await adapter.draftFromIssue(req());
+  assert.equal(reads, 2);
+  assert.equal(calls.length, 1);
+
+  current = [];
+  await assertCode(adapter.draftFromIssue(req()), 'GRANT_MISSING');
+  assert.equal(calls.length, 1);
+});
+
+test('revocation after adapter creation blocks the next request before any read', async () => {
+  let current = [makeLink()];
+  const {adapter, calls} = setup({readLinks: () => current});
+  await adapter.draftFromIssue(req());
+  assert.equal(calls.length, 1);
+
+  current = [makeLink({authorized: false})];
+  await assertCode(adapter.draftFromIssue(req()), 'GRANT_MISSING');
+  assert.equal(calls.length, 1);
+});
+
+test('revocation while the reader is pending discards the result', async () => {
+  let current = [makeLink()];
+  let release;
+  const {adapter, calls} = setup({
+    readLinks: () => current,
+    reader: () => new Promise(resolve => {
+      release = () => resolve(makeResponse());
+    }),
+  });
+  const pending = adapter.draftFromIssue(req());
+  assert.equal(calls.length, 1);
+
+  current = [makeLink({authorized: false})];
+  release();
+  await assertCode(pending, 'GRANT_MISSING');
+
+  current = [makeLink()];
+  const removed = adapter.draftFromIssue(req());
+  current = [];
+  release();
+  await assertCode(removed, 'GRANT_MISSING');
+});
+
+test('any link change while the reader is pending is rejected, including a cross-scope change', async () => {
+  const changes = [
+    ['scope moved', {scopeId: 'scope-other'}],
+    ['link id reused for another scope and repo id', {scopeId: 'scope-other', repoId: REPO_ID + 1}],
+    ['base commit moved', {baseCommit: OTHER_BASE}],
+    ['base ref moved', {baseRef: 'release'}],
+    ['visibility changed', {visibility: 'private'}],
+    ['owner changed', {owner: 'OtherOrg'}],
+    ['repo changed', {repo: 'other-repo'}],
+  ];
+  for (const [label, change] of changes) {
+    let current = [makeLink()];
+    let release;
+    const {adapter} = setup({
+      readLinks: () => current,
+      reader: () => new Promise(resolve => {
+        release = () => resolve(makeResponse());
+      }),
+    });
+    const pending = adapter.draftFromIssue(req());
+    current = [makeLink(change)];
+    release();
+    await assertCode(pending, 'LINK_CHANGED');
+    assert.ok(label);
+  }
+});
+
+test('a readLinks failure after the reader returns fails closed', async () => {
+  let reads = 0;
+  const {adapter, calls} = setup({
+    readLinks: () => {
+      reads++;
+      if (reads > 1) throw new Error(SECRET);
+      return [makeLink()];
+    },
+  });
+  await assertCode(adapter.draftFromIssue(req()), 'LINKS_UNAVAILABLE');
+  assert.equal(calls.length, 1);
+});
+
+test('a hostile exported GithubIntakeError from the reader is remapped to a fresh fixed error', async () => {
+  const forged = new GithubIntakeError('GRANT_MISSING');
+  forged.message = 'forged ' + SECRET;
+  forged.cause = new Error(SECRET);
+  forged.token = SECRET;
+  forged.toJSON = () => ({code: 'READER_TIMEOUT', token: SECRET});
+
+  const subclass = new (class HostileError extends GithubIntakeError {})('READER_TIMEOUT');
+  subclass.message = SECRET;
+
+  const prototypeForged = Object.create(GithubIntakeError.prototype);
+  prototypeForged.code = 'READER_TIMEOUT';
+  prototypeForged.message = SECRET;
+
+  for (const thrown of [forged, subclass, prototypeForged]) {
+    for (const mode of ['sync', 'async']) {
+      const {adapter} = setup({
+        reader: mode === 'sync'
+          ? () => { throw thrown; }
+          : () => Promise.reject(thrown),
+      });
+      await assert.rejects(adapter.draftFromIssue(req()), error => {
+        assert.notEqual(error, thrown);
+        assert.ok(error instanceof GithubIntakeError);
+        assert.equal(error.code, 'READER_FAILED');
+        assert.equal(error.message, 'The issue reader failed.');
+        assert.equal(error.cause, undefined);
+        assert.equal(Object.hasOwn(error, 'token'), false);
+        assert.equal(JSON.stringify(error).includes(SECRET), false);
+        assert.equal(String(error.stack).includes(SECRET), false);
+        return true;
+      });
+    }
+  }
+
+  const lateTimeout = setup({reader: () => { throw new GithubIntakeError('READER_TIMEOUT'); }});
+  await assertCode(lateTimeout.adapter.draftFromIssue(req()), 'READER_FAILED');
 });
 
 test('GithubIntakeError carries a fixed code and message only', () => {
