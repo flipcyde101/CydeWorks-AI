@@ -27,7 +27,7 @@ test('inventory reports only verified connection facts and expires cached status
     assert.doesNotMatch(JSON.stringify(result), /private-canary|aaaaaaaaaaaa/);
     time += 300_000;
     assert.equal(service.inventory().providers[0].status, 'unavailable');
-    service.close();
+    await service.close();
   } finally { db.close(); }
 });
 
@@ -45,7 +45,7 @@ test('provider sign-in is reflected only after a confirmed result', async () => 
     assert.equal(service.inventory().providers[0].status, 'signed-in');
     assert.deepEqual(await service.login(), {status: 'signed-in'});
     assert.equal(signIns, 1);
-    service.close();
+    await service.close();
   } finally { db.close(); }
 });
 
@@ -57,7 +57,7 @@ test('failed checks never disclose provider errors or claim a successful sign-in
     assert.equal((await service.refresh()).providers[0].status, 'unavailable');
     assert.deepEqual(await service.login(), {status: 'unavailable'});
     assert.doesNotMatch(JSON.stringify(service.inventory()), /secret-canary/);
-    service.close();
+    await service.close();
   } finally { db.close(); }
 });
 
@@ -69,14 +69,15 @@ test('closing the service aborts a pending check and ignores its late result', a
       driver: {probe({signal}) { seenSignal = signal; return new Promise(resolve => { release = resolve; }); }}});
     const pending = service.refresh();
     assert.equal(seenSignal.aborted, false);
-    service.close();
+    const closing = service.close();
     assert.equal(seenSignal.aborted, true);
     release(available);
     assert.equal((await pending).providers[0].status, 'unavailable');
+    await closing;
   } finally { db.close(); }
 });
 
-test('saved routing choices are returned without automatically starting provider work', () => {
+test('saved routing choices are returned without automatically starting provider work', async () => {
   const db = new DatabaseSync(':memory:');
   let calls = 0;
   try {
@@ -86,6 +87,6 @@ test('saved routing choices are returned without automatically starting provider
     service.savePolicy({...policy, enabled: true, allowedRoutes: ['local']});
     assert.deepEqual(service.inventory().policy.allowedRoutes, ['local']);
     assert.equal(calls, 0);
-    service.close();
+    await service.close();
   } finally { db.close(); }
 });

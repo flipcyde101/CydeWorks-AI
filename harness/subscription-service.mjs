@@ -32,7 +32,7 @@ function project(result, now) {
 export function createSubscriptionService({policy, driver, clock = Date.now} = {}) {
   if (!policy || typeof policy.get !== 'function' || typeof policy.save !== 'function' ||
       typeof clock !== 'function') throw new TypeError('Invalid subscription service dependencies.');
-  let provider = unavailable(), observedAt = null, busy = false, closed = false;
+  let provider = unavailable(), observedAt = null, busy = false, closed = false, operation = null;
   const lifetime = new AbortController();
 
   function inventory() {
@@ -46,7 +46,8 @@ export function createSubscriptionService({policy, driver, clock = Date.now} = {
     if (closed || busy || !driver || typeof driver.probe !== 'function') return inventory();
     busy = true;
     try {
-      const result = await driver.probe({signal: lifetime.signal});
+      operation = Promise.resolve(driver.probe({signal: lifetime.signal}));
+      const result = await operation;
       if (!closed) {
         const now = clock();
         provider = project(result, now);
@@ -54,7 +55,7 @@ export function createSubscriptionService({policy, driver, clock = Date.now} = {
       }
     } catch {
       if (!closed) { provider = unavailable('The provider could not be checked.'); observedAt = clock(); }
-    } finally { busy = false; }
+    } finally { operation = null; busy = false; }
     return inventory();
   }
 
@@ -63,7 +64,8 @@ export function createSubscriptionService({policy, driver, clock = Date.now} = {
     if (inventory().providers[0].status === 'signed-in') return {status: 'signed-in'};
     busy = true;
     try {
-      const result = await driver.startLogin({signal: lifetime.signal});
+      operation = Promise.resolve(driver.startLogin({signal: lifetime.signal}));
+      const result = await operation;
       if (closed) return {status: 'unavailable'};
       const verified = result?.status === 'ready' && HEX.test(result.accountBinding ?? '') &&
         result.teardown === 'process-exit-verified';
@@ -74,9 +76,13 @@ export function createSubscriptionService({policy, driver, clock = Date.now} = {
     } catch {
       if (!closed) { provider = unavailable('The sign-in could not be confirmed.'); observedAt = clock(); }
       return {status: 'unavailable'};
-    } finally { busy = false; }
+    } finally { operation = null; busy = false; }
   }
 
   return Object.freeze({inventory, refresh, login, savePolicy: input => policy.save(input),
-    close() { closed = true; lifetime.abort(); }});
+    async close() {
+      closed = true;
+      lifetime.abort();
+      try { await operation; } catch { /* The provider result is not exposed here. */ }
+    }});
 }
