@@ -717,7 +717,7 @@ function workPassages(proposal) {
   const passages=[];
   let pending='';
   for(const {segment} of segmenter.segment(proposal)) {
-    const trailing=pending.trim()&&!/[\r\n\v\f\u0085  ]\s*$/.test(pending)
+    const trailing=pending.trim()&&!/[\r\n\v\f\u0085\u2028\u2029]\s*$/.test(pending)
       ?segment.match(/^(?:[ \t]*\[\d+\])+(?:[ \t]*[.!?])?[ \t]*/)?.[0]:null;
     if(trailing){
       pending+=trailing;
