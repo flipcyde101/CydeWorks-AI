@@ -89,9 +89,9 @@ test('an existing legacy task survives upgrade and the workspace refuses a concu
     };
     await writeFile(join(state,'access.key'),key);
     const db=new DatabaseSync(join(state,'workspace.sqlite'));
-    db.exec(\`CREATE TABLE tasks (id TEXT PRIMARY KEY, updated TEXT NOT NULL, data TEXT NOT NULL);
+    db.exec(`CREATE TABLE tasks (id TEXT PRIMARY KEY, updated TEXT NOT NULL, data TEXT NOT NULL);
       CREATE TABLE task_draft_copies (request_id TEXT PRIMARY KEY,source_id TEXT NOT NULL,source_version INTEGER NOT NULL,draft_id TEXT NOT NULL);
-      CREATE TABLE task_removal_audit (id INTEGER PRIMARY KEY, reference TEXT NOT NULL, removed_at TEXT NOT NULL, scope TEXT NOT NULL)\`);
+      CREATE TABLE task_removal_audit (id INTEGER PRIMARY KEY, reference TEXT NOT NULL, removed_at TEXT NOT NULL, scope TEXT NOT NULL)`);
     db.prepare('INSERT INTO tasks VALUES (?,?,?)').run(id,'2026-01-01T00:00:00.000Z',JSON.stringify(legacy));
     db.close();
     const first=await boot(t,state);
