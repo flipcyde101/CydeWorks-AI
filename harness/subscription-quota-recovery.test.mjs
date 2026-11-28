@@ -152,6 +152,31 @@ test('an elapsed recovery deadline holds even an eligible route in either mode',
   }
 });
 
+test('recovery rejects malformed IDs and accepts exact clock and policy boundaries', () => {
+  for (const taskId of ['invalid id', 'constructor']) {
+    const input = makeInput();
+    input.task.taskId = taskId;
+    input.cleanup.taskId = taskId;
+    assertHeld(decideQuotaRecovery(input), R.INVALID_INPUT);
+  }
+
+  const earliest = makeInput();
+  earliest.failure.observedAtMs = 0;
+  assertHeld(decideQuotaRecovery(earliest), R.HOLD_BOUND_EXHAUSTED);
+
+  const latest = makeInput();
+  latest.nowMs = 8_640_000_000_000_000;
+  latest.plan.evaluatedAtMs = latest.nowMs;
+  assertHeld(decideQuotaRecovery(latest), R.HOLD_BOUND_EXHAUSTED);
+
+  for (const limit of [1, 86_400_000]) {
+    const policyBound = makeInput();
+    policyBound.policy.maxEvidenceAgeMs = limit;
+    findRoute(policyBound, 'route-gemini').evidenceObservedAtMs = policyBound.nowMs;
+    assert.equal(decideQuotaRecovery(policyBound).decision, 'resume');
+  }
+});
+
 function findRoute(input, routeId) {
   return input.routes.find((entry) => entry.routeId === routeId);
 }
