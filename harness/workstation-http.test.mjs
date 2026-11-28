@@ -23,7 +23,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {spawn} from 'node:child_process';
 import {once} from 'node:events';
-import {randomUUID} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
 import {cp,lstat,mkdir,mkdtemp,readFile,realpath,rename,rm,writeFile} from 'node:fs/promises';
 import {fileURLToPath} from 'node:url';
 import {join,sep} from 'node:path';
@@ -148,7 +148,7 @@ export const opencode={availability:async()=>'missing',models:async()=>[],
   return stage;
 }
 
-function serverEnv({memory=true,github,checkScope}={}) {
+function serverEnv({memory=true,github,checkScope,evidenceFile}={}) {
   const env={...process.env};
   for(const name of Object.keys(env))if(/^T3/i.test(name)||/^BFE_/.test(name))delete env[name];
   env.BFE_PORT='0';
@@ -160,6 +160,7 @@ function serverEnv({memory=true,github,checkScope}={}) {
   if(github!==undefined)env.BFE_TEST_WORKSTATION_GITHUB=typeof github==='string'?github:JSON.stringify(github);
   if(checkScope!==undefined)
     env.BFE_WORKSTATION_CHECK_SCOPE=typeof checkScope==='string'?checkScope:JSON.stringify(checkScope);
+  if(evidenceFile!==undefined)env.BFE_WORKSTATION_EVIDENCE_FILE=evidenceFile;
   return env;
 }
 
@@ -183,7 +184,12 @@ function launch(folder,env) {
 async function workspace(t,options={}) {
   const stage=await stageFolder(t);
   const {folder}=stage;
-  const {child,outcome}=launch(folder,serverEnv(options));
+  let evidencePath=null;
+  if(options.evidence) {
+    evidencePath=join(await realpath(folder),'workstation-evidence.json');
+    await writeFile(evidencePath,JSON.stringify({format:'cydeworks-workstation-evidence/v1',records:[]}),'utf8');
+  }
+  const {child,outcome}=launch(folder,serverEnv({...options,evidenceFile:evidencePath??options.evidenceFile}));
   stage.child=child;
   const started=await outcome;
   if(!started.origin)throw Error('The synthetic workspace did not start: '+JSON.stringify(started));
@@ -210,11 +216,17 @@ async function workspace(t,options={}) {
   const holdFlag=join(folder,'hold.flag');
   const githubHoldFlag=join(folder,'github-hold.flag');
   const ws={
-    origin,request,taskPath,readTask,folder,
+    origin,request,taskPath,readTask,folder,evidencePath,
     hold:()=>writeFile(holdFlag,''),
     release:()=>rm(holdFlag,{force:true}),
     holdGitHub:()=>writeFile(githubHoldFlag,''),
     releaseGitHub:()=>rm(githubHoldFlag,{force:true}),
+    async writeEvidence(records) {
+      if(!evidencePath)throw Error('Workspace was not started with an evidence file.');
+      const tmp=evidencePath+'.tmp-'+randomUUID();
+      await writeFile(tmp,JSON.stringify({format:'cydeworks-workstation-evidence/v1',records}),'utf8');
+      await rename(tmp,evidencePath);
+    },
     async dispatches() {
       try {return (await readFile(join(folder,'dispatches.log'),'utf8')).split('\n').filter(Boolean);}
       catch(error) {if(error.code==='ENOENT')return [];throw error;}
@@ -782,6 +794,114 @@ test('linked task with required check scope is held without dispatch when truste
   assert.equal(after.workstation.queue.state,'held');
   assert.equal(after.workstation.queue.reason,'test_readiness_unverified');
   assert.deepEqual(await ws.dispatches(),[]);
+});
+
+test('linked task with trusted host evidence dispatches to review with verified readiness, receipt and separate follow-up counts',
+  {timeout:60000},async t=>{
+  const checkSetDigest='c'.repeat(64);
+  const environmentDigest='d'.repeat(64);
+  const commentRev='e'.repeat(64);
+  const evidenceDigest='f'.repeat(64);
+  const checkScope={repoId:123,number:1,head:LINK_HEAD,checkSetDigest,environmentDigest};
+  const ws=await workspace(t,{github:githubMap(),checkScope,evidence:true});
+  const route=await ws.fixtureRoute();
+  const task=await ws.createTask('trusted-evidence-ready');
+  const path=ws.taskPath(task);
+
+  const linked=await ws.request(path+'/workstation-link',{version:task.version,url:LINK_URL});
+  assert.ok([200,201].includes(linked.status),'got '+linked.status);
+  const bound=await ws.readTask(task.id);
+  assertPinnedGithub(bound.workstation?.github);
+
+  const scopeDigest=createHash('sha256').update(JSON.stringify([
+    bound.sourceHash,bound.request,bound.expected,bound.kind,
+    route.id,route.engine,route.backend??'fixture',null,['routeRevision',route.revision],
+  ])).digest('hex');
+
+  await ws.writeEvidence([{
+    taskId:bound.id,
+    sourceHash:bound.sourceHash,
+    scopeDigest,
+    revision:LINK_HEAD,
+    link:{repoId:123,number:1},
+    checkScope:{checkSetDigest,environmentDigest},
+    verification:{revision:LINK_HEAD,checkSetDigest,environmentDigest,stage:'tests',nativeExit:0},
+    testPlan:{
+      runnerId:'runner-marker-9',
+      repoRevision:LINK_HEAD,
+      checkSetDigest,
+      checks:[{commandId:'unit-suite',requires:{git:true,network:false,fixtures:['fixture-alpha'],diskBytes:4096}}],
+    },
+    observation:{
+      observedAt:Date.now()-1000,
+      runnerId:'runner-marker-9',
+      repoRevision:LINK_HEAD,
+      checkSetDigest,
+      capabilities:{git:true,network:false,fixtures:['fixture-alpha'],diskHeadroomBytes:8192},
+    },
+    followups:{
+      obligations:[
+        {repoId:123,number:1,commentId:77,kind:'reply',revision:commentRev},
+        {repoId:123,number:1,commentId:78,kind:'code-change',revision:commentRev},
+      ],
+      evidence:[
+        {repoId:123,number:1,commentId:77,kind:'reply',evidenceId:'ev-marker-reply',
+          outcome:'posted',digest:evidenceDigest,revision:commentRev},
+      ],
+    },
+    artifacts:[{
+      path:'scratch/secret-marker-file.tmp',
+      jobId:bound.id,
+      kind:'scratch',
+      activity:'inactive',
+      bytes:128,
+      safeDisposable:true,
+      verification:{
+        containment:{status:'verified',jobId:bound.id,path:'scratch/secret-marker-file.tmp'},
+        dependency:{status:'verified',jobId:bound.id,path:'scratch/secret-marker-file.tmp'},
+      },
+    }],
+  }]);
+
+  const queued=await ws.enqueue(bound,route);
+  const reviewed=await ws.untilTask(task.id,view=>settledStates.has(view.status),'the verified task to settle');
+  assert.equal(reviewed.status,'review',reviewed.attempts[0]?.problem);
+  assert.equal(reviewed.attempts.length,1);
+  await ws.untilJob(queued.job.id,row=>row.state==='completed','the verified job to complete');
+  assert.deepEqual(await ws.dispatches(),[task.id]);
+
+  const view=await ws.readTask(task.id);
+  const ev=view.workstation.evidence;
+  assert.equal(ev.ok,true);
+  assert.equal(ev.invalidSections,0);
+  assert.equal(ev.githubState,'current');
+  assert.equal(ev.receiptState,'passed');
+  assert.equal(ev.receiptLabel,'Receipt: native tests passed for this commit');
+  assert.equal(ev.readinessState,'ready');
+  assert.equal(ev.readinessRevision,'match');
+  assert.equal(ev.readinessObservation,'fresh');
+  assert.equal(ev.readinessChecks,1);
+  assert.equal(ev.readinessReady,1);
+  assert.equal(ev.followupsState,'open');
+  assert.equal(ev.followupsTotal,2);
+  assert.equal(ev.followupsClosed,1);
+  assert.equal(ev.followupsOpen,1);
+  assert.equal(ev.followupsReplyPending,0);
+  assert.equal(ev.followupsCodeChangePending,1);
+  assert.equal(ev.closeoutState,'candidates');
+  assert.equal(ev.closeoutCleanupCandidates,1);
+
+  const evidenceText=JSON.stringify(ev);
+  assert.doesNotMatch(evidenceText,
+    /PRIVATE_SOURCE|secret-marker-file|workstation-evidence\.json|runner-marker-9|unit-suite|ev-marker-reply/);
+  assert.equal(evidenceText.includes(bound.id),false);
+  assert.equal(evidenceText.includes(LINK_HEAD),false);
+  assert.equal(evidenceText.includes(checkSetDigest),false);
+
+  const receipt=await (await ws.request(path+'/receipt')).json();
+  assert.equal(receipt.available,true,JSON.stringify(receipt.reasons));
+  assert.equal(validateReceiptExport(receipt).ok,true);
+  assert.equal(receipt.evidence.inputIdentity.attemptsVerified,1);
 });
 
 test('workstation-link rejects malformed, stale and unreadable requests without changing the task',
