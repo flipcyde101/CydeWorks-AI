@@ -68,6 +68,7 @@ function queueAdapter(db, now, hooks = {}) {
         VALUES (?,?,?,?,?,'queued',?,NULL)`)
         .run(job.id, job.taskId, job.taskVersion, job.routeId, job.linkId, now());
       hooks.afterInsert?.({job, decision});
+      return {created:true,record:native.get(job.id),targetRouteId:job.routeId};
     },
     cancelQueuedInTransaction({id}) {
       db.prepare("UPDATE workstation_queue_jobs SET state='cancelled',reason='stopped',updated_at_ms=? WHERE id=? AND state='queued'")

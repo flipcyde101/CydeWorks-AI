@@ -23,7 +23,9 @@
  *   claim and a failed settle return record:null so they never echo a winning claimId.
  * - taskVersion may be a token string or a non-negative integer; it is stored and returned as a string.
  */
-import {randomUUID} from 'node:crypto';
+import {createHash,randomUUID} from 'node:crypto';
+import {prepareRunSubmission} from './run-submission.mjs';
+import {QUOTA_RECOVERY_CLAIM_VERSION,QUOTA_RECOVERY_CONTRACT} from './subscription-quota-recovery.mjs';
 
 export const WORKSTATION_QUEUE_LIST_LIMIT=100;
 export const WORKSTATION_QUEUE_MAX_JOBS=500;
@@ -33,6 +35,7 @@ const OUTCOMES=new Set(['completed','held','failed','cancelled']);
 const JOB_KEYS=['id','linkId','routeId','taskId','taskVersion'];
 const TOKEN=/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 const REASON=/^[a-z][a-z0-9_]{0,39}$/;
+const DIGEST=/^[a-f0-9]{64}$/;
 
 function fail(status,code,message) {
   throw Object.assign(new Error(message),{status,code});
@@ -73,11 +76,30 @@ function toRecord(row) {
   };
 }
 
-export function openWorkstationQueue(db,{clock=Date.now}={}) {
+/*
+ * resolveRecoveryDispatch is an optional synchronous trusted-host callback.
+ * Given {db,job,decision} inside the caller's transaction, it returns
+ * {dispatchInput,binding}. binding contains the selected successor's routeId,
+ * accountId, poolId, bindingKey, billingType and boundary, plus the claim's
+ * policyRevisionDigest, checkpointDigest and resumeFrom. The host resolves the
+ * actual route and approved run input from current authoritative state, not from
+ * a client assertion. It must verify that the payload selects that exact route,
+ * account, boundary and checkpoint. This adapter validates those attestations
+ * and the native run submission; it does not grant approval or start a provider.
+ * The requested job.routeId is the recovery catalog route. The stored native
+ * queue routeId is the validated run-submission fingerprint, as for queueRun.
+ *
+ * recoveryAdapter methods require this same DatabaseSync handle and an active
+ * caller-owned transaction. They never start, commit or roll back a transaction.
+ * The ordinary enqueue and stop methods retain their existing behavior.
+ */
+export function openWorkstationQueue(db,{clock=Date.now,resolveRecoveryDispatch=null}={}) {
   if(!db||typeof db.exec!=='function'||typeof db.prepare!=='function') {
     throw new TypeError('Workstation queue requires a SQLite DatabaseSync handle.');
   }
   if(typeof clock!=='function')throw new TypeError('Workstation queue clock must be a function.');
+  if(resolveRecoveryDispatch!==null&&typeof resolveRecoveryDispatch!=='function')
+    throw new TypeError('Recovery dispatch resolver must be a function.');
 
   db.exec('PRAGMA busy_timeout=5000;');
   db.exec(`
@@ -99,6 +121,13 @@ export function openWorkstationQueue(db,{clock=Date.now}={}) {
     );
     CREATE UNIQUE INDEX IF NOT EXISTS workstation_queue_one_active_slot
       ON workstation_queue_jobs(active_slot);
+    CREATE TABLE IF NOT EXISTS workstation_queue_recovery_bindings (
+      job_id TEXT PRIMARY KEY,
+      claim_key TEXT NOT NULL,
+      decision_digest TEXT NOT NULL,
+      binding_digest TEXT NOT NULL,
+      submission_fingerprint TEXT NOT NULL
+    ) STRICT;
   `);
 
   const sql={
@@ -115,6 +144,13 @@ export function openWorkstationQueue(db,{clock=Date.now}={}) {
       WHERE id=? AND state='dispatching' AND claim_id=?`),
     cancel:db.prepare(`UPDATE workstation_queue_jobs SET state='cancelled',reason='stopped',active_slot=NULL,updated_at_ms=?
       WHERE id=? AND state IN ('queued','held')`),
+    cancelQueued:db.prepare(`UPDATE workstation_queue_jobs SET state='cancelled',reason='stopped',active_slot=NULL,updated_at_ms=?
+      WHERE id=? AND state='queued'`),
+    recoveryBinding:db.prepare(`SELECT claim_key AS claimKey,decision_digest AS decisionDigest,
+      binding_digest AS bindingDigest,submission_fingerprint AS submissionFingerprint
+      FROM workstation_queue_recovery_bindings WHERE job_id=?`),
+    insertRecoveryBinding:db.prepare(`INSERT INTO workstation_queue_recovery_bindings
+      (job_id,claim_key,decision_digest,binding_digest,submission_fingerprint) VALUES (?,?,?,?,?)`),
     dispatching:db.prepare("SELECT * FROM workstation_queue_jobs WHERE state='dispatching' ORDER BY seq"),
     interrupt:db.prepare(`UPDATE workstation_queue_jobs SET state='held',reason=?,updated_at_ms=?
       WHERE id=? AND state='dispatching'`),
@@ -147,23 +183,127 @@ export function openWorkstationQueue(db,{clock=Date.now}={}) {
     return row?toRecord(row):null;
   };
 
+  function enqueueLocked(scope,dispatch) {
+    const existing=sql.byId.get(scope.id);
+    if(existing) {
+      const same=existing.task_id===scope.taskId&&existing.task_version===scope.taskVersion
+        &&existing.route_id===scope.routeId&&existing.link_id===scope.linkId&&existing.dispatch_input===dispatch;
+      if(!same)fail(409,'QUEUE_ID_CONFLICT','Job id already exists with a different scope.');
+      return {created:false,record:toRecord(existing)};
+    }
+    if(sql.count.get().n>=WORKSTATION_QUEUE_MAX_JOBS)fail(429,'QUEUE_FULL','Workstation queue is full.');
+    sql.insert.run(scope.id,scope.taskId,scope.taskVersion,scope.routeId,scope.linkId,now(),dispatch);
+    return {created:true,record:load(scope.id)};
+  }
+
+  function requireRecoveryTransaction(suppliedDb) {
+    if(suppliedDb!==db||db.isTransaction!==true)
+      throw new TypeError('Recovery queue adapter requires the same database and an active transaction.');
+  }
+
+  function recoveryDispatchBinding(decision) {
+    const {claim,successor}=decision;
+    return createHash('sha256').update(JSON.stringify([
+      claim.version,claim.claimKey,claim.policyRevisionDigest,claim.checkpointDigest,
+      claim.mode,claim.resumeFrom,claim.failedRouteId,claim.failedBindingKey,
+      successor.routeId,successor.accountId,successor.poolId,successor.bindingKey,
+      successor.billingType,successor.boundary,
+    ])).digest('hex');
+  }
+
+  function validateRecoveryDecision(scope,decision) {
+    const claim=decision?.claim,successor=decision?.successor;
+    if(decision?.contract!==QUOTA_RECOVERY_CONTRACT||decision.decision!=='resume'||
+        decision.executionAuthorized!==false||decision.dispatchAuthorized!==false||decision.authorityGranted!==false||
+        !claim||!successor||claim.version!==QUOTA_RECOVERY_CLAIM_VERSION||claim.taskId!==scope.taskId||
+        claim.targetRouteId!==scope.routeId||successor.routeId!==scope.routeId||
+        claim.targetAccountId!==successor.accountId||claim.targetPoolId!==successor.poolId||
+        claim.targetBindingKey!==successor.bindingKey||claim.sameRoute!==successor.sameRoute||
+        typeof successor.sameRoute!=='boolean'||successor.sameRoute!==(claim.failedRouteId===successor.routeId)||
+        !['switch-provider','wait-for-reset'].includes(claim.mode)||decision.mode!==claim.mode||
+        (claim.mode==='wait-for-reset')!==successor.sameRoute||
+        !['replay-immutable-input','transfer-verified-checkpoint'].includes(claim.resumeFrom)||
+        !['subscription','local'].includes(successor.billingType)||
+        ![claim.claimKey,claim.decisionDigest,claim.policyRevisionDigest,claim.checkpointDigest]
+          .every(value=>typeof value==='string'&&DIGEST.test(value))) {
+      fail(409,'RECOVERY_DECISION_INVALID','Recovery decision does not match the queue job.');
+    }
+    let record;
+    try {
+      record=db.prepare(`SELECT state,successor_id AS successorId,dispatch_binding AS dispatchBinding,route_id AS routeId
+        FROM recovery_successors WHERE task_id=? AND prior_attempt_id=?`).get(scope.taskId,claim.priorAttemptId);
+    } catch {
+      fail(409,'RECOVERY_CLAIM_UNKNOWN','Recovery claim cannot be verified.');
+    }
+    const binding=recoveryDispatchBinding(decision);
+    if(!record||record.state!=='dispatching'||record.successorId!==scope.id||
+        record.routeId!==scope.routeId||record.dispatchBinding!==binding)
+      fail(409,'RECOVERY_CLAIM_UNKNOWN','Recovery claim cannot be verified.');
+    return binding;
+  }
+
+  const recoveryAdapter=Object.freeze({
+    getInTransaction({db:suppliedDb,id}) {
+      requireRecoveryTransaction(suppliedDb);
+      return load(needToken(id,'job id'));
+    },
+    enqueueInTransaction({db:suppliedDb,job,decision}) {
+      requireRecoveryTransaction(suppliedDb);
+      const scope=parseJob(job);
+      const claimBinding=validateRecoveryDecision(scope,decision);
+      if(!resolveRecoveryDispatch)fail(409,'RECOVERY_DISPATCH_UNAVAILABLE','Recovery dispatch input is unavailable.');
+      const resolved=resolveRecoveryDispatch({db,job:{...scope},decision});
+      requireRecoveryTransaction(suppliedDb);
+      if(!resolved||typeof resolved!=='object'||typeof resolved.then==='function'||!resolved.binding)
+        fail(409,'RECOVERY_DISPATCH_UNAVAILABLE','Recovery dispatch input is unavailable.');
+      const {claim,successor}=decision;
+      const expected={routeId:successor.routeId,accountId:successor.accountId,poolId:successor.poolId,
+        bindingKey:successor.bindingKey,billingType:successor.billingType,boundary:successor.boundary,
+        policyRevisionDigest:claim.policyRevisionDigest,checkpointDigest:claim.checkpointDigest,resumeFrom:claim.resumeFrom};
+      if(Object.keys(expected).some(key=>resolved.binding[key]!==expected[key]))
+        fail(409,'RECOVERY_BINDING_MISMATCH','Recovery dispatch input does not match the selected scope.');
+      const dispatch=JSON.stringify(resolved.dispatchInput);
+      if(typeof dispatch!=='string')fail(409,'RECOVERY_DISPATCH_UNAVAILABLE','Recovery dispatch input is unavailable.');
+      const payload=JSON.parse(dispatch);
+      if(!payload||typeof payload!=='object'||Array.isArray(payload))
+        fail(409,'RECOVERY_DISPATCH_UNAVAILABLE','Recovery dispatch input is unavailable.');
+      const submission=prepareRunSubmission(scope.taskId,payload);
+      if(!submission||submission.requestId!==scope.id||String(payload.version)!==scope.taskVersion||
+          !Object.hasOwn(payload,'routeRevision'))
+        fail(409,'RECOVERY_BINDING_MISMATCH','Recovery dispatch input does not match the selected scope.');
+      const bindingDigest=createHash('sha256').update(JSON.stringify([
+        claim.claimKey,claim.decisionDigest,claimBinding,submission.fingerprint,dispatch,
+      ])).digest('hex');
+      const nativeScope={...scope,routeId:submission.fingerprint};
+      const existing=sql.byId.get(scope.id),previous=sql.recoveryBinding.get(scope.id);
+      if((existing&&!previous)||(!existing&&previous)||(previous&&
+          (previous.claimKey!==claim.claimKey||previous.decisionDigest!==claim.decisionDigest||
+           previous.bindingDigest!==bindingDigest||previous.submissionFingerprint!==submission.fingerprint)))
+        fail(409,'QUEUE_ID_CONFLICT','Job id already exists with a different scope.');
+      // If the caller mishandles an error and commits, an orphaned binding is a
+      // hold. A queue row without its recovery binding could be executed.
+      if(!existing) {
+        if(sql.count.get().n>=WORKSTATION_QUEUE_MAX_JOBS)fail(429,'QUEUE_FULL','Workstation queue is full.');
+        sql.insertRecoveryBinding.run(scope.id,claim.claimKey,claim.decisionDigest,bindingDigest,submission.fingerprint);
+      }
+      const result=enqueueLocked(nativeScope,dispatch);
+      return {...result,targetRouteId:scope.routeId};
+    },
+    cancelQueuedInTransaction({db:suppliedDb,id}) {
+      requireRecoveryTransaction(suppliedDb);
+      needToken(id,'job id');
+      sql.cancelQueued.run(now(),id);
+      return load(id);
+    },
+  });
+
   return {
+    recoveryAdapter,
     /** Idempotent by job.id. Returns {created,record}. Throws code QUEUE_ID_CONFLICT (409) or QUEUE_FULL (429). */
     enqueue(job,dispatchInput=null) {
       const scope=parseJob(job);
       const dispatch=dispatchInput===null?null:JSON.stringify(dispatchInput);
-      return tx(()=>{
-        const existing=sql.byId.get(scope.id);
-        if(existing) {
-          const same=existing.task_id===scope.taskId&&existing.task_version===scope.taskVersion
-            &&existing.route_id===scope.routeId&&existing.link_id===scope.linkId&&existing.dispatch_input===dispatch;
-          if(!same)fail(409,'QUEUE_ID_CONFLICT','Job id already exists with a different scope.');
-          return {created:false,record:toRecord(existing)};
-        }
-        if(sql.count.get().n>=WORKSTATION_QUEUE_MAX_JOBS)fail(429,'QUEUE_FULL','Workstation queue is full.');
-        sql.insert.run(scope.id,scope.taskId,scope.taskVersion,scope.routeId,scope.linkId,now(),dispatch);
-        return {created:true,record:load(scope.id)};
-      });
+      return tx(()=>enqueueLocked(scope,dispatch));
     },
 
     /** Most recent WORKSTATION_QUEUE_LIST_LIMIT jobs, oldest first (insertion order). */

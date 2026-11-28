@@ -4,6 +4,10 @@ import {DatabaseSync} from 'node:sqlite';
 import {mkdirSync,mkdtempSync,rmSync} from 'node:fs';
 import {join,resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {openRecoveryClaims} from './recovery-claims.mjs';
+import {decideQuotaRecovery} from './subscription-quota-recovery.mjs';
+import {createWorkstationQuotaCoordinator} from './workstation-quota-coordinator.mjs';
+import {prepareRunSubmission} from './run-submission.mjs';
 import {
   WORKSTATION_QUEUE_LIST_LIMIT,
   WORKSTATION_QUEUE_MAX_JOBS,
@@ -342,4 +346,211 @@ test('post-restart reconciliation frees the slot only for safe classifications a
   assert.equal(boot3.hasActiveSlot(),false);
   assert.equal(boot3.next()?.id,'d');
   assert.equal(boot3.claim('d').won,true);
+});
+
+const RECOVERY_TIME=1_800_000_000_000;
+const RECOVERY_TASK='11111111-1111-4111-8111-111111111111';
+const RECOVERY_PRIOR='22222222-2222-4222-8222-222222222222';
+const RECOVERY_POLICY='a'.repeat(64);
+const RECOVERY_CHECKPOINT='b'.repeat(64);
+
+function recoveryInput(nowMs=RECOVERY_TIME) {
+  const routes=[
+    {routeId:'route-a',accountId:'account-a',poolId:'pool-a',bindingKey:'binding-a',
+      billingType:'subscription',boundary:'remote',grantedScopes:['source'],evidenceObservedAtMs:nowMs},
+    {routeId:'route-b',accountId:'account-b',poolId:'pool-b',bindingKey:'binding-b',
+      billingType:'subscription',boundary:'remote',grantedScopes:['source'],evidenceObservedAtMs:nowMs},
+  ];
+  return {nowMs,mode:'switch-provider',task:{taskId:RECOVERY_TASK,priorAttemptId:RECOVERY_PRIOR,requiredScopes:['source']},
+    policy:{status:'active',revisionDigest:RECOVERY_POLICY,savedRevisionDigest:RECOVERY_POLICY,
+      allowedRouteIds:['route-a','route-b'],maxEvidenceAgeMs:60_000,maxHoldMs:120_000,recheckIntervalMs:1_000},
+    failure:{routeId:'route-a',accountId:'account-a',poolId:'pool-a',bindingKey:'binding-a',
+      poolVerified:true,observedAtMs:RECOVERY_TIME-10_000,resetsAtMs:RECOVERY_TIME+5_000},
+    cleanup:{taskId:RECOVERY_TASK,attemptId:RECOVERY_PRIOR,verified:true,remoteRequest:'terminal',
+      writerReleased:true,sideEffects:'settled'},
+    checkpoint:{digest:RECOVERY_CHECKPOINT,savedDigest:RECOVERY_CHECKPOINT,integrityVerified:true,
+      writes:'none',transferable:false,containsVendorSession:false,containsRawSecrets:false},
+    plan:{decision:'recommend',evaluatedAtMs:nowMs,executionAuthorized:false,rankedRouteIds:['route-b'],
+      routeEvaluations:routes.map(route=>({routeId:route.routeId,eligible:route.routeId==='route-b',
+        billingType:route.billingType,windows:[{bindingKey:route.bindingKey}]}))},routes};
+}
+
+function recoveryResolution(job,decision) {
+  const {successor,claim}=decision;
+  return {dispatchInput:{requestId:job.id,version:1,sourceHash:'c'.repeat(64),approve:true,
+    model:'fixture',routeRevision:'d'.repeat(64)},
+  binding:{routeId:successor.routeId,accountId:successor.accountId,poolId:successor.poolId,
+    bindingKey:successor.bindingKey,billingType:successor.billingType,boundary:successor.boundary,
+    policyRevisionDigest:claim.policyRevisionDigest,checkpointDigest:claim.checkpointDigest,resumeFrom:claim.resumeFrom}};
+}
+
+function recoveryQueue(t,resolver=recoveryResolution) {
+  const db=new DatabaseSync(':memory:');
+  t.after(()=>db.close());
+  const queue=openWorkstationQueue(db,{clock:()=>RECOVERY_TIME,
+    resolveRecoveryDispatch:({job,decision})=>resolver(job,decision)});
+  const claims=openRecoveryClaims(db);
+  const input=recoveryInput();
+  const decision=decideQuotaRecovery(input);
+  const claimed=claims.claim(input);
+  assert.equal(claimed.won,true);
+  assert.equal(claims.beginDispatch(input,claimed.record.successorId).won,true);
+  const job={id:claimed.record.successorId,taskId:RECOVERY_TASK,taskVersion:'1',routeId:'route-b',linkId:null};
+  return {db,queue,claims,input,decision,job,adapter:queue.recoveryAdapter};
+}
+
+test('recovery adapter requires the same active transaction and uses the native job shape',t=>{
+  const {db,queue,adapter,job,decision}=recoveryQueue(t);
+  const other=new DatabaseSync(':memory:');
+  t.after(()=>other.close());
+  assert.throws(()=>adapter.getInTransaction({db,id:job.id}),/active transaction/);
+  assert.throws(()=>adapter.enqueueInTransaction({db,job,decision}),/active transaction/);
+  assert.throws(()=>adapter.cancelQueuedInTransaction({db,id:job.id}),/active transaction/);
+  db.exec('BEGIN IMMEDIATE');
+  assert.throws(()=>adapter.getInTransaction({db:other,id:job.id}),/same database/);
+  assert.throws(()=>adapter.enqueueInTransaction({db,job:{...job,unexpected:true},decision}),TypeError);
+  assert.equal(adapter.getInTransaction({db,id:job.id}),null);
+  assert.equal(queue.get(job.id),null);
+  db.exec('ROLLBACK');
+});
+
+test('recovery handoff and binding commit atomically, replay idempotently, and roll back together',t=>{
+  const {db,queue,adapter,job,decision}=recoveryQueue(t);
+  const payload=recoveryResolution(job,decision).dispatchInput;
+  db.exec('BEGIN IMMEDIATE');
+  const rolledBack=adapter.enqueueInTransaction({db,job,decision});
+  assert.equal(rolledBack.created,true);
+  assert.deepEqual(queue.dispatchInput(job.id),payload);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM workstation_queue_recovery_bindings').get().n,1);
+  db.exec('ROLLBACK');
+  assert.equal(queue.get(job.id),null);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM workstation_queue_recovery_bindings').get().n,0);
+
+  db.exec('BEGIN IMMEDIATE');
+  const first=adapter.enqueueInTransaction({db,job,decision});
+  const replay=adapter.enqueueInTransaction({db,job,decision});
+  assert.equal(first.created,true);
+  assert.equal(replay.created,false);
+  assert.deepEqual(replay.record,first.record);
+  db.exec('COMMIT');
+  assert.equal(queue.get(job.id).state,'queued');
+  assert.deepEqual(queue.dispatchInput(job.id),payload);
+  const nativeJob={...job,routeId:prepareRunSubmission(job.taskId,payload).fingerprint};
+  assert.equal(queue.enqueue(nativeJob,payload).created,false);
+  assert.throws(()=>queue.enqueue(nativeJob,{...payload,sourceHash:'e'.repeat(64)}),{code:'QUEUE_ID_CONFLICT'});
+});
+
+test('recovery adapter rejects unbound payloads, invalid decisions, and unknown claims',t=>{
+  const overrides={};
+  const {db,queue,adapter,job,decision}=recoveryQueue(t,(scope,result)=>{
+    const output=recoveryResolution(scope,result);
+    Object.assign(output.binding,overrides.binding);
+    Object.assign(output.dispatchInput,overrides.payload);
+    return output;
+  });
+  const invalid=structuredClone(decision);
+  invalid.claim.targetRouteId='route-other';
+  const otherClaim=structuredClone(decision);
+  otherClaim.claim.priorAttemptId='missing-prior';
+  db.exec('BEGIN IMMEDIATE');
+  assert.throws(()=>adapter.enqueueInTransaction({db,job,decision:invalid}),{code:'RECOVERY_DECISION_INVALID'});
+  assert.throws(()=>adapter.enqueueInTransaction({db,job,decision:otherClaim}),{code:'RECOVERY_CLAIM_UNKNOWN'});
+  overrides.binding={checkpointDigest:'e'.repeat(64)};
+  assert.throws(()=>adapter.enqueueInTransaction({db,job,decision}),{code:'RECOVERY_BINDING_MISMATCH'});
+  overrides.binding={};
+  overrides.payload={requestId:'33333333-3333-4333-8333-333333333333'};
+  assert.throws(()=>adapter.enqueueInTransaction({db,job,decision}),{code:'RECOVERY_BINDING_MISMATCH'});
+  overrides.payload={version:2};
+  assert.throws(()=>adapter.enqueueInTransaction({db,job,decision}),{code:'RECOVERY_BINDING_MISMATCH'});
+  overrides.payload={approve:false};
+  assert.throws(()=>adapter.enqueueInTransaction({db,job,decision}),{status:400});
+  assert.equal(adapter.getInTransaction({db,id:job.id}),null);
+  db.exec('ROLLBACK');
+  assert.equal(queue.get(job.id),null);
+});
+
+test('recovery adapter fails closed without a resolver or with a non-dispatching claim',t=>{
+  const {db,job,decision}=recoveryQueue(t);
+  const unresolved=openWorkstationQueue(db,{clock:()=>RECOVERY_TIME});
+  db.exec('BEGIN IMMEDIATE');
+  assert.throws(()=>unresolved.recoveryAdapter.enqueueInTransaction({db,job,decision}),
+    {code:'RECOVERY_DISPATCH_UNAVAILABLE'});
+  db.exec('ROLLBACK');
+  db.prepare("UPDATE recovery_successors SET state='claimed' WHERE task_id=? AND prior_attempt_id=?")
+    .run(RECOVERY_TASK,RECOVERY_PRIOR);
+  db.exec('BEGIN IMMEDIATE');
+  assert.throws(()=>unresolved.recoveryAdapter.enqueueInTransaction({db,job,decision}),
+    {code:'RECOVERY_CLAIM_UNKNOWN'});
+  db.exec('ROLLBACK');
+  assert.equal(unresolved.get(job.id),null);
+});
+
+test('recovery replay rejects a changed decision or a preexisting ordinary queue identity',t=>{
+  const {db,queue,adapter,job,decision}=recoveryQueue(t);
+  const changed=structuredClone(decision);
+  changed.claim.decisionDigest='e'.repeat(64);
+  db.exec('BEGIN IMMEDIATE');
+  adapter.enqueueInTransaction({db,job,decision});
+  assert.throws(()=>adapter.enqueueInTransaction({db,job,decision:changed}),{code:'QUEUE_ID_CONFLICT'});
+  db.exec('ROLLBACK');
+  const payload=recoveryResolution(job,decision).dispatchInput;
+  queue.enqueue({...job,routeId:prepareRunSubmission(job.taskId,payload).fingerprint},payload);
+  db.exec('BEGIN IMMEDIATE');
+  assert.throws(()=>adapter.enqueueInTransaction({db,job,decision}),{code:'QUEUE_ID_CONFLICT'});
+  db.exec('ROLLBACK');
+});
+
+test('recovery insertion enforces the native capacity limit',t=>{
+  const {db,queue,adapter,job,decision}=recoveryQueue(t);
+  for(let i=0;i<WORKSTATION_QUEUE_MAX_JOBS;i+=1)queue.enqueue({id:`full-${i}`,taskId:`task-${i}`,
+    taskVersion:'1',routeId:'route-a',linkId:null});
+  db.exec('BEGIN IMMEDIATE');
+  assert.throws(()=>adapter.enqueueInTransaction({db,job,decision}),{code:'QUEUE_FULL',status:429});
+  db.exec('ROLLBACK');
+  assert.equal(queue.get(job.id),null);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM workstation_queue_recovery_bindings').get().n,0);
+});
+
+test('recovery cancellation only changes queued jobs and preserves interrupted unknown slots',t=>{
+  const {db,queue,adapter,job,decision}=recoveryQueue(t);
+  db.exec('BEGIN IMMEDIATE');
+  adapter.enqueueInTransaction({db,job,decision});
+  assert.equal(adapter.cancelQueuedInTransaction({db,id:job.id}).state,'cancelled');
+  db.exec('ROLLBACK');
+  assert.equal(queue.get(job.id),null);
+  queue.enqueue({id:'uncertain',taskId:'task-other',taskVersion:'1',routeId:'route-a',linkId:null});
+  assert.equal(queue.claim('uncertain').won,true);
+  queue.reconcileInterrupted();
+  db.exec('BEGIN IMMEDIATE');
+  const unknown=adapter.cancelQueuedInTransaction({db,id:'uncertain'});
+  assert.equal(unknown.state,'held');
+  assert.equal(unknown.reason,WORKSTATION_QUEUE_UNCERTAIN_REASON);
+  assert.equal(adapter.cancelQueuedInTransaction({db,id:'missing'}),null);
+  db.exec('COMMIT');
+  assert.equal(queue.hasActiveSlot(),true);
+});
+
+test('coordinator handoff uses the actual native recovery adapter and its bound submission',async t=>{
+  const db=new DatabaseSync(':memory:');
+  t.after(()=>db.close());
+  const queue=openWorkstationQueue(db,{clock:()=>RECOVERY_TIME,
+    resolveRecoveryDispatch:({job,decision})=>recoveryResolution(job,decision)});
+  const timers={setTimeout:()=>1,clearTimeout:()=>{}};
+  const host={refresh:async()=>true,readCurrent:({nowMs})=>({input:recoveryInput(nowMs),
+    priorState:'closed',workState:'recoverable',taskVersion:1,linkId:null})};
+  const coordinator=createWorkstationQuotaCoordinator({db,host,queue:queue.recoveryAdapter,
+    clock:()=>RECOVERY_TIME,timers});
+  const key={taskId:RECOVERY_TASK,priorAttemptId:RECOVERY_PRIOR};
+  coordinator.request(key);
+  coordinator.start();
+  await coordinator.runDue();
+  const result=coordinator.get(key);
+  assert.equal(result.state,'enqueued');
+  const payload=queue.dispatchInput(result.successorId);
+  assert.equal(queue.get(result.successorId).routeId,prepareRunSubmission(RECOVERY_TASK,payload).fingerprint);
+  assert.equal(payload.requestId,result.successorId);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM workstation_queue_recovery_bindings').get().n,1);
+  assert.deepEqual(coordinator.cancel(key),{state:'cancelled'});
+  assert.equal(queue.get(result.successorId).state,'cancelled');
+  await coordinator.stop();
 });

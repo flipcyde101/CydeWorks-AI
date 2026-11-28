@@ -36,7 +36,10 @@ export const WORKSTATION_QUOTA_COORDINATOR_CONTRACT = 'cydeworks.workstation-quo
  * never commit, dispatch a provider, or perform an external side effect. Enqueue
  * must enforce the native queue's validation, idempotency and capacity rules and
  * insert the dispatch input from current trusted host state, with the selected
- * route and checkpoint bound to the job. It returns no authority to start work.
+ * route and checkpoint bound to the job. Enqueue returns {created, record,
+ * targetRouteId}; record.routeId is the native submission fingerprint, while
+ * targetRouteId must equal job.routeId, the selected recovery catalog route.
+ * The returned receipt grants no authority to start work.
  * The consumer of that queue must independently revalidate current policy,
  * approval, attempt and checkpoint immediately before provider dispatch.
  * cancelQueuedInTransaction may cancel only a queued job and returns its current
@@ -210,10 +213,12 @@ export function createWorkstationQuotaCoordinator({
       if (binding(state.decision) !== record.dispatchBinding) return retry(fresh, 'CLAIM_BINDING_CHANGED', at);
       const job = {id: successorId, taskId: row.taskId, taskVersion: state.version,
         routeId: state.decision.successor.routeId, linkId: state.linkId};
-      sync(queue.enqueueInTransaction({db, job, decision: state.decision}));
+      const receipt = sync(queue.enqueueInTransaction({db, job, decision: state.decision}));
       const inserted = sync(queue.getInTransaction({db, id: successorId}));
-      if (!inserted || inserted.id !== job.id || inserted.taskId !== job.taskId ||
-          String(inserted.taskVersion) !== job.taskVersion || inserted.routeId !== job.routeId ||
+      if (!receipt || receipt.created !== true || receipt.targetRouteId !== job.routeId ||
+          !receipt.record || receipt.record.id !== job.id ||
+          !inserted || inserted.id !== job.id || inserted.taskId !== job.taskId ||
+          String(inserted.taskVersion) !== job.taskVersion || inserted.routeId !== receipt.record.routeId ||
           inserted.linkId !== job.linkId || inserted.state !== 'queued') {
         throw new Error('Queue handoff readback failed.');
       }
