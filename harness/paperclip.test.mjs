@@ -8,6 +8,7 @@ import test from 'node:test';
 import {
   PAPERCLIP_DRAFT_LIMITS,
   PAPERCLIP_IDENTITY_SCHEME,
+  planPaperclipEvidenceComment,
   planPaperclipIssueDraftImport,
 } from './paperclip.mjs';
 
@@ -323,4 +324,85 @@ test('adapter source is local-only: no network, filesystem, process, clock, or r
   ]) {
     assert.equal(forbidden.test(source), false, `adapter source matched ${forbidden}`);
   }
+});
+
+const receiptDigest = 'dbc1b4c900ffe48d575b5da5c638040125f65db0fe3e24494b76ea986457d9864';
+const evidenceIssue = {
+  ...fixtureIssue(),
+  status: 'backlog',
+  assigneeAgentId: null,
+  assigneeUserId: null,
+  parentId: null,
+  checkoutRunId: null,
+  executionRunId: null,
+};
+const evidencePin = { ...pinFor(evidenceIssue), testExecutionDisabled: true };
+
+test('plans one pinned digest-only synthetic comment and holds an unknown send', () => {
+  const expectedKey = sha256([
+    'cydeworks.paperclip-evidence-comment.v1', COMPANY_ID, ISSUE_ID, receiptDigest,
+  ]);
+  const result = planPaperclipEvidenceComment(evidenceIssue, evidencePin, receiptDigest);
+  assert.deepEqual(result, {
+    ok: true,
+    plan: {
+      companyId: COMPANY_ID,
+      issueId: ISSUE_ID,
+      replayKey: expectedKey,
+      approvalRequired: true,
+      replayPolicy: 'reserve-once-hold-on-unknown',
+      body: {
+        body: `CydeWorks synthetic qualification. Receipt SHA-256: ${receiptDigest}\nCydeWorks evidence key: ${expectedKey}`,
+        reopen: false,
+        interrupt: false,
+        resume: false,
+      },
+    },
+  });
+  assert.equal(Object.isFrozen(result.plan.body), true);
+  const changed = planPaperclipEvidenceComment(evidenceIssue, evidencePin, 'a'.repeat(64));
+  assert.notEqual(changed.plan.replayKey, expectedKey);
+  const other = { ...evidenceIssue, id: 'different-issue' };
+  assert.notEqual(
+    planPaperclipEvidenceComment(other, { ...pinFor(other), testExecutionDisabled: true }, receiptDigest)
+      .plan.replayKey,
+    expectedKey,
+  );
+});
+
+test('evidence return holds when test isolation, exact target, or digest is unverified', () => {
+  for (const flag of [undefined, false, 'true']) {
+    assert.deepEqual(codes(planPaperclipEvidenceComment(null,
+      { ...evidencePin, testExecutionDisabled: flag }, receiptDigest)), ['sandbox-unverified']);
+  }
+  assert.deepEqual(codes(planPaperclipEvidenceComment(evidenceIssue,
+    { ...evidencePin, authorityActive: false }, receiptDigest)), ['authority-inactive']);
+  assert.deepEqual(codes(planPaperclipEvidenceComment(evidenceIssue,
+    { ...evidencePin, expectedIssueId: 'other' }, receiptDigest)), ['issue-mismatch']);
+  assert.deepEqual(codes(planPaperclipEvidenceComment(evidenceIssue,
+    { ...evidencePin, expectedCompanyId: 'other' }, receiptDigest)), ['company-mismatch']);
+  for (const invalid of [null, 'prefix' + receiptDigest, receiptDigest.toUpperCase()]) {
+    const result = planPaperclipEvidenceComment(evidenceIssue, evidencePin, invalid);
+    assert.deepEqual(codes(result), ['invalid-receipt-digest']);
+    assert.equal(JSON.stringify(result).includes(receiptDigest.toUpperCase()), false);
+  }
+});
+
+test('evidence return rejects assigned, child, active, and underspecified issues without invoking getters', () => {
+  for (const [key, value] of [
+    ['assigneeAgentId', 'agent-1'],
+    ['assigneeUserId', 'reviewer-1'],
+    ['parentId', 'parent-1'],
+    ['checkoutRunId', 'checkout-1'],
+    ['executionRunId', 'execution-1'],
+    ['status', 'in_progress'],
+    ['assigneeAgentId', undefined],
+  ]) {
+    const result = planPaperclipEvidenceComment({ ...evidenceIssue, [key]: value }, evidencePin, receiptDigest);
+    assert.deepEqual(codes(result), ['issue-not-inert']);
+  }
+  const accessor = Object.defineProperty({ ...evidenceIssue }, 'assigneeAgentId', {
+    get() { assert.fail('unexpected getter invocation'); },
+  });
+  assert.deepEqual(codes(planPaperclipEvidenceComment(accessor, evidencePin, receiptDigest)), ['issue-not-inert']);
 });

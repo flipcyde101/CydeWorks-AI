@@ -38,6 +38,7 @@ export const PAPERCLIP_DRAFT_LIMITS = Object.freeze({
 });
 
 const ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/;
+const DIGEST_PATTERN = /^[a-f0-9]{64}$/;
 const LONE_SURROGATE = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/;
 const BIDI_CONTROL = /[\u202a-\u202e\u2066-\u2069]/;
 const TITLE_CONTROL = /[\u0000-\u001F\u007F-\u009F\u2028\u2029]/;
@@ -56,6 +57,9 @@ const MESSAGES = Object.freeze({
   'input-too-large': 'The issue object has more properties than the documented limit.',
   'authority-inactive': 'The caller authority for this selection is not active.',
   'company-mismatch': 'The issue does not belong to the pinned company.',
+  'sandbox-unverified': 'Evidence return requires a dedicated Paperclip test instance with execution disabled.',
+  'issue-not-inert': 'Evidence return requires an unassigned, standalone backlog issue.',
+  'invalid-receipt-digest': 'Expected a lowercase SHA-256 receipt digest.',
   'issue-mismatch': 'The issue is not the pinned issue.',
 });
 
@@ -254,6 +258,49 @@ export function planPaperclipIssueDraftImport(issue, pin) {
         executionAuthorized: false,
         approvalsTransferred: false,
         permissionsTransferred: false,
+      },
+    },
+  });
+}
+
+// Prepare one comment for a separately authorized sender. The host must verify
+// the test instance and atomically reserve the replay key before submitting.
+export function planPaperclipEvidenceComment(issue, pin, receiptDigest) {
+  const pinIssues = [];
+  const pinned = readPin(pin, pinIssues);
+  if (pinned === null) return fail(pinIssues);
+  if (!pinned.active) return fail([makeIssue('$.pin.authorityActive', 'authority-inactive')]);
+  if (ownValue(pin, 'testExecutionDisabled') !== true) {
+    return fail([makeIssue('$.pin.testExecutionDisabled', 'sandbox-unverified')]);
+  }
+  if (typeof receiptDigest !== 'string' || !DIGEST_PATTERN.test(receiptDigest)) {
+    return fail([makeIssue('$.receiptDigest', 'invalid-receipt-digest')]);
+  }
+  const draft = planPaperclipIssueDraftImport(issue, pin);
+  if (!draft.ok) return draft;
+
+  if (ownValue(issue, 'status') !== 'backlog' ||
+      ['assigneeAgentId', 'assigneeUserId', 'parentId', 'checkoutRunId', 'executionRunId']
+        .some((key) => ownValue(issue, key) !== null)) {
+    return fail([makeIssue('$.issue', 'issue-not-inert')]);
+  }
+
+  const replayKey = digestOf([
+    'cydeworks.paperclip-evidence-comment.v1', pinned.companyId, pinned.issueId, receiptDigest,
+  ]);
+  return deepFreeze({
+    ok: true,
+    plan: {
+      companyId: pinned.companyId,
+      issueId: pinned.issueId,
+      replayKey,
+      approvalRequired: true,
+      replayPolicy: 'reserve-once-hold-on-unknown',
+      body: {
+        body: `CydeWorks synthetic qualification. Receipt SHA-256: ${receiptDigest}\nCydeWorks evidence key: ${replayKey}`,
+        reopen: false,
+        interrupt: false,
+        resume: false,
       },
     },
   });
