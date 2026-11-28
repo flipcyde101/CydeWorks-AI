@@ -68,6 +68,10 @@ const SELECTORS = {
   composeSubmit: {css: ['[data-fid="compose-submit"]']},
   routeFixture: {css: ['[data-fid="route-' + FIXTURE_ROUTE_KEY + '"]']},
   approve: {css: ['[data-fid="approve"]']},
+  policyEnabled: {css: ['[data-fid="policy-enabled"]']},
+  policyLocal: {css: ['[data-fid="policy-route-local"]']},
+  policyWait: {css: ['[data-fid="policy-wait"]']},
+  policySave: {css: ['[data-fid="policy-save"]']},
   // Workstation UI (other T3 job). Requested hooks first, expected labels second.
   linkUrl: {css: ['[data-fid="link-url"]'], role: 'field', name: name(/pull request/)},
   linkSubmit: {css: ['[data-fid="link-save"]'], role: 'button', name: name(/^Link pull request$/)},
@@ -415,6 +419,22 @@ async function run() {
     assert.deepEqual(tasks.tasks, [], 'Fresh in-memory workspace');
     assert.equal((await api('/api/workstation/queue')).body.jobs.length, 0);
 
+    // Save a real local-only routing policy through Connections. The Linux
+    // fixture has no live subscription provider and makes no account calls.
+    step('save-subscription-policy');
+    await evaluate('location.hash="#/connections"');
+    await ensureChecked(SELECTORS.policyEnabled, 'automatic policy enabled');
+    await ensureChecked(SELECTORS.policyLocal, 'local route allowed');
+    await ensureChecked(SELECTORS.policyWait, 'wait-for-reset selected');
+    await clickWhenReady(SELECTORS.policySave, 'Save routing policy');
+    const savedPolicy = await until(async () => {
+      const response = await api('/api/subscriptions');
+      return response.status === 200 && response.body?.policy?.version === 1 ? response.body.policy : false;
+    }, 'saved routing policy');
+    assert.equal(savedPolicy.enabled, true);
+    assert.equal(savedPolicy.mode, 'wait-for-reset');
+    assert.deepEqual(savedPolicy.allowedRoutes, ['local']);
+
     // -- 2. make a task through the compose form --
     step('create-task');
     await evaluate('location.hash="#/new"');
@@ -513,6 +533,7 @@ async function run() {
     const forTask = suffix => posts.filter(path => path === '/api/tasks/' + taskId + suffix).length;
     assert.equal(forTask('/queue'), 1, 'Exactly one queue submission');
     assert.equal(forTask('/run'), 0, 'No direct run');
+    assert.equal(posts.filter(path => path === '/api/subscriptions/policy').length, 1, 'Exactly one policy save');
     assert.ok(forTask('/workstation-link') >= 1, 'Link went through the workstation-link route');
     assert.equal((await api('/api/workstation/queue')).body.jobs.length, 1);
     assert.equal(counters.externalRequests, 0, 'No off-origin browser request');
@@ -520,7 +541,7 @@ async function run() {
     try { await cdp('Target.disposeBrowserContext', {browserContextId}); } catch { /* browser closes next */ }
 
     outcome = {
-      ok: true, product, taskCreated: 1, queueSubmissions: forTask('/queue'), directRuns: forTask('/run'),
+      ok: true, product, policySaved: true, taskCreated: 1, queueSubmissions: forTask('/queue'), directRuns: forTask('/run'),
       externalRequests: counters.externalRequests, exceptions: counters.exceptions, t3Runtime: false,
     };
   } catch (error) {
