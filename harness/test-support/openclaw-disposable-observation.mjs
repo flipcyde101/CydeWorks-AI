@@ -84,7 +84,7 @@ async function run() {
 
   let pin;
   let requestCount = 0;
-  const getObservation = async (requestId, scope, recordPin) => withClient([readScope], async call => {
+  const getObservation = async (requestId, recordPin) => withClient([readScope], async call => {
     if (recordPin) {
       const initial = (await call('sessions.describe', describeParams)).session;
       assert.equal(initial.key, sessionKey);
@@ -106,19 +106,24 @@ async function run() {
         return call(method, params);
       },
     });
-    return createOpenClawObserver({pin, port, getScope: () => scope, now: Date.now, requestId}).observe();
+    return createOpenClawObserver({pin, port, getScope: () => active, now: Date.now, requestId}).observe();
   });
 
   stage = 'read';
-  const first = await getObservation('first-session-read', active, true);
+  const first = await getObservation('first-session-read', true);
   assert.equal(first.state, 'observed');
   assert.equal(first.lifecycleIdentity, 'matched');
   stage = 'revoke';
-  const withheld = await getObservation('revoked-read', revoked, false);
+  const revokedPort = createOpenClawSessionDescribePort({
+    pin, sessionKey, request: () => assert.fail('A revoked observation attempted a request'),
+  });
+  const withheld = await createOpenClawObserver({
+    pin, port: revokedPort, getScope: () => revoked, now: Date.now, requestId: 'revoked-read',
+  }).observe();
   assert.equal(withheld.reason, 'scope-revoked');
   assert.equal(requestCount, 1);
   stage = 'reconnect';
-  const second = await getObservation('reconnected-read', active, false);
+  const second = await getObservation('reconnected-read', false);
   assert.equal(second.state, 'observed');
   assert.equal(second.externalId, seed.sessionId);
   assert.equal(second.lifecycleIdentity, 'matched');
@@ -126,7 +131,7 @@ async function run() {
   assert.equal(requestCount, 2);
   console.log('OPENCLAW_QUALIFICATION ' + JSON.stringify({
     sameSession: true, matchedLifecycle: true, gatewayScopeDenied: true,
-    revokedReadWithheld: true, closedConnectionBeforeReconnect: true, metadataReads: requestCount,
+    revokedReadWithheld: true, closedConnectionBeforeReconnect: true, scopedAdapterReads: requestCount,
   }));
 }
 
