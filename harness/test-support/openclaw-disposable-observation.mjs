@@ -1,6 +1,6 @@
 // Qualifies the read-only session port against the pinned OpenClaw SDK in an
-// isolated lab container. Only a separate setup connection may create one
-// empty synthetic session. No messages are sent and no model is requested.
+// isolated lab container. The upstream store seeds one empty synthetic
+// session before the Gateway starts. Live connections only read metadata.
 import assert from 'node:assert/strict';
 import {readFile, readdir} from 'node:fs/promises';
 import {
@@ -13,7 +13,7 @@ import {
 const endpoint = 'ws://127.0.0.1:18789';
 const sessionKey = 'agent:main:cydeworks-qualification';
 const readScope = 'operator.sessions.read';
-const writeScope = 'operator.sessions.write';
+const seedSessionId = 'c95c3092-8a86-4239-9163-9a133cb9e6fc';
 const connectionId = 'openclaw-disposable-gateway';
 const describeParams = Object.freeze({
   key: sessionKey, includeLastMessage: false, includeDerivedTitles: false, includeNativeSubagents: false,
@@ -22,8 +22,9 @@ const active = Object.freeze({state: 'active', revocationGeneration: 1, expiresA
 const revoked = Object.freeze({state: 'revoked', revocationGeneration: 2, expiresAtMs: null});
 let stage = 'isolation';
 let phase = 'preflight';
-const safeCode = value => typeof value === 'string' && /^[A-Z][A-Z0-9_]{1,59}$/.test(value)
-  ? value : undefined;
+const safeCodes = new Set(['ERR_ASSERTION', 'FORBIDDEN', 'INVALID_REQUEST', 'UNAVAILABLE',
+  'AUTH_TOKEN_MISMATCH', 'AUTH_SCOPE_MISMATCH', 'PAIRING_REQUIRED', 'OPERATOR_ACCESS_DENIED', 'NOT_PAIRED']);
+const safeCode = value => safeCodes.has(value) ? value : undefined;
 
 async function verifyIsolation() {
   assert.equal(process.platform, 'linux');
@@ -45,8 +46,23 @@ async function verifyIsolation() {
   assert.equal(process.env.OPENCLAW_STATE_DIR, '/openclaw-test/state');
 }
 
+async function seed() {
+  stage = 'offline-seed';
+  phase = 'sdk';
+  const {upsertSessionEntry} = await import('file:///app/dist/plugin-sdk/session-store-runtime.js');
+  phase = 'store';
+  await upsertSessionEntry({
+    agentId: 'main',
+    sessionKey,
+    entry: {sessionId: seedSessionId, lifecycleRevision: 'cydeworks-seed-1', updatedAt: Date.now()},
+  });
+  console.log('OPENCLAW_OFFLINE_SEED_WRITTEN');
+}
+
 async function run() {
   await verifyIsolation();
+  if (process.argv[2] === '--seed-only') return seed();
+  assert.equal(process.argv[2], undefined);
   stage = 'gateway-sdk';
   const {GatewayClient} = await import('file:///app/dist/plugin-sdk/gateway-runtime.js');
   const token = (await readFile('/openclaw-test/gateway-token', 'utf8')).trim();
@@ -85,20 +101,6 @@ async function run() {
     }
   }
 
-  stage = 'seed';
-  const seed = await withClient([writeScope], call => call('sessions.create', {key: sessionKey}));
-  phase = 'response';
-  console.log('OPENCLAW_SEED_EVIDENCE ' + JSON.stringify({
-    successful: seed?.ok === true, exactKey: seed?.key === sessionKey,
-    hasSessionId: typeof seed?.sessionId === 'string', modelRunStarted: seed?.runStarted === true,
-    hasRunId: typeof seed?.runId === 'string',
-  }));
-  assert.equal(seed.ok, true);
-  assert.equal(seed.key, sessionKey);
-  assert.equal(typeof seed.sessionId, 'string');
-  assert.notEqual(seed.runStarted, true);
-  assert.equal(seed.runId, undefined);
-
   stage = 'gateway-scope';
   await withClient([], call => assert.rejects(call('sessions.describe', describeParams),
     error => error?.details?.missingScope === 'operator.read' &&
@@ -110,13 +112,13 @@ async function run() {
     if (recordPin) {
       const initial = (await call('sessions.describe', describeParams)).session;
       assert.equal(initial.key, sessionKey);
-      assert.equal(initial.sessionId, seed.sessionId);
+      assert.equal(initial.sessionId, seedSessionId);
       assert.equal(typeof initial.lifecycleRevision, 'string');
       assert.equal(initial.lastMessagePreview, undefined);
       assert.equal(initial.lastAssistantMessage, undefined);
       assert.equal(initial.derivedTitle, undefined);
       pin = createOpenClawObservationPin({
-        connectionId, kind: 'session', externalId: seed.sessionId,
+        connectionId, kind: 'session', externalId: seedSessionId,
         revocationGeneration: 1, dataDestination: 'local-loopback',
         expectedLifecycleRevision: initial.lifecycleRevision,
       });
@@ -147,7 +149,7 @@ async function run() {
   stage = 'reconnect';
   const second = await getObservation('reconnected-read', false);
   assert.equal(second.state, 'observed');
-  assert.equal(second.externalId, seed.sessionId);
+  assert.equal(second.externalId, seedSessionId);
   assert.equal(second.lifecycleIdentity, 'matched');
   assert(['unchanged', 'advanced'].includes(reconcileOpenClawObservation(first, second).decision));
   assert.equal(requestCount, 2);
