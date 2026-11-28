@@ -9,7 +9,7 @@
 //   POST /api/tasks/:id/queue          body of /run, requestId required, 202 new, 200 replay, {job}
 //   POST /api/tasks/:id/queue-stop     {jobId}, queued jobs only, active work uses Stop
 //   GET  /api/workstation/queue        {jobs:[...]}, no claim ids and no task text
-//   GET  /api/tasks/:id                optional workstation:{queue:{id,state,reason,updatedAtMs}}
+//   GET  /api/tasks/:id                optional workstation:{queue:{id,state,reason,updatedAtMs},github:{url,head,state,reason}}
 //   POST /api/tasks/:id/workstation-link  {version,url}, GitHub pull request binding
 //
 // Test-only scaffolding, confined to the scratch copy:
@@ -31,6 +31,7 @@ import {validateReceiptExport} from './receipt-contract.mjs';
 
 const KEY='a'.repeat(64);
 const LINK_URL='https://github.com/owner/repo/pull/1';
+const LINK_HEAD='a'.repeat(40);
 const JOB_STATES=new Set(['queued','dispatching','completed','held','failed','cancelled']);
 const T3_PATTERN=/\bt3(?:code|-code)?\b/i;
 const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
@@ -55,7 +56,7 @@ function githubMap() {
     '/repositories/123':{...repository},
     '/repos/owner/repo/pulls/1':{id:555,number:1,state:'open',locked:false,draft:false,merged:false,merged_at:null,
       title:'Synthetic pull request',html_url:LINK_URL,
-      head:{ref:'feature',sha:'a'.repeat(40),repo:{id:123,full_name:'owner/repo'}},
+      head:{ref:'feature',sha:LINK_HEAD,repo:{id:123,full_name:'owner/repo'}},
       base:{ref:'main',sha:'b'.repeat(40),repo:{id:123,full_name:'owner/repo'}}},
   };
 }
@@ -245,6 +246,36 @@ const receiptShape=receipt=>({
   evidence:receipt.evidence.attempts.map(({checks,usage})=>({checks,usage})),
   identity:receipt.evidence.inputIdentity,
 });
+function savedTaskState(task) {
+  const github=task.workstation?.github??null;
+  return {
+    id:task.id,
+    version:task.version,
+    status:task.status,
+    title:task.title,
+    kind:task.kind,
+    filename:task.filename,
+    request:task.request,
+    source:task.source,
+    sourceHash:task.sourceHash,
+    expected:task.expected,
+    model:task.model,
+    attempts:task.attempts,
+    events:task.events,
+    github:github?{url:github.url,head:github.head,state:github.state,reason:github.reason}:null,
+    queue:task.workstation?.queue??null,
+  };
+}
+function assertPinnedGithub(github,{url=LINK_URL,head=LINK_HEAD,state='current'}={}) {
+  assert.ok(github&&typeof github==='object','The task must report its GitHub binding.');
+  assert.equal(github.url,url);
+  assert.equal(github.head,head);
+  assert.equal(github.state,state);
+  assert.ok(Object.hasOwn(github,'reason')&&(github.reason===null||typeof github.reason==='string'),
+    'The GitHub binding must include a reason field.');
+  assert.equal(Object.hasOwn(github,'repoId'),false,'The GitHub binding must not expose raw repoId.');
+  assert.equal(Object.hasOwn(github,'repositoryId'),false,'The GitHub binding must not expose raw repositoryId.');
+}
 
 test('queue routes reject wrong authorization and out-of-scope submissions without creating a job',
   {timeout:60000},async t=>{
@@ -253,7 +284,7 @@ test('queue routes reject wrong authorization and out-of-scope submissions witho
   const task=await ws.createTask('gates');
   const path=ws.taskPath(task);
   const body=ws.approval(task,route);
-  const initial=JSON.stringify(await ws.readTask(task.id));
+  const initial=savedTaskState(await ws.readTask(task.id));
   assert.deepEqual(await ws.jobs(),[]);
 
   const untrusted='https://untrusted.invalid';
@@ -276,7 +307,7 @@ test('queue routes reject wrong authorization and out-of-scope submissions witho
   const missing=randomUUID();
   assert.equal((await ws.request('/api/tasks/'+missing+'/queue',body)).status,404);
   assert.equal((await ws.request('/api/tasks/not-a-task/queue',body)).status,404);
-  assert.equal((await ws.request('/api/tasks/'+missing+'/queue-stop',{jobId:'job-1'})).status,404);
+  assert.equal((await ws.request('/api/tasks/'+missing+'/queue-stop',{jobId:randomUUID()})).status,404);
   assert.equal((await ws.request('/api/tasks/'+missing+'/workstation-link',{version:0,url:LINK_URL})).status,404);
 
   const without=key=>Object.fromEntries(Object.entries(body).filter(([name])=>name!==key));
@@ -302,7 +333,7 @@ test('queue routes reject wrong authorization and out-of-scope submissions witho
   }
   assert.deepEqual(await ws.jobs(),[],'A rejected submission must not leave a job.');
   assert.deepEqual(await ws.dispatches(),[]);
-  assert.equal(JSON.stringify(await ws.readTask(task.id)),initial,'A rejected submission must not change the task.');
+  assert.deepEqual(savedTaskState(await ws.readTask(task.id)),initial,'A rejected submission must not change the task.');
 
   await t.test('a route revision that no longer matches never reaches the provider',async()=>{
     const stale=await ws.createTask('stale-route');
@@ -501,7 +532,8 @@ test('one job runs at a time, a waiting job can be stopped, and an active job ca
   const crossed=await ws.request(ws.taskPath(d)+'/queue-stop',{jobId:second.job.id});
   assert.ok([404,409].includes(crossed.status),'got '+crossed.status);
   assert.equal((await ws.jobs()).find(row=>row.id===second.job.id).state,'queued');
-  assert.equal((await ws.request(stopPath,{jobId:'missing-job'})).status,404);
+  assert.equal((await ws.request(stopPath,{jobId:randomUUID()})).status,404);
+  assert.equal((await ws.request(stopPath,{jobId:'missing-job'})).status,400);
   assert.equal((await ws.request(stopPath,{})).status,400);
   assert.equal((await ws.request(stopPath,{jobId:7})).status,400);
   assert.equal((await ws.request(stopPath,{jobId:'../escape'})).status,400);
@@ -578,22 +610,22 @@ test('a synthetic GitHub readback binds a task and the bound task still queues t
   const route=await ws.fixtureRoute();
   const task=await ws.createTask('linked');
   const path=ws.taskPath(task);
-  assert.equal(task.workstation?.link??null,null);
+  assert.equal(task.workstation?.github??null,null);
 
   const linked=await ws.request(path+'/workstation-link',{version:task.version,url:LINK_URL});
   const linkedBody=await linked.text();
   assert.ok([200,201].includes(linked.status),linked.status+' '+linkedBody);
   const bound=await ws.readTask(task.id);
-  assert.ok(bound.workstation?.link,'The task must report its GitHub binding.');
-  assert.match(JSON.stringify(bound.workstation.link),/123/,'The binding records the immutable repository id.');
+  assertPinnedGithub(bound.workstation?.github);
   assert.doesNotMatch(JSON.stringify(bound),/authorization|bearer|token/i);
+  assert.doesNotMatch(JSON.stringify(bound.workstation.github),/"repoId"|"repositoryId"/i);
 
   const queued=await ws.enqueue(bound,route);
   assert.equal(queued.job.taskId,task.id);
   const reviewed=await ws.untilTask(task.id,view=>settledStates.has(view.status),'the bound run to settle');
   assert.equal(reviewed.status,'review',reviewed.attempts[0]?.problem);
   assert.equal(reviewed.attempts.length,1);
-  assert.ok(reviewed.workstation.link,'The binding survives the run.');
+  assertPinnedGithub(reviewed.workstation?.github);
   await ws.untilJob(queued.job.id,row=>row.state==='completed','the bound job to complete');
   const receipt=await (await ws.request(path+'/receipt')).json();
   assert.equal(receipt.available,true,JSON.stringify(receipt.reasons));
@@ -601,12 +633,33 @@ test('a synthetic GitHub readback binds a task and the bound task still queues t
   assert.deepEqual(await ws.dispatches(),[task.id]);
 });
 
+test('direct /run refuses a GitHub-linked task without dispatching or changing saved state',
+  {timeout:60000},async t=>{
+  const ws=await workspace(t,{github:githubMap()});
+  const route=await ws.fixtureRoute();
+  const task=await ws.createTask('linked-direct-refuse');
+  const path=ws.taskPath(task);
+
+  const linked=await ws.request(path+'/workstation-link',{version:task.version,url:LINK_URL});
+  assert.ok([200,201].includes(linked.status),'got '+linked.status);
+  const bound=await ws.readTask(task.id);
+  assertPinnedGithub(bound.workstation?.github);
+  const beforeDirect=savedTaskState(bound);
+
+  const direct=await ws.request(path+'/run',ws.approval(bound,route));
+  assert.equal(direct.status,409,'Direct /run must refuse a GitHub-linked task.');
+  assert.deepEqual(savedTaskState(await ws.readTask(task.id)),beforeDirect,
+    'A refused direct /run must not change the linked task.');
+  assert.deepEqual(await ws.jobs(),[]);
+  assert.deepEqual(await ws.dispatches(),[]);
+});
+
 test('workstation-link rejects malformed, stale and unreadable requests without changing the task',
   {timeout:60000},async t=>{
   const ws=await workspace(t,{github:githubMap()});
   const task=await ws.createTask('link-input');
   const path=ws.taskPath(task);
-  const initial=JSON.stringify(await ws.readTask(task.id));
+  const initial=savedTaskState(await ws.readTask(task.id));
   const send=payload=>ws.request(path+'/workstation-link',payload);
 
   for(const url of [
@@ -631,7 +684,7 @@ test('workstation-link rejects malformed, stale and unreadable requests without 
   // Well formed, but the synthetic host has no such repository or pull request.
   for(const url of ['https://github.com/owner/missing/pull/1','https://github.com/owner/repo/pull/2'])
     assert.ok((await send({version:task.version,url})).status>=400,url);
-  assert.equal(JSON.stringify(await ws.readTask(task.id)),initial);
+  assert.deepEqual(savedTaskState(await ws.readTask(task.id)),initial);
   assert.deepEqual(await ws.jobs(),[]);
 });
 
@@ -657,10 +710,10 @@ test('workstation-link holds on any immutable identity or state mismatch in the 
       mutate(map);
       const ws=await workspace(st,{github:map});
       const task=await ws.createTask('link-hold');
-      const initial=JSON.stringify(await ws.readTask(task.id));
+      const initial=savedTaskState(await ws.readTask(task.id));
       const response=await ws.request(ws.taskPath(task)+'/workstation-link',{version:task.version,url:LINK_URL});
       assert.ok(response.status>=400&&response.status<600,'got '+response.status);
-      assert.equal(JSON.stringify(await ws.readTask(task.id)),initial,'The task must stay unbound.');
+      assert.deepEqual(savedTaskState(await ws.readTask(task.id)),initial,'The task must stay unbound.');
       assert.deepEqual(await ws.jobs(),[]);
       assert.deepEqual(await ws.dispatches(),[]);
     });
