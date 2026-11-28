@@ -41,13 +41,26 @@ const LINK_TONE = {current: 'ok', hold: 'warn', retire: 'neutral', unrecognized:
 // An unrecognized, invalid or unlisted word is never ok. The host's fixed label is the wording.
 const EVIDENCE_TONE = {passed: 'ok', current: 'ok', ready: 'ok', clear: 'ok', clean: 'ok', settled: 'ok',
   'in-progress': 'active', starting: 'active', waiting: 'decision', wait: 'decision', ask: 'decision', recommend: 'decision', open: 'decision',
-  candidates: 'decision', 'retry-reviewable': 'decision', partial: 'warn', not_ready: 'warn', hold: 'warn', reconcile: 'warn', 'not-run': 'warn',
+  candidates: 'decision', 'retry-reviewable': 'decision', held: 'warn', partial: 'warn', not_ready: 'warn', hold: 'warn', reconcile: 'warn', 'not-run': 'warn',
   unverified: 'warn', attention: 'warn', failed: 'danger', invalid: 'danger', historical: 'neutral', retire: 'neutral', unavailable: 'neutral', unrecognized: 'warn'};
 const evidenceWords = state => state === 'unrecognized' ? 'Unrecognized state' : String(state).replace(/[-_]/g, ' ').replace(/^./, c => c.toUpperCase());
 const evidenceText = item => {
-  const trimmed = (item.label ?? '').replace(/^[^:]{1,20}:\s*/, '');
+  const trimmed = (item.label ?? '').replace(/^(?:Recovery|Receipt|Auto Route|GitHub|Readiness|Follow-ups|Closeout):\s*/i, '');
   return trimmed ? trimmed.replace(/^./, c => c.toUpperCase()) : evidenceWords(item.state);
 };
+const HOST_PROBLEM_TEXT = {
+  'evidence-unavailable': 'Host verification evidence could not be read. Sections below remain unavailable until the host evidence source recovers.',
+  'evidence-path-invalid': 'The configured host evidence file path is not valid.',
+  'evidence-file-missing': 'The configured host evidence file does not exist.',
+  'evidence-file-unsafe': 'The host evidence file failed safety checks and was not read.',
+  'evidence-file-too-large': 'The host evidence file exceeds its size limit and was not read.',
+  'evidence-file-unreadable': 'The host evidence file could not be read.',
+  'evidence-file-invalid': 'The host evidence file is not in the expected format.',
+  'evidence-task-invalid': 'The task identity for host evidence is not valid.',
+  'evidence-not-found': 'No host evidence record matches this task and revision.',
+  'evidence-ambiguous': 'More than one host evidence record matches this task.',
+  unrecognized: 'The host reported an unrecognized evidence issue.'};
+const HOST_PROBLEM_TONE = {'evidence-not-found': 'info', 'evidence-file-unsafe': 'danger', 'evidence-file-invalid': 'danger'};
 const EVIDENCE_NAME = {recovery: 'Recovery', receipt: 'Receipt', autoRoute: 'Auto route', github: 'GitHub', readiness: 'Readiness', followups: 'Follow-ups', closeout: 'Closeout'};
 
 export function renderTask(container, ctx) {
@@ -104,7 +117,7 @@ export function renderTask(container, ctx) {
 
   // Absent on the demo and on a host that does not report it: nothing is drawn then.
   const draft = state.linkDraft?.taskId === task.id ? state.linkDraft : null;
-  swap(region('workstation'), stableKey([task.workstation, locked, draft?.error]), () => task.workstation ? workstationPanel(ctx, locked) : []);
+  swap(region('workstation'), stableKey([task.workstation, task.status === 'running', locked, draft?.error]), () => task.workstation ? workstationPanel(ctx, locked) : []);
 
   const pending = state.pendingRun?.taskId === task.id && state.pendingRun.uncertain ? state.pendingRun : null;
   swap(region('pending'), stableKey([pending, locked]), () => pending ? pendingPanel(ctx, pending, locked) : []);
@@ -249,26 +262,46 @@ function approvePanel(ctx, locked, {pending, secondary}) {
 // no address the host or the person typed.
 
 function workstationPanel(ctx, locked) {
-  const {state, actions} = ctx, task = state.task, {queue, github, evidence} = task.workstation;
+  const {state, actions} = ctx, task = state.task, {queue, github, evidence, hostProblem} = task.workstation;
   const draft = state.linkDraft?.taskId === task.id ? state.linkDraft : null;
+  const canStopQueue = queue?.state === 'queued' || (queue?.state === 'dispatching' && task.status !== 'running');
+  const canReconcileQueue = queue?.state === 'held' && queue.reason === 'interrupted_unknown' && typeof ctx.adapter.queueReconcile === 'function';
   const stopQueued = event => {
     const target = {taskId: task.id, jobId: queue.id};
     confirmDialog({title: 'Stop the queued attempt?', opener: event.currentTarget, confirmLabel: 'Stop queued attempt', destructive: true,
-      holds: () => state.task?.id === target.taskId && state.task.workstation?.queue?.id === target.jobId && state.task.workstation.queue.state === 'queued',
+      holds: () => state.task?.id === target.taskId && state.task.workstation?.queue?.id === target.jobId &&
+        (state.task.workstation.queue.state === 'queued' || (state.task.workstation.queue.state === 'dispatching' && state.task.status !== 'running')),
       onInvalid: () => actions.setNotice('warn', 'The queue changed while the confirmation was open. Nothing was sent. Review the current state.'),
       onConfirm: () => actions.queueStop(target.jobId),
-      lines: ['This stops a request that has not started. A running attempt uses its own Stop.',
-        'If the queue changes first, this closes and sends nothing.']});
+      lines: ['This stops a queue request that has not started running (including GitHub preflight). A running attempt uses its own Stop.',
+        'If an attempt starts running or the queue changes first, this closes and sends nothing.']});
+  };
+  const releaseHeld = event => {
+    const target = {taskId: task.id, version: task.version, jobId: queue.id};
+    confirmDialog({title: 'Release after provider stops?', opener: event.currentTarget, confirmLabel: 'Release after provider stops', destructive: true,
+      holds: () => state.task?.id === target.taskId && state.task.version === target.version &&
+        state.task.workstation?.queue?.id === target.jobId && state.task.workstation.queue.state === 'held' &&
+        state.task.workstation.queue.reason === 'interrupted_unknown',
+      onInvalid: () => actions.setNotice('warn', 'The task or queue changed while the confirmation was open. Nothing was sent. Review the current state.'),
+      onConfirm: () => actions.queueReconcile(target.jobId, target.version),
+      lines: ['Confirm only if you have verified outside CydeWorks that the earlier provider is no longer working.',
+        'This releases the queue slot for other work without replaying anything or proving provider exit. Any affected attempt on this task stays held for review.']});
   };
   // The host reports a state, a reason and an update time, but no count to measure against, so the
   // waiting or held reason stands in for a progress bar.
   const queueStatus = !queue ? null
     : queue.state === 'queued' ? 'Waiting to start. Progress is not measurable yet.' + (queue.reason ? ' Reason: ' + queue.reason : '')
-    : queue.state === 'dispatching' ? 'Being handed to a builder. Progress is not measurable yet.' + (queue.reason ? ' Reason: ' + queue.reason : '')
+    : queue.state === 'dispatching' ? (task.status === 'running'
+      ? 'Attempt is running. Measured progress appears below.'
+      : 'Checking GitHub and readiness before starting. Progress is not measurable yet.') + (queue.reason ? ' Reason: ' + queue.reason : '')
     : safeHeld(queue) ? SAFE_HELD_HELP[queue.reason] + ' (' + queue.reason + ')'
     : queue.state === 'held' ? (queue.reason === 'interrupted_unknown'
-      ? 'Interrupted while starting; whether a provider ran is unverified (interrupted_unknown). New runs stay held until reconciled.'
+      ? 'Interrupted while starting; whether the earlier provider stopped is unverified (interrupted_unknown). Release below only after verifying outside CydeWorks that the provider is no longer working.'
       : 'Held with an unverified reason' + (queue.reason ? ' (' + queue.reason + ')' : '') + '; new runs stay held.')
+    : queue.state === 'cancelled' && queue.reason === 'stop_attested'
+      ? 'Queue slot released after your confirmation that the earlier provider stopped (stop_attested). CydeWorks did not verify provider exit; any affected attempt remains held for review.'
+    : queue.state === 'cancelled' && queue.reason === 'stopped' ? 'Stopped before an attempt ran (stopped).'
+    : queue.state === 'cancelled' && queue.reason === 'github_work_closed' ? 'Cancelled because the linked pull request is no longer open (github_work_closed).'
     : queue.state === 'unrecognized' ? 'This page does not recognize the state, so it treats the request as still holding.'
     : 'Ended.' + (queue.reason ? ' Reason: ' + queue.reason : '');
   const input = h('input', {type: 'text', id: 'link-url', inputmode: 'url', maxlength: 200, autocomplete: 'off', spellcheck: 'false', value: draft?.url ?? '',
@@ -281,8 +314,9 @@ function workstationPanel(ctx, locked) {
       queue ? kv([['State', chip(QUEUE_LABEL[queue.state] ?? QUEUE_LABEL.unrecognized, QUEUE_TONE[queue.state] ?? 'warn')],
         ['Status', queueStatus],
         ['Updated', formatDateTime(queue.updatedAtMs)]]) : h('p', {class: 'muted'}, 'Nothing is queued for this task.'),
-      queue?.state === 'queued' ? h('div', {class: 'row'}, button('Stop queued attempt', {kind: 'danger', fid: 'queue-stop', disabled: locked, onClick: stopQueued})) : null,
-      queue?.state === 'dispatching' ? h('p', {class: 'faint'}, 'Only a queued request can be stopped here. Once an attempt runs, use its Stop controls.') : null),
+      canStopQueue ? h('div', {class: 'row'}, button('Stop queued attempt', {kind: 'danger', fid: 'queue-stop', disabled: locked, onClick: stopQueued})) : null,
+      canReconcileQueue ? h('div', {class: 'row'}, button('Release after provider stops', {kind: 'danger', fid: 'queue-reconcile', disabled: locked, onClick: releaseHeld})) : null,
+      queue?.state === 'dispatching' && task.status === 'running' ? h('p', {class: 'faint'}, 'An attempt is running; use its Stop controls below.') : null),
     h('div', {class: 'stack'}, h('h3', null, 'GitHub pull request'),
       github ? kv([['Address', github.url ? h('span', {class: 'mono'}, github.url) : 'The workspace reported a link this page cannot read.'],
         ['Pinned head', github.head ? h('span', {class: 'mono'}, shortHash(github.head)) : 'Not reported'],
@@ -296,12 +330,15 @@ function workstationPanel(ctx, locked) {
         h('div', {class: 'row'},
           button(github ? 'Replace link' : 'Link pull request', {type: 'submit', fid: 'link-save', disabled: locked}),
           repin ? button('Check the same link again', {fid: 'link-refresh', disabled: locked, onClick: () => actions.linkWorkstation(github.url, {repin: repin.checked})}) : null))),
-    disclosure('Host evidence', 'ws-evidence',
-      // The host's fixed label is shown as text; the tone comes only from the closed state mapping.
-      kv(evidence.map(item => [EVIDENCE_NAME[item.key], h('span', {dataset: {fid: 'evidence-' + item.key}},
-        chip(evidenceText(item), EVIDENCE_TONE[item.state] ?? 'warn'),
-        item.counts.length ? h('span', {class: 'faint mono', dataset: {fid: 'evidence-' + item.key + '-counts'}}, ' ' + item.counts.map(count => count.name + ' ' + count.value).join(' · ')) : null)])),
-      h('p', {class: 'faint'}, 'Reported by the host. Diagnostic only; it approves nothing.')));
+    h('div', {class: 'stack'},
+      hostProblem ? notice(HOST_PROBLEM_TONE[hostProblem] ?? 'warn',
+        h('p', {dataset: {fid: 'evidence-host-problem'}}, HOST_PROBLEM_TEXT[hostProblem] ?? HOST_PROBLEM_TEXT.unrecognized)) : null,
+      disclosure('Host evidence', 'ws-evidence',
+        // The host's fixed label is shown as text; the tone comes only from the closed state mapping.
+        kv(evidence.map(item => [EVIDENCE_NAME[item.key], h('span', {dataset: {fid: 'evidence-' + item.key}},
+          chip(evidenceText(item), EVIDENCE_TONE[item.state] ?? 'warn'),
+          item.counts.length ? h('span', {class: 'faint mono', dataset: {fid: 'evidence-' + item.key + '-counts'}}, ' ' + item.counts.map(count => count.name + ' ' + count.value).join(' · ')) : null)])),
+        h('p', {class: 'faint'}, 'Reported by the host. Diagnostic only; it approves nothing.'))));
 }
 
 function pendingPanel(ctx, pending, locked) {

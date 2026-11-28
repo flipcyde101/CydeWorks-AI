@@ -643,7 +643,7 @@ const actions = {
       : 'Queue request recorded, but the task view shows a different queue record. Check the queue state.');
     await refreshList();
   }),
-  // Stops a queued job only. An unknown outcome is never resent; the task is read again instead.
+  // Stops a queued or preflight-dispatching job. An unknown outcome is never resent; the task is read again.
   queueStop: jobId => act(async epoch => {
     const task = state.task;
     if (!task) return;
@@ -653,6 +653,21 @@ const actions = {
     const observed = state.task.workstation?.queue;
     const label = QUEUE_LABEL[(observed?.id === stopped.id ? observed : stopped).state] ?? QUEUE_LABEL.unrecognized;
     setNotice('info', 'Queue stop recorded (' + label + ').');
+  }),
+  // Releases an interrupted_unknown queue hold only after explicit operator confirmation outside CydeWorks.
+  // Never replays anything and never claims proof of provider exit; affected attempts stay held for review.
+  queueReconcile: (jobId, version) => act(async epoch => {
+    const task = state.task;
+    if (!task || task.version !== version) {
+      setNotice('warn', 'The task changed before this confirmation was sent. Review the current state.');
+      return;
+    }
+    const released = fresh(epoch, await adapter.queueReconcile(task.id, {jobId, version, confirm: true}));
+    state.task = fresh(epoch, await adapter.getTask(task.id));
+    await refreshList();
+    const observed = state.task.workstation?.queue;
+    const label = QUEUE_LABEL[(observed?.id === released.id ? observed : released).state] ?? QUEUE_LABEL.unrecognized;
+    setNotice('info', 'Queue slot released by your confirmation (' + label + '). CydeWorks did not verify provider exit; any affected attempt remains held for review and nothing was replayed.');
   }),
   // Typing never renders, so the field keeps its caret. An earlier error stays until the next save.
   setLinkUrl(url) { state.linkDraft = {taskId: state.task?.id ?? null, url, error: state.linkDraft?.error ?? null}; },

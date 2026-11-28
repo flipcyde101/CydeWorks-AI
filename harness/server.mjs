@@ -214,7 +214,7 @@ function workstationStatus(task,hostEvidence) {
   const recoveryHeld=job?.state==='held'||(job?.state==='cancelled'&&job.reason==='stop_attested'&&retryHold(task));
   return {queue:publicQueueJob(job),
     github:link?{...reconcileGitHubWork(link,link.snapshot,nowMs),url:link.url,head:link.head}:null,
-    evidence:{...evidence,...(hostProblem?{hostProblem}:{}),...(recoveryHeld?{
+    evidence:{...evidence,...(hostProblem?{ok:false,hostProblem}:{}),...(recoveryHeld?{
       recoveryState:job.reason==='interrupted_unknown'||job.reason==='stop_attested'?'reconcile':'held',
       recoveryLabel:job.reason==='interrupted_unknown'||job.reason==='stop_attested'
         ?'Earlier provider outcome needs review.':'Work is held. Review the reason before queuing a new request.'

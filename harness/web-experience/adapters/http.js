@@ -90,13 +90,15 @@ const QUEUE_STATES = ['queued', 'dispatching', 'held', 'completed', 'failed', 'c
 const LINK_STATES = ['current', 'hold', 'retire'];
 // Each section has its own state words (workstation-evidence-view.mjs). A word from another section is unrecognized.
 const EVIDENCE_STATES = {
-  recovery: ['in-progress', 'starting', 'waiting', 'settled', 'retry-reviewable', 'reconcile', 'unavailable', 'invalid'],
+  recovery: ['in-progress', 'starting', 'waiting', 'held', 'settled', 'retry-reviewable', 'reconcile', 'unavailable', 'invalid'],
   receipt: ['passed', 'failed', 'not-run', 'historical', 'unverified', 'unavailable', 'invalid'],
   autoRoute: ['recommend', 'wait', 'ask', 'unavailable', 'invalid'],
   github: ['current', 'hold', 'retire', 'unavailable', 'invalid'],
   readiness: ['ready', 'partial', 'not_ready', 'unavailable', 'invalid'],
   followups: ['clear', 'open', 'attention', 'unavailable', 'invalid'],
   closeout: ['clean', 'candidates', 'attention', 'unavailable', 'invalid']};
+const HOST_PROBLEMS = ['evidence-unavailable', 'evidence-path-invalid', 'evidence-file-missing', 'evidence-file-unsafe',
+  'evidence-file-too-large', 'evidence-file-unreadable', 'evidence-file-invalid', 'evidence-task-invalid', 'evidence-not-found', 'evidence-ambiguous'];
 // Proven counts the host reports flat, shown beside the state. Anything but a small whole number is dropped.
 const EVIDENCE_COUNTS = {
   readiness: [['readinessChecks', 'Checks'], ['readinessReady', 'Ready'], ['readinessUnavailable', 'Unavailable'], ['readinessUnknown', 'Unknown'], ['readinessStale', 'Stale']],
@@ -143,13 +145,18 @@ function hostEvidence(value) {
     return {key, label: state === 'unrecognized' ? null : boundedText(source[key + 'Label'], 80), counts, state};
   });
 }
+function evidenceHostProblem(value) {
+  if (!isRecord(value) || value.hostProblem === undefined || value.hostProblem === null) return null;
+  return typeof value.hostProblem === 'string' ? closed(HOST_PROBLEMS, value.hostProblem) : 'unrecognized';
+}
 export function workstationView(value, taskId) {
   const source = isRecord(value) ? value : {};
-  return {queue: queueJob(source.queue, taskId), github: githubLink(source.github), evidence: hostEvidence(source.evidence)};
+  return {queue: queueJob(source.queue, taskId), github: githubLink(source.github), evidence: hostEvidence(source.evidence),
+    hostProblem: evidenceHostProblem(source.evidence)};
 }
-// POST /queue and /queue-stop return {job}. The job must belong to this task, carry the identity that was
-// sent (the request ID for a queue, the job ID for a stop) and a state this page knows. Anything else is
-// an unknown outcome, not an acknowledgement.
+// POST /queue, /queue-stop and /queue-reconcile return {job}. The job must belong to this task, carry the
+// identity that was sent (the request ID for a queue, the job ID for stop/reconcile) and a state this page
+// knows. Anything else is an unknown outcome, not an acknowledgement.
 function jobAckProblem(id, expectedId, value) {
   if (typeof expectedId !== 'string' || !UUID.test(expectedId)) return 'the request has no valid identity';
   const job = queueJob(value?.job, id);
@@ -159,6 +166,7 @@ function jobAckProblem(id, expectedId, value) {
 }
 export const queueResultProblem = (id, body, value) => jobAckProblem(id, body?.requestId, value);
 export const queueStopProblem = (id, jobId, value) => jobAckProblem(id, jobId, value);
+export const queueReconcileProblem = (id, jobId, value) => jobAckProblem(id, jobId, value);
 // Display annotations for a host task view. Host fields are kept as returned.
 export function annotateTask(task) {
   if (!task || typeof task !== 'object' || !Array.isArray(task.attempts)) return task;
@@ -333,10 +341,17 @@ export function createHttpAdapter({base = '', fetchImpl = globalThis.fetch?.bind
     // the request ID is the same kind of identity. Anything but a {job} for this task is an unknown
     // outcome, and the caller keeps the original body for an exact resend.
     queueRun: async (id, body) => queueJob((await checked(post(taskPath(id) + '/queue', body), value => queueResultProblem(id, body, value))).job, id),
-    // Stops a queued job only. An active attempt is stopped with the existing Stop controls.
+    // Stops a queued or preflight-dispatching job before an attempt starts running.
     queueStop: async (id, jobId) => {
       if (typeof jobId !== 'string' || !UUID.test(jobId)) throw statusError(400, 'Use a valid queue job.');
       return queueJob((await checked(post(taskPath(id) + '/queue-stop', {jobId}), value => queueStopProblem(id, jobId, value))).job, id);
+    },
+    // Releases the global dispatch slot for an interrupted_unknown job after explicit operator confirmation
+    // outside CydeWorks. Never proves provider exit or replays anything; affected attempts remain held.
+    queueReconcile: async (id, {jobId, version, confirm}) => {
+      if (typeof jobId !== 'string' || !UUID.test(jobId) || !Number.isSafeInteger(version) || version < 0 || confirm !== true)
+        throw statusError(400, 'Confirm verified provider Stop for this job.');
+      return queueJob((await checked(post(taskPath(id) + '/queue-reconcile', {jobId, version, confirm: true}), value => queueReconcileProblem(id, jobId, value))).job, id);
     },
     // Public GitHub pull request URL only. The host pins the head; the response is the normal task view.
     // repin: true is sent only when asked for explicitly, for the same address, to pin the current head.
