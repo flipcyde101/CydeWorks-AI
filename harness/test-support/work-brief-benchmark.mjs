@@ -231,6 +231,8 @@ export async function runWorkBriefBenchmark({route,providerPort,opencodePath,cas
           dispatched:typeof attempt.execution?.dispatchedAt==='string',
           modelIdentity:executionIdentity,sourceSha256:created.sourceHash,elapsedMs:attempt.elapsedMs??null,
           proposal:attempt.artifact??null,accepted:false,outcomeKnown:receipt.run.attempts[0].outcomeKnown,
+          diagnostic:/^BRIEF_DIAG_(?:PARSE|SHAPE|POINT|REFERENCE|QUANTITY|PROJECTION|OTHER|NO_HOST_PROJECTION|INCOMPLETE|EMPTY_OUTPUT)$/.test(attempt.problem ?? '')
+            ? attempt.problem : null,
           usage:receipt.evidence.attempts[0].usage,...(deadlineReached?{deadlineReached,stopRequested}:{})};
       }
       results.push(row);

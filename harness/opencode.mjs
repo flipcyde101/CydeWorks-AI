@@ -62,14 +62,19 @@ export function classifyOutput({code,failure,finishReason,output,kind,filename,u
     : finishReason!=='stop'?'OpenCode did not report a complete proposal.'
     : 'OpenCode did not return a complete proposal.');
   if (!settled || !output.trim() || finishReason!=='stop') return {
-    artifact:null,usage,sessionId,settled,problem,
+    artifact:null,usage,sessionId,settled,
+    problem:cited?.draft.hostProjection && settled
+      ? (finishReason !== 'stop' ? 'BRIEF_DIAG_INCOMPLETE' : 'BRIEF_DIAG_EMPTY_OUTPUT') : problem,
   };
   const fenced=/^```[^\n]*\n([\s\S]*?)\n```\s*$/.exec(output.trim());
   if(cited) {
     try {
       return {artifact:renderWorkCitedArtifact(fenced?.[1]??output,cited.draft),usage,sessionId,settled:true};
-    } catch {
-      return {artifact:null,usage,sessionId,settled:true,problem:'The model did not provide a complete cited brief.'};
+    } catch (error) {
+      const tags=['BRIEF_DIAG_PARSE','BRIEF_DIAG_SHAPE','BRIEF_DIAG_POINT','BRIEF_DIAG_REFERENCE','BRIEF_DIAG_QUANTITY','BRIEF_DIAG_PROJECTION'];
+      const reason=cited.draft.hostProjection
+        ? (tags.includes(error?.code) ? error.code : 'BRIEF_DIAG_OTHER') : 'BRIEF_DIAG_NO_HOST_PROJECTION';
+      return {artifact:null,usage,sessionId,settled:true,problem:reason};
     }
   }
   const raw=kind==='change'?(fenced?.[1]??output.trim()):output;

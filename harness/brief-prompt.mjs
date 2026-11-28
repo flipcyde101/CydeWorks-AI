@@ -497,24 +497,24 @@ function renderWorkCalculations(calculations,inputs) {
 }
 
 export function renderCitedBrief(text,draft,{requireCitedQuantities}={}) {
-  const invalid=()=>Error('Invalid cited brief response.');
-  if(typeof text!=='string'||text.length>8192)throw invalid();
+  const invalid=code=>Object.assign(Error('Invalid cited brief response.'),{code});
+  if(typeof text!=='string'||text.length>8192)throw invalid('BRIEF_DIAG_SHAPE');
   let value;
-  try { value=JSON.parse(text); } catch { throw invalid(); }
+  try { value=JSON.parse(text); } catch { throw invalid('BRIEF_DIAG_PARSE'); }
   const hasCalculations=Object.hasOwn(value??{},'calculations');
   if(!value||Object.keys(value).length!==(hasCalculations?3:2)||!Array.isArray(value.points)||value.points.length>5||
-      !Object.hasOwn(value,'projection'))throw invalid();
+      !Object.hasOwn(value,'projection'))throw invalid('BRIEF_DIAG_SHAPE');
   let quotedPointCount=0;
   const lines=value.points.map(point=>{
-    if(!point||Object.keys(point).length!==2||typeof point.text!=='string'||point.text.length>600)throw invalid();
+    if(!point||Object.keys(point).length!==2||typeof point.text!=='string'||point.text.length>600)throw invalid('BRIEF_DIAG_POINT');
     const refs=point.refs;
     if(Array.isArray(refs)&&refs.some(ref=>draft.attributedSourceIds.includes(ref))){
-      if(refs.length!==1)throw invalid();
+      if(refs.length!==1)throw invalid('BRIEF_DIAG_REFERENCE');
       const quote=inline(point.text);
       const source=draft.evidence.filter(item=>String(item.sourceId)===refs[0]);
       const quoted=quote===inline(draft.noteTexts[refs[0]]) ? source :
         source.filter(item=>inline(item.text)===quote).slice(0,1);
-      if(!quoted.length||quoted.some(({text})=>forbiddenCitedText.test(text)))throw invalid();
+      if(!quoted.length||quoted.some(({text})=>forbiddenCitedText.test(text)))throw invalid('BRIEF_DIAG_REFERENCE');
       if(quoted.length>1)quotedPointCount++;
       return formatSourceEvidence(quoted);
     }
@@ -523,21 +523,28 @@ export function renderCitedBrief(text,draft,{requireCitedQuantities}={}) {
       proposedAnswer=renderEvidenceBackedAnswer(JSON.stringify({answer:point.text,refs}),draft).proposedAnswer;
     } catch {
       if(!Array.isArray(point.refs)||point.refs.length!==1||!draft.sourceIds.includes(point.refs[0])||
-         inline(point.text)!==inline(draft.noteTexts[point.refs[0]]))throw invalid();
+         inline(point.text)!==inline(draft.noteTexts[point.refs[0]]))throw invalid('BRIEF_DIAG_REFERENCE');
       const quoted=draft.evidence.filter(item=>item.sourceId===Number(point.refs[0]));
-      if(quoted.length<2||quoted.some(({text})=>forbiddenCitedText.test(text)))throw invalid();
+      if(quoted.length<2||quoted.some(({text})=>forbiddenCitedText.test(text)))throw invalid('BRIEF_DIAG_REFERENCE');
       quotedPointCount++;
       return formatSourceEvidence(quoted);
     }
-    if(requireCitedQuantities&&!usesCitedQuantities(point.text,refs,draft.noteTexts))throw invalid();
+    if(requireCitedQuantities&&!usesCitedQuantities(point.text,refs,draft.noteTexts))throw invalid('BRIEF_DIAG_QUANTITY');
     return '- '+proposedAnswer;
   });
+  let projection, calculated;
+  try {
+    projection=renderSourceProjection(value.projection,draft.projectionInputs);
+    if(hasCalculations)calculated=renderWorkCalculations(value.calculations,draft.calculationInputs);
+  } catch {
+    throw invalid('BRIEF_DIAG_PROJECTION');
+  }
   return {
     proposedAnswer:lines.length?lines.join('\n'):null,
     sourceEvidence:draft.sourceEvidence,
-    projection:renderSourceProjection(value.projection,draft.projectionInputs),
+    projection,
     quotedPointCount,
-    ...(hasCalculations?{calculated:renderWorkCalculations(value.calculations,draft.calculationInputs)}:{}),
+    ...(hasCalculations?{calculated}:{}),
   };
 }
 
