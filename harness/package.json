@@ -2,5 +2,10 @@
   "name": "cydeworks-ai",
   "private": true,
   "type": "module",
-  "scripts": {"start":"node server.mjs","test":"node --test"}
+  "scripts": {
+    "start": "node start.mjs",
+    "demo": "node start.mjs --demo",
+    "status": "node ../tools/status-board/server.mjs",
+    "test": "node --test --test-concurrency=4"
+  }
 }

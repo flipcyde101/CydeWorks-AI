@@ -1,0 +1,23 @@
+{
+  "repository": "google-gemini/gemini-cli",
+  "commit": "eecccfcd5aff25de5e78135ca20f7abe3f566955",
+  "licenseFinding": "Apache-2.0",
+  "licenseUrl": "https://github.com/google-gemini/gemini-cli/blob/eecccfcd5aff25de5e78135ca20f7abe3f566955/LICENSE",
+  "files": [
+    {
+      "path": "packages/cli/src/ui/hooks/useSessionResume.ts",
+      "bytes": 4282,
+      "sha256": "2e02861daeda3e76056179d3beb2b5f36e32f3a3ff1ef68408e8131f291f3fa0",
+      "local": "useSessionResume.ts.source",
+      "permalink": "https://github.com/google-gemini/gemini-cli/blob/eecccfcd5aff25de5e78135ca20f7abe3f566955/packages/cli/src/ui/hooks/useSessionResume.ts"
+    }
+  ],
+  "attribution": [
+    {
+      "local": "LICENSE.upstream.txt",
+      "bytes": 11357,
+      "sha256": "58d1e17ffe5109a7ae296caafcadfdbe6a7d176f0bc4ab01e12a689b0499d8bd",
+      "permalink": "https://github.com/google-gemini/gemini-cli/blob/eecccfcd5aff25de5e78135ca20f7abe3f566955/LICENSE"
+    }
+  ]
+}

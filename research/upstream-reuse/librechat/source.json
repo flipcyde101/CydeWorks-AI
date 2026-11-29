@@ -1,0 +1,23 @@
+{
+  "repository": "danny-avila/LibreChat",
+  "commit": "4700c44eb77c142b4f9f8b87476924f22890eb39",
+  "licenseFinding": "MIT",
+  "licenseUrl": "https://github.com/danny-avila/LibreChat/blob/4700c44eb77c142b4f9f8b87476924f22890eb39/LICENSE",
+  "files": [
+    {
+      "path": "client/src/components/Chat/Menus/Endpoints/ModelSelector.tsx",
+      "bytes": 4890,
+      "sha256": "d2aab9146e9c1b6c90aa1388f4ddeda6e86c164d4c0a5634628c8695fc424bf3",
+      "local": "ModelSelector.tsx.source",
+      "permalink": "https://github.com/danny-avila/LibreChat/blob/4700c44eb77c142b4f9f8b87476924f22890eb39/client/src/components/Chat/Menus/Endpoints/ModelSelector.tsx"
+    }
+  ],
+  "attribution": [
+    {
+      "local": "LICENSE.upstream.txt",
+      "bytes": 1066,
+      "sha256": "1ce5c9d51e5ab764b44142cd44d1e687f5bfe32f807c7221c14d061007309b97",
+      "permalink": "https://github.com/danny-avila/LibreChat/blob/4700c44eb77c142b4f9f8b87476924f22890eb39/LICENSE"
+    }
+  ]
+}

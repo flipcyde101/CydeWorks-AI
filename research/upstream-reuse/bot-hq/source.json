@@ -1,0 +1,29 @@
+{
+  "repository": "nickvasilescu/bot-hq",
+  "commit": "4b81dfc3c354d12450afbba6fda48be93b220917",
+  "licenseFinding": "MIT",
+  "licenseUrl": "https://github.com/nickvasilescu/bot-hq/blob/4b81dfc3c354d12450afbba6fda48be93b220917/LICENSE",
+  "files": [
+    {
+      "path": "server/src/agent/subagents.ts",
+      "bytes": 2953,
+      "sha256": "bbe91df788588453c00d28c5baa913e6b91db1968b11afa67f1915e5b0c3abcc",
+      "local": "subagents.ts.source",
+      "permalink": "https://github.com/nickvasilescu/bot-hq/blob/4b81dfc3c354d12450afbba6fda48be93b220917/server/src/agent/subagents.ts"
+    }
+  ],
+  "attribution": [
+    {
+      "local": "LICENSE.upstream.txt",
+      "bytes": 1071,
+      "sha256": "62679713ea2a576199fa4336de477b048c2979f751532edef529d78b707a189f",
+      "permalink": "https://github.com/nickvasilescu/bot-hq/blob/4b81dfc3c354d12450afbba6fda48be93b220917/LICENSE"
+    },
+    {
+      "local": "THIRD_PARTY_NOTICES.md.upstream.txt",
+      "bytes": 3474,
+      "sha256": "51b566214261b07d732d0facdab5273caa48f935caac569740bec3ef9804f2c9",
+      "permalink": "https://github.com/nickvasilescu/bot-hq/blob/4b81dfc3c354d12450afbba6fda48be93b220917/THIRD_PARTY_NOTICES.md"
+    }
+  ]
+}

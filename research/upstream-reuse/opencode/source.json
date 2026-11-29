@@ -1,0 +1,44 @@
+{
+  "repository": "anomalyco/opencode",
+  "commit": "2002026a120fc2da9e1b35ab3337a1273c263d70",
+  "licenseFinding": "MIT",
+  "licenseUrl": "https://github.com/anomalyco/opencode/blob/2002026a120fc2da9e1b35ab3337a1273c263d70/LICENSE",
+  "files": [
+    {
+      "path": "packages/core/src/session/prompt.ts",
+      "bytes": 9993,
+      "sha256": "e829ad71c25cb43f48935245bf797bde6e3a490b4217cade2e99cb158db59c3d",
+      "local": "prompt.ts.source",
+      "permalink": "https://github.com/anomalyco/opencode/blob/2002026a120fc2da9e1b35ab3337a1273c263d70/packages/core/src/session/prompt.ts"
+    },
+    {
+      "path": "packages/core/src/session/revert.ts",
+      "bytes": 4208,
+      "sha256": "f26fa15d9267f1559f2aa3a205a29af19061ac04fd3133aef721122e40a2f107",
+      "local": "revert.ts.source",
+      "permalink": "https://github.com/anomalyco/opencode/blob/2002026a120fc2da9e1b35ab3337a1273c263d70/packages/core/src/session/revert.ts"
+    },
+    {
+      "path": "packages/core/src/permission/saved.ts",
+      "bytes": 4747,
+      "sha256": "848367e039e6eec2eab1d12019d28b7978554862ff981ac4d2eb82e096680958",
+      "local": "saved.ts.source",
+      "permalink": "https://github.com/anomalyco/opencode/blob/2002026a120fc2da9e1b35ab3337a1273c263d70/packages/core/src/permission/saved.ts"
+    },
+    {
+      "path": "packages/core/src/worktree/strategies.ts",
+      "bytes": 2525,
+      "sha256": "55b5ad3c06939566417b44ec0c0fbadda8313f2aa44ae01967ff841dcbae3cee",
+      "local": "strategies.ts.source",
+      "permalink": "https://github.com/anomalyco/opencode/blob/2002026a120fc2da9e1b35ab3337a1273c263d70/packages/core/src/worktree/strategies.ts"
+    }
+  ],
+  "attribution": [
+    {
+      "local": "LICENSE.upstream.txt",
+      "bytes": 1065,
+      "sha256": "625f0f619133f89bbbb2abe37369613dfa1885eba1e50d02170deb62bb42cb6b",
+      "permalink": "https://github.com/anomalyco/opencode/blob/2002026a120fc2da9e1b35ab3337a1273c263d70/LICENSE"
+    }
+  ]
+}

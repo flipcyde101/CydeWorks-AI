@@ -1,0 +1,23 @@
+{
+  "repository": "ggml-org/llama.cpp",
+  "commit": "c212d25ad34ff1fdf775793cda07e009560cf66b",
+  "licenseFinding": "MIT",
+  "licenseUrl": "https://github.com/ggml-org/llama.cpp/blob/c212d25ad34ff1fdf775793cda07e009560cf66b/LICENSE",
+  "files": [
+    {
+      "path": "tools/server/server-task.h",
+      "bytes": 22974,
+      "sha256": "5069a7e6fe257eaa7f35be30fe689e9ed4db1c1f51f4f3bdbe0ba238e79ee227",
+      "local": "server-task.h.source",
+      "permalink": "https://github.com/ggml-org/llama.cpp/blob/c212d25ad34ff1fdf775793cda07e009560cf66b/tools/server/server-task.h"
+    }
+  ],
+  "attribution": [
+    {
+      "local": "LICENSE.upstream.txt",
+      "bytes": 1078,
+      "sha256": "94f29bbed6a22c35b992c5c6ebf0e7c92f13b836b90f36f461c9cf2f0f1d010d",
+      "permalink": "https://github.com/ggml-org/llama.cpp/blob/c212d25ad34ff1fdf775793cda07e009560cf66b/LICENSE"
+    }
+  ]
+}

@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Delivery dashboard | CydeWorks AI</title>
+  <link rel="stylesheet" href="/board.css">
+  <script type="module" src="/board.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to roadmap</a>
+  <header class="masthead">
+    <div class="brand"><span class="flag" aria-hidden="true"></span> CydeWorks AI</div>
+    <div id="feed" class="feed" role="status">Connecting to the status feed</div>
+  </header>
+  <main id="main">
+    <div class="intro">
+      <div><h1>Delivery dashboard</h1><p id="current">Reading roadmap status.</p></div>
+      <button id="refresh" type="button">Refresh</button>
+    </div>
+    <section class="progress-panel" aria-labelledby="progress-title">
+      <div class="rollup">
+        <div><h2 id="progress-title">Roadmap checks</h2><p id="progress-caption">Awaiting the first update.</p></div>
+        <div id="score" class="score">Pending</div>
+      </div>
+      <progress id="progress" aria-label="Verified roadmap checks"></progress>
+      <dl class="metrics">
+        <div><dt>Active</dt><dd id="active">Unavailable</dd></div>
+        <div><dt>Waiting</dt><dd id="waiting">Unavailable</dd></div>
+        <div><dt>Blocked</dt><dd id="blocked">Unavailable</dd></div>
+        <div><dt>Failed</dt><dd id="failed">Unavailable</dd></div>
+      </dl>
+    </section>
+    <div class="columns">
+      <section class="roadmap" aria-labelledby="roadmap-title">
+        <div class="section-head">
+          <h2 id="roadmap-title">Roadmap</h2>
+          <label for="filter">Show <select id="filter">
+            <option value="all">All checks</option><option value="active">Active</option><option value="blocked">Blocked</option>
+            <option value="failed">Failed</option><option value="waiting">Waiting</option><option value="verified">Verified</option>
+          </select></label>
+        </div>
+        <div id="packages"></div>
+      </section>
+      <aside>
+        <section class="panel" aria-labelledby="timing-title">
+          <h2 id="timing-title">Timing and health</h2>
+          <dl class="facts">
+            <dt>Dell preview</dt><dd id="preview">Checking</dd>
+            <dt>Last heartbeat</dt><dd id="heartbeat">Awaiting update</dd>
+            <dt>Last recorded change</dt><dd id="updated">Awaiting update</dd>
+            <dt>Elapsed since start</dt><dd id="elapsed">Unavailable</dd>
+            <dt>Measured delivery rate</dt><dd id="rate">Awaiting evidence</dd>
+            <dt>Remaining time and completion</dt><dd id="eta">Unavailable until the status feed responds.</dd>
+          </dl>
+        </section>
+        <section class="panel" aria-labelledby="activity-title">
+          <h2 id="activity-title">Activity</h2>
+          <ul id="activity" class="activity"></ul>
+        </section>
+      </aside>
+    </div>
+  </main>
+</body>
+</html>

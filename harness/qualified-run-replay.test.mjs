@@ -1,0 +1,61 @@
+import assert from 'node:assert/strict';
+import {mkdtemp, readFile, rm, writeFile} from 'node:fs/promises';
+import {tmpdir} from 'node:os';
+import {join} from 'node:path';
+import test from 'node:test';
+import {openClaimRegistry} from '../research/isolated-runner-20261118/durable-request-claims.mjs';
+import {inspectOwnedFixture, reserveOwnedFixture} from '../research/isolated-runner-20261118/owned-fixture-claim.mjs';
+import {approvedTwoFileScope} from '../research/isolated-runner-20261118/owned-qwen.mjs';
+
+async function stage(t) {
+  const scratch = await mkdtemp(join(tmpdir(), 'cydeworks-synthetic-'));
+  t.after(() => rm(scratch, {recursive: true}));
+  const input = {
+    registryPath: join(scratch, 'claims.sqlite'), journalPath: join(scratch, 'claim.jsonl'),
+    requestId: 'browser-synthetic-1', snapshot: approvedTwoFileScope(), baseRevision: '1'.repeat(40),
+    route: {identity: {modelSha256: '2'.repeat(64), serverSha256: '3'.repeat(64), workerSha256: '4'.repeat(64),
+      pid: 123, port: 16999, birthTicks: '1'}},
+  };
+  openClaimRegistry(input.registryPath, {initialize: true}).close();
+  const reservation = reserveOwnedFixture(input);
+  try {
+    reservation.recordWorker({nonce: reservation.nonce, bootId: 'test-boot', init: {pid: 57, start: '138'}});
+    reservation.journal.beginModelIntent(input.snapshot.promptDigest);
+  } catch (error) {
+    reservation.close();
+    throw error;
+  }
+  return {input, reservation};
+}
+
+test('explicit Stop with confirmed cleanup replays with an unknown model outcome', async t => {
+  const {input, reservation} = await stage(t);
+  try { reservation.recordInterruption({operatorStop: true, cleanup: 'verified'}); }
+  finally { reservation.close(); }
+  const saved = inspectOwnedFixture(input);
+  assert.equal(saved.outcome, 'stopped');
+  assert.equal(saved.terminal.cleanup, 'verified');
+  assert.equal(saved.terminal.modelOutcome, 'unknown');
+  assert.ok(Number.isFinite(saved.startedAt));
+  assert.ok(saved.terminal.finishedAt >= saved.startedAt);
+  assert.equal(reserveOwnedFixture(input).dispatchAuthorized, false);
+  const log = await readFile(input.journalPath, 'utf8');
+  await writeFile(input.journalPath, log.replace('"cleanup":"verified"', '"cleanup":"unknown"'));
+  assert.equal(inspectOwnedFixture(input).outcome, 'held');
+});
+
+test('workspace shutdown is not replayed as operator Stop even when cleanup is confirmed', async t => {
+  const {input,reservation}=await stage(t);
+  try { reservation.recordInterruption({operatorStop:false,cleanup:'verified'}); }
+  finally { reservation.close(); }
+  assert.equal(inspectOwnedFixture(input).outcome,'held');
+  assert.equal(reserveOwnedFixture(input).dispatchAuthorized,false);
+});
+
+test('an interrupted attempt without confirmed cleanup stays held on replay', async t => {
+  const {input, reservation} = await stage(t);
+  try { reservation.recordInterruption({operatorStop: true, cleanup: 'unknown'}); }
+  finally { reservation.close(); }
+  assert.equal(inspectOwnedFixture(input).outcome, 'held');
+  assert.equal(reserveOwnedFixture(input).dispatchAuthorized, false);
+});

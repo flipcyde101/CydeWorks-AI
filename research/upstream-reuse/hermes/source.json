@@ -1,0 +1,37 @@
+{
+  "repository": "NousResearch/hermes-agent",
+  "commit": "bb89ad1a6bbbdb72ba7108fcbabe2cfeb55f0f28",
+  "licenseFinding": "MIT",
+  "licenseUrl": "https://github.com/NousResearch/hermes-agent/blob/bb89ad1a6bbbdb72ba7108fcbabe2cfeb55f0f28/LICENSE",
+  "files": [
+    {
+      "path": "acp_adapter/edit_approval.py",
+      "bytes": 11981,
+      "sha256": "4ab96010af949e3e1ce2e7efdf6410dc4f21c35554d9705dabbd41adb9f4826b",
+      "local": "edit_approval.py.source",
+      "permalink": "https://github.com/NousResearch/hermes-agent/blob/bb89ad1a6bbbdb72ba7108fcbabe2cfeb55f0f28/acp_adapter/edit_approval.py"
+    },
+    {
+      "path": "agent/memory_manager.py",
+      "bytes": 53488,
+      "sha256": "1cd09049adf4c533e844f133a0b4a72bc3470ca741a4d97e23b5784e4decd476",
+      "local": "memory_manager.py.source",
+      "permalink": "https://github.com/NousResearch/hermes-agent/blob/bb89ad1a6bbbdb72ba7108fcbabe2cfeb55f0f28/agent/memory_manager.py"
+    },
+    {
+      "path": "tools/skills_tool.py",
+      "bytes": 43697,
+      "sha256": "492d1cc49f0f3e982aed98c8538d455988c06b376fb4560f473f6c1f602c3154",
+      "local": "skills_tool.py.source",
+      "permalink": "https://github.com/NousResearch/hermes-agent/blob/bb89ad1a6bbbdb72ba7108fcbabe2cfeb55f0f28/tools/skills_tool.py"
+    }
+  ],
+  "attribution": [
+    {
+      "local": "LICENSE.upstream.txt",
+      "bytes": 1070,
+      "sha256": "821556e6336796450ab852d375117b48a4887e71d255794fd6318d99982a5ab6",
+      "permalink": "https://github.com/NousResearch/hermes-agent/blob/bb89ad1a6bbbdb72ba7108fcbabe2cfeb55f0f28/LICENSE"
+    }
+  ]
+}

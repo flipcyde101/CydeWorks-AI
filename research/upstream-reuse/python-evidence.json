@@ -1,0 +1,134 @@
+{
+  "method": "Python AST inspection of pinned upstream text. Calls are syntactic references and classes are declarations.",
+  "files": [
+    {
+      "project": "hermes",
+      "path": "acp_adapter/edit_approval.py",
+      "digest": "4ab96010af949e3e1ce2e7efdf6410dc4f21c35554d9705dabbd41adb9f4826b",
+      "parsed": true,
+      "symbols": [
+        {
+          "name": "build_edit_proposal",
+          "start": 138,
+          "end": 142,
+          "calls": [
+            "builder",
+            "get"
+          ]
+        },
+        {
+          "name": "maybe_require_edit_approval",
+          "start": 211,
+          "end": 231,
+          "calls": [
+            "_denied",
+            "bool",
+            "build_edit_proposal",
+            "get",
+            "requester",
+            "warning"
+          ]
+        }
+      ]
+    },
+    {
+      "project": "hermes",
+      "path": "agent/memory_manager.py",
+      "digest": "1cd09049adf4c533e844f133a0b4a72bc3470ca741a4d97e23b5784e4decd476",
+      "parsed": true,
+      "symbols": [
+        {
+          "name": "MemoryManager",
+          "start": 201,
+          "end": 964,
+          "calls": []
+        }
+      ]
+    },
+    {
+      "project": "hermes",
+      "path": "tools/skills_tool.py",
+      "digest": "492d1cc49f0f3e982aed98c8538d455988c06b376fb4560f473f6c1f602c3154",
+      "parsed": true,
+      "symbols": [
+        {
+          "name": "skills_list",
+          "start": 305,
+          "end": 332,
+          "calls": [
+            "_is_skill_disabled",
+            "_json",
+            "_skills_dir",
+            "append",
+            "debug",
+            "discover_plugins",
+            "find_all_skills",
+            "get",
+            "get_plugin_manager",
+            "len",
+            "list_plugin_skill_metadata",
+            "mkdir",
+            "pop",
+            "skill_matches_platform",
+            "sort_skills",
+            "sorted",
+            "str",
+            "tool_error"
+          ]
+        }
+      ]
+    },
+    {
+      "project": "poe",
+      "path": "src/fastapi_poe/types.py",
+      "digest": "9204514399d7120fc96b2f9c802c2254b51370bb5a9b6008ae65fece474dd883",
+      "parsed": true,
+      "symbols": [
+        {
+          "name": "CostItem",
+          "start": 34,
+          "end": 58,
+          "calls": []
+        },
+        {
+          "name": "QueryRequest",
+          "start": 352,
+          "end": 433,
+          "calls": []
+        },
+        {
+          "name": "PartialResponse",
+          "start": 755,
+          "end": 817,
+          "calls": []
+        }
+      ]
+    },
+    {
+      "project": "xai",
+      "path": "src/xai_sdk/chat.py",
+      "digest": "ad19b6d49fa090f851c6f133ad6ec1ef5d48f83fe5ec2f1c9a12a07b4e3aa155",
+      "parsed": true,
+      "symbols": [
+        {
+          "name": "BaseClient",
+          "start": 38,
+          "end": 290,
+          "calls": []
+        },
+        {
+          "name": "_replay_tool_call_id",
+          "start": 293,
+          "end": 304,
+          "calls": []
+        },
+        {
+          "name": "BaseChat",
+          "start": 307,
+          "end": 677,
+          "calls": []
+        }
+      ]
+    }
+  ]
+}

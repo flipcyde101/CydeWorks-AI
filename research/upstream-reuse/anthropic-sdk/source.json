@@ -1,0 +1,23 @@
+{
+  "repository": "anthropics/anthropic-sdk-typescript",
+  "commit": "a58021f8a441529d6c6b418687442b359b9afc72",
+  "licenseFinding": "Apache-2.0",
+  "licenseUrl": "https://github.com/anthropics/anthropic-sdk-typescript/blob/a58021f8a441529d6c6b418687442b359b9afc72/LICENSE",
+  "files": [
+    {
+      "path": "src/lib/MessageStream.ts",
+      "bytes": 27352,
+      "sha256": "10306e17fc4c24b881ac4b2638d0cafe337c20da7a685106087edd1fbad5520e",
+      "local": "MessageStream.ts.source",
+      "permalink": "https://github.com/anthropics/anthropic-sdk-typescript/blob/a58021f8a441529d6c6b418687442b359b9afc72/src/lib/MessageStream.ts"
+    }
+  ],
+  "attribution": [
+    {
+      "local": "LICENSE.upstream.txt",
+      "bytes": 11345,
+      "sha256": "7fc343be7ec189b803c1872267cbaf0381b12ffdb22d972b8ea7b21b262ba563",
+      "permalink": "https://github.com/anthropics/anthropic-sdk-typescript/blob/a58021f8a441529d6c6b418687442b359b9afc72/LICENSE"
+    }
+  ]
+}

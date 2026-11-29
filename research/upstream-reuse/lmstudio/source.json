@@ -1,0 +1,23 @@
+{
+  "repository": "lmstudio-ai/lmstudio-js",
+  "commit": "2f8b0782e90bfa3b6760a2f1777a2a30ec7d560d",
+  "licenseFinding": "MIT",
+  "licenseUrl": "https://github.com/lmstudio-ai/lmstudio-js/blob/2f8b0782e90bfa3b6760a2f1777a2a30ec7d560d/LICENSE",
+  "files": [
+    {
+      "path": "packages/lms-client/src/llm/OngoingPrediction.ts",
+      "bytes": 6298,
+      "sha256": "ee8b00d30f303e12363a4742913052fb0a4367a1c656b87fa8629eeae8a8d298",
+      "local": "OngoingPrediction.ts.source",
+      "permalink": "https://github.com/lmstudio-ai/lmstudio-js/blob/2f8b0782e90bfa3b6760a2f1777a2a30ec7d560d/packages/lms-client/src/llm/OngoingPrediction.ts"
+    }
+  ],
+  "attribution": [
+    {
+      "local": "LICENSE.upstream.txt",
+      "bytes": 1073,
+      "sha256": "85f3989bd8264b6e758ed5efb7c04415c1b63abfa758b920a1c2e6acf8a3fc93",
+      "permalink": "https://github.com/lmstudio-ai/lmstudio-js/blob/2f8b0782e90bfa3b6760a2f1777a2a30ec7d560d/LICENSE"
+    }
+  ]
+}

@@ -1,0 +1,703 @@
+{
+  "schemaVersion": 1,
+  "method": "Read-only source inspection. Line anchors identify text at the pinned revision. A reference can be a declaration or a use.",
+  "files": [
+    {
+      "project": "t3",
+      "path": "apps/server/src/orchestration-v2/ProviderSessionTransitionPolicy.ts",
+      "sha256": "776d609b859a901a87de7161e7d170027a91a577645be8619c4a7a3cb5b259ec",
+      "sourceLines": 88,
+      "references": [
+        {
+          "symbol": "decideProviderSessionTransition",
+          "line": 32,
+          "url": "https://github.com/pingdotgg/t3code/blob/feee7863cacff6ec23abebf4e37616696ccb2b63/apps/server/src/orchestration-v2/ProviderSessionTransitionPolicy.ts#L32"
+        },
+        {
+          "symbol": "continuationCompatible",
+          "line": 46,
+          "url": "https://github.com/pingdotgg/t3code/blob/feee7863cacff6ec23abebf4e37616696ccb2b63/apps/server/src/orchestration-v2/ProviderSessionTransitionPolicy.ts#L46"
+        },
+        {
+          "symbol": "restart_and_resume",
+          "line": 15,
+          "url": "https://github.com/pingdotgg/t3code/blob/feee7863cacff6ec23abebf4e37616696ccb2b63/apps/server/src/orchestration-v2/ProviderSessionTransitionPolicy.ts#L15"
+        }
+      ]
+    },
+    {
+      "project": "t3",
+      "path": "packages/shared/src/terminalOutput.ts",
+      "sha256": "f4c6fef6a40514e468db52c419212a8416bf333b399a31fb6025ef5f4db5aa1b",
+      "sourceLines": 967,
+      "references": [
+        {
+          "symbol": "appendTerminalOutput",
+          "line": 688,
+          "url": "https://github.com/pingdotgg/t3code/blob/feee7863cacff6ec23abebf4e37616696ccb2b63/packages/shared/src/terminalOutput.ts#L688"
+        },
+        {
+          "symbol": "terminalOutputResumeText",
+          "line": 743,
+          "url": "https://github.com/pingdotgg/t3code/blob/feee7863cacff6ec23abebf4e37616696ccb2b63/packages/shared/src/terminalOutput.ts#L743"
+        },
+        {
+          "symbol": "terminalOutputSpans",
+          "line": 925,
+          "url": "https://github.com/pingdotgg/t3code/blob/feee7863cacff6ec23abebf4e37616696ccb2b63/packages/shared/src/terminalOutput.ts#L925"
+        }
+      ]
+    },
+    {
+      "project": "t3",
+      "path": "apps/server/src/orchestration-v2/CommandReceiptStore.ts",
+      "sha256": "86f56d772bc18edb50e87db16b6f4892726ed709a01f6197879f5d6ab3773907",
+      "sourceLines": 202,
+      "references": [
+        {
+          "symbol": "CommandReceiptStore",
+          "line": 10,
+          "url": "https://github.com/pingdotgg/t3code/blob/feee7863cacff6ec23abebf4e37616696ccb2b63/apps/server/src/orchestration-v2/CommandReceiptStore.ts#L10"
+        },
+        {
+          "symbol": "receipt",
+          "line": 18,
+          "url": "https://github.com/pingdotgg/t3code/blob/feee7863cacff6ec23abebf4e37616696ccb2b63/apps/server/src/orchestration-v2/CommandReceiptStore.ts#L18"
+        }
+      ]
+    },
+    {
+      "project": "t3",
+      "path": "apps/server/src/orchestration-v2/CheckpointService.ts",
+      "sha256": "c3324afdb2eb03b75201ceb820e49621601a58a3fba7b6dd581c273817e135e8",
+      "sourceLines": 1190,
+      "references": [
+        {
+          "symbol": "CheckpointService",
+          "line": 108,
+          "url": "https://github.com/pingdotgg/t3code/blob/feee7863cacff6ec23abebf4e37616696ccb2b63/apps/server/src/orchestration-v2/CheckpointService.ts#L108"
+        },
+        {
+          "symbol": "capture",
+          "line": 38,
+          "url": "https://github.com/pingdotgg/t3code/blob/feee7863cacff6ec23abebf4e37616696ccb2b63/apps/server/src/orchestration-v2/CheckpointService.ts#L38"
+        },
+        {
+          "symbol": "restore",
+          "line": 91,
+          "url": "https://github.com/pingdotgg/t3code/blob/feee7863cacff6ec23abebf4e37616696ccb2b63/apps/server/src/orchestration-v2/CheckpointService.ts#L91"
+        }
+      ]
+    },
+    {
+      "project": "t3",
+      "path": "apps/server/src/orchestration-v2/ProviderRuntimeRecoveryService.ts",
+      "sha256": "bafc47d87fe796edf36f0a04178a8fbffd634e823b6c7bb39c6d1d25f31cdd63",
+      "sourceLines": 1251,
+      "references": [
+        {
+          "symbol": "ProviderRuntimeRecoveryService",
+          "line": 80,
+          "url": "https://github.com/pingdotgg/t3code/blob/feee7863cacff6ec23abebf4e37616696ccb2b63/apps/server/src/orchestration-v2/ProviderRuntimeRecoveryService.ts#L80"
+        },
+        {
+          "symbol": "checkpoint",
+          "line": 267,
+          "url": "https://github.com/pingdotgg/t3code/blob/feee7863cacff6ec23abebf4e37616696ccb2b63/apps/server/src/orchestration-v2/ProviderRuntimeRecoveryService.ts#L267"
+        },
+        {
+          "symbol": "pending",
+          "line": 108,
+          "url": "https://github.com/pingdotgg/t3code/blob/feee7863cacff6ec23abebf4e37616696ccb2b63/apps/server/src/orchestration-v2/ProviderRuntimeRecoveryService.ts#L108"
+        }
+      ]
+    },
+    {
+      "project": "t3",
+      "path": "apps/server/src/orchestration-v2/ProviderSessionTransitionPolicy.test.ts",
+      "sha256": "f60bb12885f2497fcd314ab24f263d91e4a8b42647d0c56bde8c228ddf5a877c",
+      "sourceLines": 103,
+      "references": [
+        {
+          "symbol": "decideProviderSessionTransition",
+          "line": 4,
+          "url": "https://github.com/pingdotgg/t3code/blob/feee7863cacff6ec23abebf4e37616696ccb2b63/apps/server/src/orchestration-v2/ProviderSessionTransitionPolicy.test.ts#L4"
+        },
+        {
+          "symbol": "restart_and_resume",
+          "line": 52,
+          "url": "https://github.com/pingdotgg/t3code/blob/feee7863cacff6ec23abebf4e37616696ccb2b63/apps/server/src/orchestration-v2/ProviderSessionTransitionPolicy.test.ts#L52"
+        },
+        {
+          "symbol": "create_with_handoff",
+          "line": 77,
+          "url": "https://github.com/pingdotgg/t3code/blob/feee7863cacff6ec23abebf4e37616696ccb2b63/apps/server/src/orchestration-v2/ProviderSessionTransitionPolicy.test.ts#L77"
+        }
+      ]
+    },
+    {
+      "project": "t3",
+      "path": "apps/web/src/components/ThreadTerminalDrawer.tsx",
+      "sha256": "74e19805294a7751809c5b75ec4dff0aa22bcc1db7ea8f36303698b7ead62eb5",
+      "sourceLines": 2004,
+      "references": [
+        {
+          "symbol": "writeTerminalOutputUpdate",
+          "line": 163,
+          "url": "https://github.com/pingdotgg/t3code/blob/feee7863cacff6ec23abebf4e37616696ccb2b63/apps/web/src/components/ThreadTerminalDrawer.tsx#L163"
+        },
+        {
+          "symbol": "synchronizeTerminalOutput",
+          "line": 177,
+          "url": "https://github.com/pingdotgg/t3code/blob/feee7863cacff6ec23abebf4e37616696ccb2b63/apps/web/src/components/ThreadTerminalDrawer.tsx#L177"
+        },
+        {
+          "symbol": "canOperateTerminal",
+          "line": 527,
+          "url": "https://github.com/pingdotgg/t3code/blob/feee7863cacff6ec23abebf4e37616696ccb2b63/apps/web/src/components/ThreadTerminalDrawer.tsx#L527"
+        }
+      ]
+    },
+    {
+      "project": "herdr-core",
+      "path": "crates/herdr-core/src/attach.rs",
+      "sha256": "21788dc19f17fa8f8c7dc0df4653b3c3029fa42e7b40434fd50c85b05647c66f",
+      "sourceLines": 450,
+      "references": [
+        {
+          "symbol": "pub fn run",
+          "line": 167,
+          "url": "https://github.com/herdrdev/herdr-core/blob/300a455b8cfa91f8f068b49bb9d78b94d3bd4f0e/crates/herdr-core/src/attach.rs#L167"
+        },
+        {
+          "symbol": "find_detach",
+          "line": 33,
+          "url": "https://github.com/herdrdev/herdr-core/blob/300a455b8cfa91f8f068b49bb9d78b94d3bd4f0e/crates/herdr-core/src/attach.rs#L33"
+        },
+        {
+          "symbol": "observe",
+          "line": 167,
+          "url": "https://github.com/herdrdev/herdr-core/blob/300a455b8cfa91f8f068b49bb9d78b94d3bd4f0e/crates/herdr-core/src/attach.rs#L167"
+        }
+      ]
+    },
+    {
+      "project": "herdr-desktop",
+      "path": "src/terminal.rs",
+      "sha256": "0a7d1dc8e7520917c968291063a839ebd08d15ae0639b8ab80031b1bac42d43b",
+      "sourceLines": 5041,
+      "references": [
+        {
+          "symbol": "ScrollMetrics",
+          "line": 88,
+          "url": "https://github.com/herdrdev/herdr-app/blob/fa1f9523818fea6dc174c70e1b897e6c19460140/src/terminal.rs#L88"
+        },
+        {
+          "symbol": "scroll",
+          "line": 75,
+          "url": "https://github.com/herdrdev/herdr-app/blob/fa1f9523818fea6dc174c70e1b897e6c19460140/src/terminal.rs#L75"
+        },
+        {
+          "symbol": "input",
+          "line": 11,
+          "url": "https://github.com/herdrdev/herdr-app/blob/fa1f9523818fea6dc174c70e1b897e6c19460140/src/terminal.rs#L11"
+        }
+      ]
+    },
+    {
+      "project": "hermes",
+      "path": "acp_adapter/edit_approval.py",
+      "sha256": "4ab96010af949e3e1ce2e7efdf6410dc4f21c35554d9705dabbd41adb9f4826b",
+      "sourceLines": 278,
+      "references": [
+        {
+          "symbol": "class EditProposal",
+          "line": 25,
+          "url": "https://github.com/NousResearch/hermes-agent/blob/bb89ad1a6bbbdb72ba7108fcbabe2cfeb55f0f28/acp_adapter/edit_approval.py#L25"
+        },
+        {
+          "symbol": "def build_edit_proposal",
+          "line": 138,
+          "url": "https://github.com/NousResearch/hermes-agent/blob/bb89ad1a6bbbdb72ba7108fcbabe2cfeb55f0f28/acp_adapter/edit_approval.py#L138"
+        },
+        {
+          "symbol": "def make_acp_edit_approval_requester",
+          "line": 249,
+          "url": "https://github.com/NousResearch/hermes-agent/blob/bb89ad1a6bbbdb72ba7108fcbabe2cfeb55f0f28/acp_adapter/edit_approval.py#L249"
+        }
+      ]
+    },
+    {
+      "project": "hermes",
+      "path": "agent/memory_manager.py",
+      "sha256": "1cd09049adf4c533e844f133a0b4a72bc3470ca741a4d97e23b5784e4decd476",
+      "sourceLines": 964,
+      "references": [
+        {
+          "symbol": "class MemoryManager",
+          "line": 201,
+          "url": "https://github.com/NousResearch/hermes-agent/blob/bb89ad1a6bbbdb72ba7108fcbabe2cfeb55f0f28/agent/memory_manager.py#L201"
+        },
+        {
+          "symbol": "prefetch",
+          "line": 44,
+          "url": "https://github.com/NousResearch/hermes-agent/blob/bb89ad1a6bbbdb72ba7108fcbabe2cfeb55f0f28/agent/memory_manager.py#L44"
+        }
+      ]
+    },
+    {
+      "project": "hermes",
+      "path": "tools/skills_tool.py",
+      "sha256": "492d1cc49f0f3e982aed98c8538d455988c06b376fb4560f473f6c1f602c3154",
+      "sourceLines": 807,
+      "references": [
+        {
+          "symbol": "clear_skills_cache",
+          "line": 44,
+          "url": "https://github.com/NousResearch/hermes-agent/blob/bb89ad1a6bbbdb72ba7108fcbabe2cfeb55f0f28/tools/skills_tool.py#L44"
+        },
+        {
+          "symbol": "def skills_list",
+          "line": 305,
+          "url": "https://github.com/NousResearch/hermes-agent/blob/bb89ad1a6bbbdb72ba7108fcbabe2cfeb55f0f28/tools/skills_tool.py#L305"
+        },
+        {
+          "symbol": "skill_view",
+          "line": 4,
+          "url": "https://github.com/NousResearch/hermes-agent/blob/bb89ad1a6bbbdb72ba7108fcbabe2cfeb55f0f28/tools/skills_tool.py#L4"
+        }
+      ]
+    },
+    {
+      "project": "opencode",
+      "path": "packages/core/src/session/prompt.ts",
+      "sha256": "e829ad71c25cb43f48935245bf797bde6e3a490b4217cade2e99cb158db59c3d",
+      "sourceLines": 252,
+      "references": [
+        {
+          "symbol": "SessionPrompt.prepare",
+          "line": 34,
+          "url": "https://github.com/anomalyco/opencode/blob/2002026a120fc2da9e1b35ab3337a1273c263d70/packages/core/src/session/prompt.ts#L34"
+        }
+      ]
+    },
+    {
+      "project": "opencode",
+      "path": "packages/core/src/session/revert.ts",
+      "sha256": "f26fa15d9267f1559f2aa3a205a29af19061ac04fd3133aef721122e40a2f107",
+      "sourceLines": 112,
+      "references": [
+        {
+          "symbol": "SessionRevert.stage",
+          "line": 22,
+          "url": "https://github.com/anomalyco/opencode/blob/2002026a120fc2da9e1b35ab3337a1273c263d70/packages/core/src/session/revert.ts#L22"
+        }
+      ]
+    },
+    {
+      "project": "opencode",
+      "path": "packages/core/src/permission/saved.ts",
+      "sha256": "848367e039e6eec2eab1d12019d28b7978554862ff981ac4d2eb82e096680958",
+      "sourceLines": 140,
+      "references": [
+        {
+          "symbol": "PermissionSaved",
+          "line": 1,
+          "url": "https://github.com/anomalyco/opencode/blob/2002026a120fc2da9e1b35ab3337a1273c263d70/packages/core/src/permission/saved.ts#L1"
+        }
+      ]
+    },
+    {
+      "project": "opencode",
+      "path": "packages/core/src/worktree/strategies.ts",
+      "sha256": "55b5ad3c06939566417b44ec0c0fbadda8313f2aa44ae01967ff841dcbae3cee",
+      "sourceLines": 74,
+      "references": [
+        {
+          "symbol": "WorktreeStrategies",
+          "line": 1,
+          "url": "https://github.com/anomalyco/opencode/blob/2002026a120fc2da9e1b35ab3337a1273c263d70/packages/core/src/worktree/strategies.ts#L1"
+        },
+        {
+          "symbol": "Service",
+          "line": 40,
+          "url": "https://github.com/anomalyco/opencode/blob/2002026a120fc2da9e1b35ab3337a1273c263d70/packages/core/src/worktree/strategies.ts#L40"
+        }
+      ]
+    },
+    {
+      "project": "deepseek",
+      "path": "packages/llm/token-meter/src/turn-usage.ts",
+      "sha256": "5fcf1d4099616a221f9368c3148ca8ea0121e9e50cd3ebc5daefa004137fb6bd",
+      "sourceLines": 274,
+      "references": [
+        {
+          "symbol": "deriveTurnTokenUsage",
+          "line": 178,
+          "url": "https://github.com/deepseek-ai/deepseek-harness/blob/4b399c39a6d1479cd84ca591b4d7c88e24d38a96/packages/llm/token-meter/src/turn-usage.ts#L178"
+        },
+        {
+          "symbol": "normalizeUsage",
+          "line": 81,
+          "url": "https://github.com/deepseek-ai/deepseek-harness/blob/4b399c39a6d1479cd84ca591b4d7c88e24d38a96/packages/llm/token-meter/src/turn-usage.ts#L81"
+        },
+        {
+          "symbol": "llm/retry-started",
+          "line": 218,
+          "url": "https://github.com/deepseek-ai/deepseek-harness/blob/4b399c39a6d1479cd84ca591b4d7c88e24d38a96/packages/llm/token-meter/src/turn-usage.ts#L218"
+        }
+      ]
+    },
+    {
+      "project": "paperclip",
+      "path": "server/src/services/approvals.ts",
+      "sha256": "5996741d78d0b8b7257250e62c851704d07ca443962d8bdd962eba6cd262f023",
+      "sourceLines": 207,
+      "references": [
+        {
+          "symbol": "approvalRecords",
+          "line": 15,
+          "url": "https://github.com/paperclipai/paperclip/blob/4434d12e2f9e3ab026fb55978d3cbc06e9c1fd18/server/src/services/approvals.ts#L15"
+        },
+        {
+          "symbol": "approvalService",
+          "line": 173,
+          "url": "https://github.com/paperclipai/paperclip/blob/4434d12e2f9e3ab026fb55978d3cbc06e9c1fd18/server/src/services/approvals.ts#L173"
+        }
+      ]
+    },
+    {
+      "project": "paperclip",
+      "path": "server/src/services/costs.ts",
+      "sha256": "4d28ba9cec1811a4fc4d9b59f9ce5d0963be1fab3b2376bc1b6ad613b1986fb5",
+      "sourceLines": 689,
+      "references": [
+        {
+          "symbol": "costService",
+          "line": 142,
+          "url": "https://github.com/paperclipai/paperclip/blob/4434d12e2f9e3ab026fb55978d3cbc06e9c1fd18/server/src/services/costs.ts#L142"
+        },
+        {
+          "symbol": "transaction",
+          "line": 10,
+          "url": "https://github.com/paperclipai/paperclip/blob/4434d12e2f9e3ab026fb55978d3cbc06e9c1fd18/server/src/services/costs.ts#L10"
+        }
+      ]
+    },
+    {
+      "project": "paperclip",
+      "path": "server/src/services/budgets.ts",
+      "sha256": "9e965b3e5bc38a0645b8689fd8d07f6093c0a58b75b5c69d8b06f481f4d11984",
+      "sourceLines": 1405,
+      "references": [
+        {
+          "symbol": "budgetService",
+          "line": 353,
+          "url": "https://github.com/paperclipai/paperclip/blob/4434d12e2f9e3ab026fb55978d3cbc06e9c1fd18/server/src/services/budgets.ts#L353"
+        },
+        {
+          "symbol": "budget",
+          "line": 1,
+          "url": "https://github.com/paperclipai/paperclip/blob/4434d12e2f9e3ab026fb55978d3cbc06e9c1fd18/server/src/services/budgets.ts#L1"
+        },
+        {
+          "symbol": "policy",
+          "line": 69,
+          "url": "https://github.com/paperclipai/paperclip/blob/4434d12e2f9e3ab026fb55978d3cbc06e9c1fd18/server/src/services/budgets.ts#L69"
+        }
+      ]
+    },
+    {
+      "project": "openclaw",
+      "path": "src/gateway/server-methods/agent-expected-session.ts",
+      "sha256": "3cfa834d097361496f6e6b0fd6c923435abc28a5cd3a6c07693e74faa05759c0",
+      "sourceLines": 110,
+      "references": [
+        {
+          "symbol": "assertExpectedExistingSession",
+          "line": 73,
+          "url": "https://github.com/openclaw/openclaw/blob/d16017cae3475337964d4dca64bb0b125a1981aa/src/gateway/server-methods/agent-expected-session.ts#L73"
+        },
+        {
+          "symbol": "validateExpectedExistingSessionTarget",
+          "line": 56,
+          "url": "https://github.com/openclaw/openclaw/blob/d16017cae3475337964d4dca64bb0b125a1981aa/src/gateway/server-methods/agent-expected-session.ts#L56"
+        },
+        {
+          "symbol": "consumeExpectedSessionWorkAdmission",
+          "line": 88,
+          "url": "https://github.com/openclaw/openclaw/blob/d16017cae3475337964d4dca64bb0b125a1981aa/src/gateway/server-methods/agent-expected-session.ts#L88"
+        }
+      ]
+    },
+    {
+      "project": "bot-hq",
+      "path": "server/src/agent/subagents.ts",
+      "sha256": "bbe91df788588453c00d28c5baa913e6b91db1968b11afa67f1915e5b0c3abcc",
+      "sourceLines": 57,
+      "references": [
+        {
+          "symbol": "createSubagent",
+          "line": 18,
+          "url": "https://github.com/nickvasilescu/bot-hq/blob/4b81dfc3c354d12450afbba6fda48be93b220917/server/src/agent/subagents.ts#L18"
+        },
+        {
+          "symbol": "listSubagents",
+          "line": 36,
+          "url": "https://github.com/nickvasilescu/bot-hq/blob/4b81dfc3c354d12450afbba6fda48be93b220917/server/src/agent/subagents.ts#L36"
+        }
+      ]
+    },
+    {
+      "project": "llama-cpp",
+      "path": "tools/server/server-task.h",
+      "sha256": "5069a7e6fe257eaa7f35be30fe689e9ed4db1c1f51f4f3bdbe0ba238e79ee227",
+      "sourceLines": 699,
+      "references": [
+        {
+          "symbol": "server_task_type",
+          "line": 16,
+          "url": "https://github.com/ggml-org/llama.cpp/blob/c212d25ad34ff1fdf775793cda07e009560cf66b/tools/server/server-task.h#L16"
+        },
+        {
+          "symbol": "cancelled",
+          "line": 567,
+          "url": "https://github.com/ggml-org/llama.cpp/blob/c212d25ad34ff1fdf775793cda07e009560cf66b/tools/server/server-task.h#L567"
+        },
+        {
+          "symbol": "server_task",
+          "line": 16,
+          "url": "https://github.com/ggml-org/llama.cpp/blob/c212d25ad34ff1fdf775793cda07e009560cf66b/tools/server/server-task.h#L16"
+        }
+      ]
+    },
+    {
+      "project": "ollama",
+      "path": "server/sched.go",
+      "sha256": "2f36365ced6a811e601509909887080f296b88166f8506d538c9dc6ae026e550",
+      "sourceLines": 1853,
+      "references": [
+        {
+          "symbol": "InitScheduler",
+          "line": 122,
+          "url": "https://github.com/ollama/ollama/blob/318ee284aa3b5558de57efefff730ea33c4a9bef/server/sched.go#L122"
+        },
+        {
+          "symbol": "loadedModelsForName",
+          "line": 83,
+          "url": "https://github.com/ollama/ollama/blob/318ee284aa3b5558de57efefff730ea33c4a9bef/server/sched.go#L83"
+        }
+      ]
+    },
+    {
+      "project": "codex",
+      "path": "codex-rs/app-server/src/request_processors/thread_resume_redaction.rs",
+      "sha256": "2649c84f29e187273708732d4610007ac03105406d298652b76aa585fc2de1d9",
+      "sourceLines": 268,
+      "references": [
+        {
+          "symbol": "redact_thread_resume_payloads",
+          "line": 15,
+          "url": "https://github.com/openai/codex/blob/598083ae586954aa11edc8e8224a33ea878445ed/codex-rs/app-server/src/request_processors/thread_resume_redaction.rs#L15"
+        },
+        {
+          "symbol": "redacts_mcp_success_result_and_removes_image_generation",
+          "line": 72,
+          "url": "https://github.com/openai/codex/blob/598083ae586954aa11edc8e8224a33ea878445ed/codex-rs/app-server/src/request_processors/thread_resume_redaction.rs#L72"
+        }
+      ]
+    },
+    {
+      "project": "gemini-cli",
+      "path": "packages/cli/src/ui/hooks/useSessionResume.ts",
+      "sha256": "2e02861daeda3e76056179d3beb2b5f36e32f3a3ff1ef68408e8131f291f3fa0",
+      "sourceLines": 138,
+      "references": [
+        {
+          "symbol": "useSessionResume",
+          "line": 37,
+          "url": "https://github.com/google-gemini/gemini-cli/blob/eecccfcd5aff25de5e78135ca20f7abe3f566955/packages/cli/src/ui/hooks/useSessionResume.ts#L37"
+        },
+        {
+          "symbol": "resume",
+          "line": 28,
+          "url": "https://github.com/google-gemini/gemini-cli/blob/eecccfcd5aff25de5e78135ca20f7abe3f566955/packages/cli/src/ui/hooks/useSessionResume.ts#L28"
+        }
+      ]
+    },
+    {
+      "project": "qwen-code",
+      "path": "packages/core/src/core/loggingContentGenerator/context-usage-snapshot.ts",
+      "sha256": "403611d87071a6deec4ac9b228bd0b13f8e2b811a7b396babfe457b2263dcfd5",
+      "sourceLines": 317,
+      "references": [
+        {
+          "symbol": "createContextUsageSnapshot",
+          "line": 251,
+          "url": "https://github.com/QwenLM/qwen-code/blob/56c15cf50286ff55f886d4375a46a362bef806d3/packages/core/src/core/loggingContentGenerator/context-usage-snapshot.ts#L251"
+        },
+        {
+          "symbol": "estimateToolCategories",
+          "line": 83,
+          "url": "https://github.com/QwenLM/qwen-code/blob/56c15cf50286ff55f886d4375a46a362bef806d3/packages/core/src/core/loggingContentGenerator/context-usage-snapshot.ts#L83"
+        }
+      ]
+    },
+    {
+      "project": "anthropic-sdk",
+      "path": "src/lib/MessageStream.ts",
+      "sha256": "10306e17fc4c24b881ac4b2638d0cafe337c20da7a685106087edd1fbad5520e",
+      "sourceLines": 812,
+      "references": [
+        {
+          "symbol": "class MessageStream",
+          "line": 56,
+          "url": "https://github.com/anthropics/anthropic-sdk-typescript/blob/a58021f8a441529d6c6b418687442b359b9afc72/src/lib/MessageStream.ts#L56"
+        },
+        {
+          "symbol": "abort",
+          "line": 41,
+          "url": "https://github.com/anthropics/anthropic-sdk-typescript/blob/a58021f8a441529d6c6b418687442b359b9afc72/src/lib/MessageStream.ts#L41"
+        },
+        {
+          "symbol": "finalMessage",
+          "line": 39,
+          "url": "https://github.com/anthropics/anthropic-sdk-typescript/blob/a58021f8a441529d6c6b418687442b359b9afc72/src/lib/MessageStream.ts#L39"
+        }
+      ]
+    },
+    {
+      "project": "google-genai",
+      "path": "src/chats.ts",
+      "sha256": "ec2200957d4c95fb4a360261ddc835a0afc3f5548f70a86ea4a7aa0b1be359f8",
+      "sourceLines": 366,
+      "references": [
+        {
+          "symbol": "class Chats",
+          "line": 101,
+          "url": "https://github.com/googleapis/js-genai/blob/4013660c2f772027a3ef06f2143ea1bcb2af35e3/src/chats.ts#L101"
+        },
+        {
+          "symbol": "class Chat",
+          "line": 101,
+          "url": "https://github.com/googleapis/js-genai/blob/4013660c2f772027a3ef06f2143ea1bcb2af35e3/src/chats.ts#L101"
+        },
+        {
+          "symbol": "sendMessageStream",
+          "line": 179,
+          "url": "https://github.com/googleapis/js-genai/blob/4013660c2f772027a3ef06f2143ea1bcb2af35e3/src/chats.ts#L179"
+        }
+      ]
+    },
+    {
+      "project": "openrouter",
+      "path": "src/models/providerpreferences.ts",
+      "sha256": "e5d981be8149c62448bf6265f0fd489e3c110856701070ec52ebaefa240267fe",
+      "sourceLines": 323,
+      "references": [
+        {
+          "symbol": "ProviderPreferences",
+          "line": 55,
+          "url": "https://github.com/OpenRouterTeam/typescript-sdk/blob/3ff4953c6f9a09a74496608cccfcbbdc40ca1f3f/src/models/providerpreferences.ts#L55"
+        },
+        {
+          "symbol": "allowFallbacks",
+          "line": 103,
+          "url": "https://github.com/OpenRouterTeam/typescript-sdk/blob/3ff4953c6f9a09a74496608cccfcbbdc40ca1f3f/src/models/providerpreferences.ts#L103"
+        },
+        {
+          "symbol": "dataCollection",
+          "line": 112,
+          "url": "https://github.com/OpenRouterTeam/typescript-sdk/blob/3ff4953c6f9a09a74496608cccfcbbdc40ca1f3f/src/models/providerpreferences.ts#L112"
+        }
+      ]
+    },
+    {
+      "project": "librechat",
+      "path": "client/src/components/Chat/Menus/Endpoints/ModelSelector.tsx",
+      "sha256": "d2aab9146e9c1b6c90aa1388f4ddeda6e86c164d4c0a5634628c8695fc424bf3",
+      "sourceLines": 151,
+      "references": [
+        {
+          "symbol": "function ModelSelector",
+          "line": 27,
+          "url": "https://github.com/danny-avila/LibreChat/blob/4700c44eb77c142b4f9f8b87476924f22890eb39/client/src/components/Chat/Menus/Endpoints/ModelSelector.tsx#L27"
+        },
+        {
+          "symbol": "endpoint",
+          "line": 37,
+          "url": "https://github.com/danny-avila/LibreChat/blob/4700c44eb77c142b4f9f8b87476924f22890eb39/client/src/components/Chat/Menus/Endpoints/ModelSelector.tsx#L37"
+        },
+        {
+          "symbol": "filter",
+          "line": 119,
+          "url": "https://github.com/danny-avila/LibreChat/blob/4700c44eb77c142b4f9f8b87476924f22890eb39/client/src/components/Chat/Menus/Endpoints/ModelSelector.tsx#L119"
+        }
+      ]
+    },
+    {
+      "project": "poe",
+      "path": "src/fastapi_poe/types.py",
+      "sha256": "9204514399d7120fc96b2f9c802c2254b51370bb5a9b6008ae65fece474dd883",
+      "sourceLines": 865,
+      "references": [
+        {
+          "symbol": "class CostItem",
+          "line": 34,
+          "url": "https://github.com/poe-platform/fastapi_poe/blob/41ffd02e16f27ca22cb784fbe12eb4ec50a76ce2/src/fastapi_poe/types.py#L34"
+        },
+        {
+          "symbol": "class PartialResponse",
+          "line": 755,
+          "url": "https://github.com/poe-platform/fastapi_poe/blob/41ffd02e16f27ca22cb784fbe12eb4ec50a76ce2/src/fastapi_poe/types.py#L755"
+        },
+        {
+          "symbol": "class QueryRequest",
+          "line": 352,
+          "url": "https://github.com/poe-platform/fastapi_poe/blob/41ffd02e16f27ca22cb784fbe12eb4ec50a76ce2/src/fastapi_poe/types.py#L352"
+        }
+      ]
+    },
+    {
+      "project": "lmstudio",
+      "path": "packages/lms-client/src/llm/OngoingPrediction.ts",
+      "sha256": "ee8b00d30f303e12363a4742913052fb0a4367a1c656b87fa8629eeae8a8d298",
+      "sourceLines": 184,
+      "references": [
+        {
+          "symbol": "class OngoingPrediction",
+          "line": 43,
+          "url": "https://github.com/lmstudio-ai/lmstudio-js/blob/2f8b0782e90bfa3b6760a2f1777a2a30ec7d560d/packages/lms-client/src/llm/OngoingPrediction.ts#L43"
+        },
+        {
+          "symbol": "async cancel",
+          "line": 181,
+          "url": "https://github.com/lmstudio-ai/lmstudio-js/blob/2f8b0782e90bfa3b6760a2f1777a2a30ec7d560d/packages/lms-client/src/llm/OngoingPrediction.ts#L181"
+        }
+      ]
+    },
+    {
+      "project": "xai",
+      "path": "src/xai_sdk/chat.py",
+      "sha256": "ad19b6d49fa090f851c6f133ad6ec1ef5d48f83fe5ec2f1c9a12a07b4e3aa155",
+      "sourceLines": 1571,
+      "references": [
+        {
+          "symbol": "class BaseChat",
+          "line": 307,
+          "url": "https://github.com/xai-org/xai-sdk-python/blob/884ba42c74408c37eddcc8092e0299dbd8dd38ac/src/xai_sdk/chat.py#L307"
+        },
+        {
+          "symbol": "_replay_tool_call_id",
+          "line": 293,
+          "url": "https://github.com/xai-org/xai-sdk-python/blob/884ba42c74408c37eddcc8092e0299dbd8dd38ac/src/xai_sdk/chat.py#L293"
+        },
+        {
+          "symbol": "response",
+          "line": 65,
+          "url": "https://github.com/xai-org/xai-sdk-python/blob/884ba42c74408c37eddcc8092e0299dbd8dd38ac/src/xai_sdk/chat.py#L65"
+        }
+      ]
+    }
+  ]
+}

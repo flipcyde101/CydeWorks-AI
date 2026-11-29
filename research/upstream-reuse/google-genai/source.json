@@ -1,0 +1,23 @@
+{
+  "repository": "googleapis/js-genai",
+  "commit": "4013660c2f772027a3ef06f2143ea1bcb2af35e3",
+  "licenseFinding": "Apache-2.0",
+  "licenseUrl": "https://github.com/googleapis/js-genai/blob/4013660c2f772027a3ef06f2143ea1bcb2af35e3/LICENSE",
+  "files": [
+    {
+      "path": "src/chats.ts",
+      "bytes": 11580,
+      "sha256": "ec2200957d4c95fb4a360261ddc835a0afc3f5548f70a86ea4a7aa0b1be359f8",
+      "local": "chats.ts.source",
+      "permalink": "https://github.com/googleapis/js-genai/blob/4013660c2f772027a3ef06f2143ea1bcb2af35e3/src/chats.ts"
+    }
+  ],
+  "attribution": [
+    {
+      "local": "LICENSE.upstream.txt",
+      "bytes": 11358,
+      "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+      "permalink": "https://github.com/googleapis/js-genai/blob/4013660c2f772027a3ef06f2143ea1bcb2af35e3/LICENSE"
+    }
+  ]
+}

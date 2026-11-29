@@ -1,0 +1,23 @@
+{
+  "repository": "poe-platform/fastapi_poe",
+  "commit": "41ffd02e16f27ca22cb784fbe12eb4ec50a76ce2",
+  "licenseFinding": "Apache-2.0",
+  "licenseUrl": "https://github.com/poe-platform/fastapi_poe/blob/41ffd02e16f27ca22cb784fbe12eb4ec50a76ce2/LICENSE",
+  "files": [
+    {
+      "path": "src/fastapi_poe/types.py",
+      "bytes": 27224,
+      "sha256": "9204514399d7120fc96b2f9c802c2254b51370bb5a9b6008ae65fece474dd883",
+      "local": "types.py.source",
+      "permalink": "https://github.com/poe-platform/fastapi_poe/blob/41ffd02e16f27ca22cb784fbe12eb4ec50a76ce2/src/fastapi_poe/types.py"
+    }
+  ],
+  "attribution": [
+    {
+      "local": "LICENSE.upstream.txt",
+      "bytes": 11357,
+      "sha256": "c71d239df91726fc519c6eb72d318ec65820627232b2f796219e87dcf35d0ab4",
+      "permalink": "https://github.com/poe-platform/fastapi_poe/blob/41ffd02e16f27ca22cb784fbe12eb4ec50a76ce2/LICENSE"
+    }
+  ]
+}
