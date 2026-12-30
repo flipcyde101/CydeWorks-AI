@@ -1,4 +1,4 @@
-# CydeWorks AI local workspace
+# CydeForge local workspace
 
 **Your AI. Your agents. Your work.**
 
@@ -28,7 +28,7 @@ Terminal source update, 2026-11-16: control commands now require an attempt ID a
 
 ## Earlier preview checkpoints and operating notes
 
-The source in this folder is a work in progress, not a finished or signed desktop release. On 2026-11-14 the owner approved a restart of the browser preview at `http://127.0.0.1:15371`. That process served the then-current assets, rejected an unauthenticated API request, and preserved the three saved task records. It started before the CydeWorks AI rename, so it retains the previous display name until a safe restart. The restarted session requires unlocking again. Do not start another service against the same workspace.
+The source in this folder is a work in progress, not a finished or signed desktop release. On 2026-11-14 the owner approved a restart of the browser preview at `http://127.0.0.1:15371`. That process served the then-current assets, rejected an unauthenticated API request, and preserved the three saved task records. It started before the earlier CydeWorks AI rename; this is historical evidence, not verification of the CydeForge preview. The restarted session requires unlocking again. Do not start another service against the same workspace.
 
 The data controls include a minimal metadata export and a separately confirmed task-record removal preview. Removal affects only the active workspace database record. OpenCode files, backups and provider copies remain, and SQLite storage may retain recoverable pages. The removal flow was tested only with disposable synthetic records.
 
@@ -62,7 +62,7 @@ Run `npm test` to verify the synthetic workflow and adapter contracts. The optio
 
 The planned setup is **Settings → Connections → Add connection**. Use the provider's supported sign-in or API setup. Each connection has a label, provider, account or project identifier, allowed models, data destination and billing type. A task picks one connection and model and shows those details before approval. A retry can select a different approved route and receives its own receipt.
 
-The first candidates are Google Antigravity CLI for eligible Google AI personal subscriptions, Claude Code for eligible Claude subscriptions, and a separate Google Cloud project route. Each candidate requires verification that its official integration permits this use, including headless execution and quota visibility. A consumer account, organization entitlement and paid API connection have independent setup and limits. CydeWorks AI will show provider-reported values when exposed and hold a task at an exhausted quota rather than switch to metered billing automatically. This preview exposes the local routes only.
+The first candidates are Google Antigravity CLI for eligible Google AI personal subscriptions, Claude Code for eligible Claude subscriptions, and a separate Google Cloud project route. Each candidate requires verification that its official integration permits this use, including headless execution and quota visibility. A consumer account, organization entitlement and paid API connection have independent setup and limits. CydeForge will show provider-reported values when exposed and hold a task at an exhausted quota rather than switch to metered billing automatically. This preview exposes the local routes only.
 
 - [Google's personal subscription transition](https://developers.googleblog.com/an-important-update-transitioning-gemini-cli-to-antigravity-cli/)
 - [Antigravity sign-in](https://antigravity.google/docs/install)

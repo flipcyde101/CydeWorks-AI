@@ -1,4 +1,4 @@
-# CydeWorks AI roadmap checkpoint
+# CydeForge roadmap checkpoint
 
 Use the [live delivery ledger](build-status.json) for the current build and evidence. Start the dashboard with `npm run status` from `harness/`.
 

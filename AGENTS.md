@@ -1,8 +1,8 @@
-# CydeWorks AI project instructions
+# CydeForge project instructions
 
 Read `docs/ROADMAP.md` and the relevant code before changing this project. The application source is in `harness/`. The standalone isolated-runner pilot is in `research/isolated-runner-20261118/` and is not yet qualified for general repository execution.
 
-Before supervising T3 work, follow [the CydeWorks T3 dispatch rules](docs/T3-DISPATCH.md). The coordinator owns route verification, quota holds, and routing a failed task to an available included builder.
+Before supervising T3 work, follow [the CydeForge T3 dispatch rules](docs/T3-DISPATCH.md). The coordinator owns route verification, quota holds, and routing a failed task to an available included builder.
 
 Use separate branches or worktrees for independent changes, with one owner per file scope and a clear integration review. Run focused tests and the applicable full suite. Report what was actually verified, including any live or synthetic limits.
 

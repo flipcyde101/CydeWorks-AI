@@ -22,7 +22,7 @@ export function renderSidebar(container, {state, actions}) {
   const page = ['new', 'task'].includes(state.path[0]) ? 'work' : state.path[0];
   const needs = state.tasks.filter(task => task.attention).length;
   swap(container, stableKey([page, needs]), () => [
-    h('div', {class: 'brand'}, icon('flag'), h('span', null, 'CydeWorks AI', h('small', null, 'Local workspace'))),
+    h('div', {class: 'brand'}, icon('flag'), h('span', null, 'CydeForge', h('small', null, 'Local workspace'))),
     h('a', {class: 'btn btn-primary btn-wide', href: '#/new', dataset: {fid: 'new-task'}}, icon('plus'), 'New task'),
     h('nav', {class: 'nav', 'aria-label': 'Sections'}, NAV.map(([key, label, glyph]) =>
       h('a', {href: '#/' + key, 'aria-current': key === page ? 'page' : undefined, dataset: {fid: 'nav-' + key}}, icon(glyph), h('span', null, label),
@@ -60,7 +60,7 @@ function accessFileForm(state, actions) {
 export function renderUnlock({state, actions}) {
   const resumed = state.connection === 'locked';
   return h('div', {class: 'unlock'},
-    h('div', {class: 'page-head'}, h('h1', null, resumed ? 'Unlock to continue' : state.session.firstUse ? 'Welcome to CydeWorks AI' : 'Open your workspace'),
+    h('div', {class: 'page-head'}, h('h1', null, resumed ? 'Unlock to continue' : state.session.firstUse ? 'Welcome to CydeForge' : 'Open your workspace'),
       h('p', null, resumed ? 'The workspace is locked. Nothing was lost and nothing was sent again. After unlocking, any run you were watching reopens read-only.'
         : state.session.firstUse ? 'Your AI. Your agents. Your work. Describe a task, review exactly what will run and where your text goes, then decide what to keep.'
         : 'Your tasks and their history are kept on this computer.')),

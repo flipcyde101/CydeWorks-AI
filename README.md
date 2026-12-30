@@ -1,8 +1,12 @@
-![CydeWorks AI by CydeWork Labs.](docs/cover.webp)
+# CydeForge
 
-**Who can approve the checklist?** An AI brief names Riley as the reviewer. The team is still deciding who can give final approval. In CydeWorks AI, you can follow the citation back to the source and catch that distinction before anyone acts on the brief.
+**By CydeWork Labs.** Formerly CydeWorks AI. This is the same open-source workspace preview.
 
-CydeWorks AI is an experimental, open-source workspace for reviewing proposed work. Set the scope of a task, inspect the source material, then accept, edit or reject the result.
+The screenshots below were captured before the name change and are retained as historical demonstration evidence until new screenshots are qualified.
+
+**Who can approve the checklist?** An AI brief names Riley as the reviewer. The team is still deciding who can give final approval. In CydeForge, you can follow the citation back to the source and catch that distinction before anyone acts on the brief.
+
+CydeForge is an experimental, open-source workspace for reviewing proposed work. Set the scope of a task, inspect the source material, then accept, edit or reject the result.
 
 ![Synthetic review of the intake handoff, with numbered source citations and a decision still required](docs/demo-intake.png)
 
@@ -53,13 +57,13 @@ The pinned OpenCode and local Qwen3-4B pair passed the separate Windows two-file
 
 ## Inspirations and reuse
 
-CydeWorks AI uses external runtimes, adapts selected source and draws on product design from several projects. The [pinned source register](research/upstream-reuse/) records upstream files and licenses.
+CydeForge uses external runtimes, adapts selected source and draws on product design from several projects. The [pinned source register](research/upstream-reuse/) records upstream files and licenses.
 
 | Project | Influence and current status |
 | --- | --- |
 | [OpenCode](https://github.com/anomalyco/opencode) | Coding-agent sessions and execution. The preview has a tools-denied adapter. A separately pinned instance runs inside the designated Windows staging environment. |
 | [Ollama](https://github.com/ollama/ollama) | Local model serving and reported usage. A loopback adapter is present; real routes are held when cloud status is enabled or unknown and still need qualification. |
-| [Herdr](https://github.com/herdrdev/herdr-core) | Terminal observation, detach and reattach, and attention grouping. CydeWorks AI implements its own preliminary controls; it does not include Herdr Core. |
+| [Herdr](https://github.com/herdrdev/herdr-core) | Terminal observation, detach and reattach, and attention grouping. CydeForge implements its own preliminary controls; it does not include Herdr Core. |
 | [T3 Code](https://github.com/pingdotgg/t3code) | A task-centered workspace and accessible usage information informed the preview design. Pinned source snapshots are retained as research references, not runtime dependencies. |
 | [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness) | Detailed token, cache and attempt accounting informed the usage view. Provider billing reconciliation and demonstrated savings are still planned. A pinned source snapshot is retained as a research reference, not a runtime dependency. |
 | [Paperclip](https://github.com/paperclipai/paperclip) | Agent organization, task ownership and factory coordination inform the roadmap. No Paperclip integration is present. |
@@ -100,12 +104,16 @@ From `harness`, run `npm test`. The [delivery ledger](docs/build-status.json) re
 
 For portable Linux validation, run `npm test` from `harness` and `node --test tools/status-board/server.test.mjs` from the repository root on a pinned Node 24 image. Record the exact source revision, approved build scope and result in the delivery ledger.
 
-Project-root and approved-directory bindings include Node's reported `birthtimeNs` along with the device and inode. Earlier project registrations require owner revalidation, and older directory-bound grants require fresh approval. Node may substitute the change timestamp or zero when a filesystem lacks creation time. CydeWorks rejects zero. Execution containment still depends on the separate runner isolation boundary.
+Project-root and approved-directory bindings include Node's reported `birthtimeNs` along with the device and inode. Earlier project registrations require owner revalidation, and older directory-bound grants require fresh approval. Node may substitute the change timestamp or zero when a filesystem lacks creation time. CydeForge rejects zero. Execution containment still depends on the separate runner isolation boundary.
 
 Use the designated physical Windows workstation to qualify Windows OpenCode lifecycle behavior, Stop and restart recovery, the real local model, and authenticated browser workflows. Keep signing and release acceptance tied to the target platform.
 
+## Compatibility
+
+This name change keeps existing environment variables, receipt and handoff schema kinds, browser storage keys, package identifiers, state directories, API routes and legacy startup readiness text unchanged. It does not introduce a migration, new release, live qualification or change to the previously measured evidence.
+
 ## License
 
-CydeWorks AI's own source is available under the [MIT License](LICENSE). Retained third-party reference files are subject to their respective licenses and notices.
+CydeForge's own source is available under the [MIT License](LICENSE). Retained third-party reference files are subject to their respective licenses and notices.
 
 OpenCode, Ollama and Electron have their own licenses. The [upstream source register](research/upstream-reuse/) records the sources and licenses for adopted references.
