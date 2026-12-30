@@ -406,6 +406,10 @@ export async function createDemoBackend({now: wallClock = () => Date.now(), sha2
           evidence: [{label: 'Readiness', value: pick.readiness.reason}, {label: 'Model identity', value: pick.identity.note},
             {label: 'Evidence observed', value: iso(observed)}]} : null};
     },
+    async autoRoute() {
+      gate();
+      fail(404, 'The demo has no subscription routes. Choose a sample route.');
+    },
     async refreshRoutes(taskId) { gate(); routesStale = false; routeEvidenceAt = now(); return api.listRoutes(taskId); },
 
     // -- execution --

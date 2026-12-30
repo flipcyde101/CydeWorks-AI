@@ -1,18 +1,35 @@
-# CydeWorks AI
+![CydeWorks AI by CydeWork Labs.](docs/cover.webp)
 
-## Local development
+**Who can approve the checklist?** An AI brief names Riley as the reviewer. The team is still deciding who can give final approval. In CydeWorks AI, you can follow the citation back to the source and catch that distinction before anyone acts on the brief.
 
-Use Node.js 24. From `harness/`, run `npm run demo` and open `http://127.0.0.1:15392` to explore a synthetic Work session. The demo uses an in-memory store. The local workspace command is `npm start`. Set `BFE_UI=legacy` if you need the older UI for regression testing.
+CydeWorks AI is an experimental, open-source workspace for reviewing proposed work. Set the scope of a task, inspect the source material, then accept, edit or reject the result.
 
-Use `npm test` for the workspace test suite. The Developer page reports the served UI, runtime profile, build hash and receipt format. The browser and Windows safety gates are in [the roadmap and qualification records](docs/ROADMAP.md).
+![Synthetic review of the intake handoff, with numbered source citations and a decision still required](docs/demo-intake.png)
 
-Run `npm run status` and open `http://127.0.0.1:15420` for the delivery dashboard. It reads [the build ledger](docs/build-status.json) every five seconds and checks the normal Dell workspace health endpoint. An item marked Verified names the scope of its evidence. The Dell preview heartbeat shows connectivity independently from the delivery feed. The dashboard runs on loopback and uses a separate local process.
+## Try the sample review
 
-**Your AI. Your agents. Your work.**
+With Node.js 24 and npm, run these commands from the repository root.
 
-CydeWorks AI is an experimental, open-source AI workspace. The goal is to bring models, agents, workflows, permissions and usage information together while keeping the user in control. The local preview supports scoped briefs, change proposals and explicit review.
+```sh
+cd harness
+npm run demo
+```
 
-**Development snapshot:** The combined subscription candidate is not release-ready. Its latest synthetic integration run passed 165 checks and failed two. Subscription dispatch, automatic recovery, and the updated Dell preview still need live qualification. Security and recovery review findings remain open.
+1. Open <http://127.0.0.1:15392> and choose **Open synthetic workspace**.
+2. Select **Intake handoff brief**. Open citation **[2]** and check whether the team has named an approver.
+3. Compare the proposal with the source. Decide what to keep, edit or reject. Accepting a proposal records a decision in the demo. It leaves your repository untouched.
+
+The demo runs in memory with sample data. It needs no model, API key or private files. Close the tab and stop the demo with Ctrl+C when you finish.
+
+<details>
+<summary>See the sample task list</summary>
+
+![The Work screen shows tasks awaiting approval, review or recovery alongside completed decisions](docs/demo-tasks.png)
+
+</details>
+
+**Preview limits.** Use sample data only. The combined subscription candidate previously passed 165 synthetic integration checks and failed two. Live subscription dispatch, automatic recovery and the updated Windows preview still need verification. Security and recovery findings remain open. [See the roadmap and test scope](docs/ROADMAP.md).
+
 
 ## What works in the current preview
 
@@ -23,11 +40,11 @@ CydeWorks AI is an experimental, open-source AI workspace. The goal is to bring 
 - **Data controls:** Preview a metadata export, archive and restore a task with its history, or confirm removal from the active workspace. Engine files, backups and provider copies follow their own retention rules.
 - **Terminal observation:** A read-only event panel exposes Take, Release, Detach, Reattach and Stop controls. The interaction design was demonstrated separately in a synthetic prototype; the current live sequence and writable terminal still need qualification.
 
-The pinned OpenCode and local Qwen3-4B pair passed the separate Dell two-file staging trial. The Work integration has synthetic HTTP evidence. The dashboard tracks its outstanding live qualification and the broader repository isolation work.
+The pinned OpenCode and local Qwen3-4B pair passed the separate Windows two-file staging trial. The Work integration has synthetic HTTP evidence. The dashboard tracks its outstanding live qualification and the broader repository isolation work.
 
 ## Still in development
 
-- Repeat the fixed two-file Dell trial through Work. Extend protected execution, independent checks, Stop and recovery to another repository and a second local model.
+- Repeat the fixed two-file Windows trial through Work. Extend protected execution, independent checks, Stop and recovery to another repository and a second local model.
 - Connect Gemini through a verified project and explicit route approval. The streaming adapter has synthetic Stop, revocation, quota and usage cases.
 - Full terminal input with enforced ownership, plus live detach, reattach and takeover verification.
 - Coordinated agent execution, dependency-aware delegation, and selected Paperclip or connector workflows.
@@ -40,7 +57,7 @@ CydeWorks AI uses external runtimes, adapts selected source and draws on product
 
 | Project | Influence and current status |
 | --- | --- |
-| [OpenCode](https://github.com/anomalyco/opencode) | Coding-agent sessions and execution. The preview has a tools-denied adapter. A separately pinned instance runs inside the fixed Dell staging lane. |
+| [OpenCode](https://github.com/anomalyco/opencode) | Coding-agent sessions and execution. The preview has a tools-denied adapter. A separately pinned instance runs inside the designated Windows staging environment. |
 | [Ollama](https://github.com/ollama/ollama) | Local model serving and reported usage. A loopback adapter is present; real routes are held when cloud status is enabled or unknown and still need qualification. |
 | [Herdr](https://github.com/herdrdev/herdr-core) | Terminal observation, detach and reattach, and attention grouping. CydeWorks AI implements its own preliminary controls; it does not include Herdr Core. |
 | [T3 Code](https://github.com/pingdotgg/t3code) | A task-centered workspace and accessible usage information informed the preview design. Pinned source snapshots are retained as research references, not runtime dependencies. |
@@ -51,6 +68,12 @@ CydeWorks AI uses external runtimes, adapts selected source and draws on product
 | [bot-hq](https://github.com/nickvasilescu/bot-hq) and [Swarms](https://github.com/am-will/swarms) | Agent visibility and dependency-aware delegation are research inputs for future coordination. Neither project is integrated into the current runtime. |
 
 OpenCode, Ollama and llama.cpp run as external executables. The source register identifies any preserved upstream reference material.
+
+## Local development
+
+The in-memory demo above is separate from the persistent local workspace. The Developer page shows the served UI, runtime profile, build hash and receipt format. Set `BFE_UI=legacy` only when testing the older interface.
+
+From `harness/`, run `npm run status` and open <http://127.0.0.1:15420> for the loopback delivery dashboard. This separate process reads the [build ledger](docs/build-status.json) every five seconds. The workspace heartbeat reports connectivity independently of the checks recorded in the ledger.
 
 ## Run the browser preview
 
@@ -65,7 +88,7 @@ The service binds to loopback. It stores local task records under `.state`; the 
 
 ## Real model and desktop limitations
 
-The Ollama route is held if the local service reports cloud features enabled or its cloud status is unavailable. The direct Ollama adapter uses a dedicated loopback connection that ignores environment proxy settings. This does not establish OS-enforced network isolation or constrain separate runtimes. A reported model digest is checked before dispatch, but a mutable model tag means this is not proof of execution identity. The documented Dell proof covers the pinned two-file staging task. Repeat the proof for each supported task and runtime profile.
+The Ollama route is held if the local service reports cloud features enabled or its cloud status is unavailable. The direct Ollama adapter uses a dedicated loopback connection that ignores environment proxy settings. This does not establish OS-enforced network isolation or constrain separate runtimes. A reported model digest is checked before dispatch, but a mutable model tag means this is not proof of execution identity. The documented Windows test covers the pinned two-file staging task. Repeat the proof for each supported task and runtime profile.
 
 The OpenCode adapter currently expects an existing Windows executable at `work/paperclip-evaluation/node_modules/opencode-windows-x64/bin/opencode.exe`, relative to this repository root. That executable and its dependencies are not included. The route is unavailable when the file is absent; the fixture remains available. Do not use the preview on sensitive or real repositories until an isolation boundary has been independently qualified.
 
@@ -75,11 +98,11 @@ The Electron desktop directory is source and a dependency lockfile only. Native 
 
 From `harness`, run `npm test`. The [delivery ledger](docs/build-status.json) records the latest test results and the scope of each verified check.
 
-Route portable Linux validation through GITHUB Work Test Lab. Run `npm test` from `harness` and `node --test tools/status-board/server.test.mjs` from the repository root on a pinned Node 24 image. Record the exact source revision, approved build scope and result in the delivery ledger.
+For portable Linux validation, run `npm test` from `harness` and `node --test tools/status-board/server.test.mjs` from the repository root on a pinned Node 24 image. Record the exact source revision, approved build scope and result in the delivery ledger.
 
 Project-root and approved-directory bindings include Node's reported `birthtimeNs` along with the device and inode. Earlier project registrations require owner revalidation, and older directory-bound grants require fresh approval. Node may substitute the change timestamp or zero when a filesystem lacks creation time. CydeWorks rejects zero. Execution containment still depends on the separate runner isolation boundary.
 
-Use the physical Dell to qualify Windows OpenCode lifecycle behavior, Stop and restart recovery, the real local model, and authenticated browser workflows. Keep signing and release acceptance tied to the target platform.
+Use the designated physical Windows workstation to qualify Windows OpenCode lifecycle behavior, Stop and restart recovery, the real local model, and authenticated browser workflows. Keep signing and release acceptance tied to the target platform.
 
 ## License
 
